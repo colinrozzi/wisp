@@ -18,25 +18,23 @@ async fn session() -> anyhow::Result<Session> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_send_gives_up_after_the_write_timeout() -> anyhow::Result<()> {
-    // a peer that accepts and then never reads
+    // a peer that accepts and then never reads, holding the connection until the test is done
+    // (a fixed sleep raced a slow CI runner: the peer hung up first and the send got a broken
+    // pipe, not the timeout; wisp main, 12-03)
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
+    let (done, wait) = std::sync::mpsc::channel::<()>();
     let deaf = std::thread::spawn(move || {
         let (conn, _) = listener.accept().expect("accept");
-        std::thread::sleep(Duration::from_secs(20));
+        let _ = wait.recv_timeout(Duration::from_secs(300));
         drop(conn);
     });
 
     let session = session().await?;
     let set = session.evaluate("(tcp-set-write-timeout 300)").await?;
     assert!(set.starts_with("(ok"), "set-write-timeout: {set}");
-    let conn = session
-        .evaluate(&format!(
-            r#"(define c (match (tcp-connect "127.0.0.1:{port}") ((ok v) v) ((err e) e)))"#
-        ))
-        .await?;
-    assert!(!conn.contains("error"), "connect: {conn}");
-    // 16 MiB, far more than both sockets' buffers
+    // 16 MiB, far more than both sockets' buffers, built before connecting so nothing slow
+    // sits between the connect and the send
     session
         .evaluate(r#"(define big "0123456789abcdef")"#)
         .await?;
@@ -45,6 +43,12 @@ async fn a_send_gives_up_after_the_write_timeout() -> anyhow::Result<()> {
             .evaluate("(define big (string-append big big))")
             .await?;
     }
+    let conn = session
+        .evaluate(&format!(
+            r#"(define c (match (tcp-connect "127.0.0.1:{port}") ((ok v) v) ((err e) e)))"#
+        ))
+        .await?;
+    assert!(!conn.contains("error"), "connect: {conn}");
 
     let started = Instant::now();
     let got = session.evaluate("(tcp-send c big)").await?;
@@ -60,6 +64,7 @@ async fn a_send_gives_up_after_the_write_timeout() -> anyhow::Result<()> {
     assert!(off.starts_with("(ok"), "turning it off: {off}");
     let bad = session.evaluate("(tcp-set-write-timeout)").await?;
     assert!(bad.contains("expects"), "no argument: {bad}");
-    drop(deaf);
+    let _ = done.send(());
+    let _ = deaf.join();
     Ok(())
 }
