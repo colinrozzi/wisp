@@ -236,25 +236,24 @@
 (fn source-dir ((s string) (i s32)) string
   (if (i32.lt_s i 0) ""
     (if (i32.eq (string-ref s i) 47) (substring s 0 (i32.add i 1)) (source-dir s (i32.sub i 1)))))
-; the end of a URL's "scheme://host": the index of the "/" after the host, or its length
-(fn host-end ((s string) (i s32)) s32
-  (if (i32.ge_s i (string-len s)) i
-    (if (i32.eq (string-ref s i) 47) i (host-end s (i32.add i 1)))))
-(fn after-scheme ((s string) (i s32)) s32
-  (if (i32.ge_s (i32.add i 2) (string-len s)) -1
-    (if (string=? (substring s i (i32.add i 3)) "://") (i32.add i 3) (after-scheme s (i32.add i 1)))))
+; the outermost URL source being evaluated, or "": a URL module's relative requires stay
+; inside its directory, as a file's stay inside the root (lux: on a host like
+; raw.githubusercontent.com a ".." could otherwise leave a commit-pinned library for
+; another ref or repo)
+(fn outermost-url ((stack (list string)) (i s32)) string
+  (if (i32.ge_s i (list-len stack)) ""
+    (if (url-source? (list-get stack i)) (list-get stack i) (outermost-url stack (i32.add i 1)))))
 (fn resolve-source ((path string)) value
   (if (i32.eq (relative-source? path) 0) (text path)
     (let (base (if (i32.eq (list-len (global.get $source-stack)) 0) ""
                  (list-get (global.get $source-stack) (i32.sub (list-len (global.get $source-stack)) 1))))
       (let (joined (string-append (source-dir base (i32.sub (string-len base) 1)) path))
         (if (url-source? base)
-          (let (h (after-scheme base 0))
-            (if (i32.lt_s h 0) (failure (string-append "require cannot resolve against " base))
-              (let (e (host-end joined h))
-                (value-case (normalize-source (substring joined e (string-len joined)) path)
-                  ((text rest) (text (string-append (substring joined 0 e) (string-append "/" rest))))
-                  (else (normalize-source (substring joined e (string-len joined)) path))))))
+          (let (outer (outermost-url (global.get $source-stack) 0))
+            (let (root (source-dir outer (i32.sub (string-len outer) 1)))
+              (value-case (normalize-source (substring joined (string-len root) (string-len joined)) path)
+                ((text rest) (text (string-append root rest)))
+                (else (normalize-source (substring joined (string-len root) (string-len joined)) path)))))
           (normalize-source joined path))))))
 
 (fn read-source-at ((source string)) value

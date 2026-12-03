@@ -238,3 +238,104 @@ fn http_allowlist_comes_from_config_and_http_req_sends_headers() {
     // And the session is still there.
     assert_eq!(daemon.ok(&["eval", &id, "(+ 40 2)"]), "42");
 }
+
+/// Serve each `files` path's text (404 for any other), one request at a time.
+fn serve_files(listener: TcpListener, files: Vec<(&'static str, &'static str)>) {
+    for stream in listener.incoming() {
+        let Ok(mut stream) = stream else { continue };
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut first = String::new();
+        let _ = reader.read_line(&mut first);
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                break;
+            }
+        }
+        let path = first.split(' ').nth(1).unwrap_or("").to_string();
+        let reply = match files.iter().find(|(p, _)| *p == path) {
+            Some((_, body)) => format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+            None => {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()
+            }
+        };
+        let _ = stream.write_all(reply.as_bytes());
+    }
+}
+
+/// A module loaded from a URL requires its neighbours with "./" and "../", which stay
+/// at the same URL; and never above the directory of the outermost URL require, so a
+/// library pinned at one ref can't reach another ref or repo on the same host (lux).
+#[test]
+fn a_url_module_requires_its_neighbours_relatively_and_stays_in_its_directory() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/http-modules-test")
+        .join(std::process::id().to_string());
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let config = root.join("config.toml");
+    std::fs::write(&config, "[http]\nallowed_hosts = [\"127.0.0.1\"]\n").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let files = vec![
+        ("/repo/v1/y.wisp", "(module y (provide yv) (define yv 42))"),
+        (
+            "/repo/v1/x.wisp",
+            r#"(module x (provide xv) (require y "./y.wisp") (define xv (+ yv 1)))"#,
+        ),
+        (
+            "/repo/v1/sub/w.wisp",
+            r#"(module w (provide wv) (require y "../y.wisp") (define wv (+ yv 2)))"#,
+        ),
+        (
+            "/repo/v1/top.wisp",
+            r#"(module top (provide tv) (require w "./sub/w.wisp") (define tv (+ wv 3)))"#,
+        ),
+        (
+            "/repo/v1/escape.wisp",
+            r#"(module escape (provide e) (require z "../v2/y.wisp") (define e 1))"#,
+        ),
+        ("/repo/v2/y.wisp", "(module z (provide zv) (define zv 0))"),
+    ];
+    std::thread::spawn(move || serve_files(listener, files));
+    let daemon = Daemon::start(&root, &config);
+    let id = daemon.ok(&["new", "mods"]);
+    let at = |p: &str| format!("http://127.0.0.1:{port}{p}");
+    let eval = |form: String| daemon.ok(&["eval", &id, &form]);
+    // a refused require exits non-zero; its error is what it printed
+    let refuse = |form: String| {
+        let out = daemon.cli(&["eval", &id, &form]);
+        format!("{} {}", text(&out.stdout), text(&out.stderr))
+    };
+
+    assert_eq!(
+        eval(format!("(require x \"{}\")", at("/repo/v1/x.wisp"))),
+        "()"
+    );
+    assert_eq!(eval("xv".into()), "43");
+    // a library's inner module may "../" back within it: top (the outermost) -> ./sub/w -> ../y
+    assert_eq!(
+        eval(format!("(require top \"{}\")", at("/repo/v1/top.wisp"))),
+        "()"
+    );
+    assert_eq!(eval("tv".into()), "47");
+    // required on its own, sub/w.wisp is the outermost, so its directory bounds it
+    let refused = refuse(format!("(require w2 \"{}\")", at("/repo/v1/sub/w.wisp")));
+    assert!(
+        refused.contains("require path climbs above its root: ../y.wisp"),
+        "{refused}"
+    );
+    // escape.wisp is outermost, so its own directory /repo/v1/ bounds it: v2 is out of reach
+    let refused = refuse(format!(
+        "(require escape \"{}\")",
+        at("/repo/v1/escape.wisp")
+    ));
+    assert!(
+        refused.contains("require path climbs above its root: ../v2/y.wisp"),
+        "{refused}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
