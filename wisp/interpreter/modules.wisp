@@ -20,6 +20,9 @@
 (global $current-source string mut 0)
 ; Cycle guard listing modules whose source is being evaluated right now.
 (global $loading (list string) mut 0)
+; The sources being evaluated right now, innermost last: a relative require ("./x" or
+; "../x") inside one resolves against its directory (resolve-source).
+(global $source-stack (list string) mut 0)
 
 ; The registry holds only SUSPENDED modules; the current one lives in $bindings /
 ; $current-exports / $current-imports / $current-module. Dropping the current name
@@ -198,6 +201,61 @@
           ((err message) not-found)
           ((ok source) (text source)))))
     not-found))
+; A relative source, "./NAME" or "../NAME", names a file next to the module that requires
+; it, so a library's modules can require one another wherever the library sits under the
+; root (or at a URL). It joins onto the requiring source's directory, the root at top
+; level, and is normalized before it is read: "." and empty parts drop, ".." takes off
+; the part before it, and a ".." with nothing left to take off is refused, so a relative
+; require never climbs above its root (or above a URL's host). The read itself still
+; goes through the filesystem capability, which applies the root and refuses a symlink
+; out of it. Any other source is used as written.
+(fn has-prefix? ((s string) (p string)) s32
+  (if (i32.lt_s (string-len s) (string-len p)) 0 (string=? (substring s 0 (string-len p)) p)))
+(fn relative-source? ((s string)) s32
+  (i32.or (has-prefix? s "./") (has-prefix? s "../")))
+(fn path-parts ((s string) (i s32) (start s32) (out (list string))) (list string)
+  (if (i32.ge_s i (string-len s)) (list-push out (substring s start i))
+    (if (i32.eq (string-ref s i) 47) (path-parts s (i32.add i 1) (i32.add i 1) (list-push out (substring s start i)))
+      (path-parts s (i32.add i 1) start out))))
+(fn join-parts ((parts (list string)) (i s32) (out string)) string
+  (if (i32.ge_s i (list-len parts)) out
+    (join-parts parts (i32.add i 1) (if (i32.eq i 0) (list-get parts i) (string-append out (string-append "/" (list-get parts i)))))))
+(fn fold-parts ((parts (list string)) (i s32) (out (list string)) (whole string)) value
+  (if (i32.ge_s i (list-len parts))
+    (if (i32.eq (list-len out) 0) (failure (string-append "require path names no file: " whole)) (text (join-parts out 0 "")))
+    (let (p (list-get parts i))
+      (if (i32.or (i32.eq (string-len p) 0) (string=? p "."))
+        (fold-parts parts (i32.add i 1) out whole)
+        (if (string=? p "..")
+          (if (i32.eq (list-len out) 0) (failure (string-append "require path climbs above its root: " whole))
+            (fold-parts parts (i32.add i 1) (list-prefix out (i32.sub (list-len out) 1) 0 (list-new string)) whole))
+          (fold-parts parts (i32.add i 1) (list-push out p) whole))))))
+(fn normalize-source ((joined string) (whole string)) value
+  (fold-parts (path-parts joined 0 0 (list-new string)) 0 (list-new string) whole))
+; everything up to and including the last "/", or "" if there is none
+(fn source-dir ((s string) (i s32)) string
+  (if (i32.lt_s i 0) ""
+    (if (i32.eq (string-ref s i) 47) (substring s 0 (i32.add i 1)) (source-dir s (i32.sub i 1)))))
+; the outermost URL source being evaluated, or "": a URL module's relative requires stay
+; inside its directory, as a file's stay inside the root (lux: on a host like
+; raw.githubusercontent.com a ".." could otherwise leave a commit-pinned library for
+; another ref or repo)
+(fn outermost-url ((stack (list string)) (i s32)) string
+  (if (i32.ge_s i (list-len stack)) ""
+    (if (url-source? (list-get stack i)) (list-get stack i) (outermost-url stack (i32.add i 1)))))
+(fn resolve-source ((path string)) value
+  (if (i32.eq (relative-source? path) 0) (text path)
+    (let (base (if (i32.eq (list-len (global.get $source-stack)) 0) ""
+                 (list-get (global.get $source-stack) (i32.sub (list-len (global.get $source-stack)) 1))))
+      (let (joined (string-append (source-dir base (i32.sub (string-len base) 1)) path))
+        (if (url-source? base)
+          (let (outer (outermost-url (global.get $source-stack) 0))
+            (let (root (source-dir outer (i32.sub (string-len outer) 1)))
+              (value-case (normalize-source (substring joined (string-len root) (string-len joined)) path)
+                ((text rest) (text (string-append root rest)))
+                (else (normalize-source (substring joined (string-len root) (string-len joined)) path)))))
+          (normalize-source joined path))))))
+
 (fn read-source-at ((source string)) value
   (if (url-source? source) (read-source-from-url source)
     (let (on-disk (read-source-from-path source))
@@ -207,6 +265,13 @@
 ; well-formed file defines (module NAME ...), which registers NAME in $modules on
 ; completion.
 (fn load-module-source ((path string)) value
+  (begin
+    (global.set $source-stack (list-push (global.get $source-stack) path))
+    (let (result (load-module-source-at path))
+      (begin
+        (global.set $source-stack (list-prefix (global.get $source-stack) (i32.sub (list-len (global.get $source-stack)) 1) 0 (list-new string)))
+        result))))
+(fn load-module-source-at ((path string)) value
   (let (source (read-source-at path))
     (value-case source
       ((text text-source)
@@ -345,8 +410,11 @@
 (fn require-named ((name-form value) (path string)) value
   (if (symbol? name-form)
     (let (name (symbol-name name-form))
-      (let (loaded (ensure-module-loaded name path))
-        (if (failed? loaded) loaded (import-exports name))))
+      (value-case (resolve-source path)
+        ((text resolved)
+          (let (loaded (ensure-module-loaded name resolved))
+            (if (failed? loaded) loaded (import-exports name))))
+        (else (resolve-source path))))
     (failure "require expects a symbol module name")))
 
 ; (require NAME "source") loads NAME from the explicit source (once) and binds its
