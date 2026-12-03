@@ -35,13 +35,8 @@ async fn a_send_gives_up_after_the_write_timeout() -> anyhow::Result<()> {
     let session = session().await?;
     let set = session.evaluate("(tcp-set-write-timeout 300)").await?;
     assert!(set.starts_with("(ok"), "set-write-timeout: {set}");
-    let conn = session
-        .evaluate(&format!(
-            r#"(define c (match (tcp-connect "127.0.0.1:{port}") ((ok v) v) ((err e) e)))"#
-        ))
-        .await?;
-    assert!(!conn.contains("error"), "connect: {conn}");
-    // 16 MiB, far more than both sockets' buffers
+    // 16 MiB, far more than both sockets' buffers, built before connecting so nothing
+    // slow sits between the connect and the send (ilse, wisp #160)
     session
         .evaluate(r#"(define big "0123456789abcdef")"#)
         .await?;
@@ -50,6 +45,12 @@ async fn a_send_gives_up_after_the_write_timeout() -> anyhow::Result<()> {
             .evaluate("(define big (string-append big big))")
             .await?;
     }
+    let conn = session
+        .evaluate(&format!(
+            r#"(define c (match (tcp-connect "127.0.0.1:{port}") ((ok v) v) ((err e) e)))"#
+        ))
+        .await?;
+    assert!(!conn.contains("error"), "connect: {conn}");
 
     let started = Instant::now();
     let got = session.evaluate("(tcp-send c big)").await?;
