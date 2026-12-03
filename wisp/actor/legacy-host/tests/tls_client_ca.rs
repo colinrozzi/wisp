@@ -87,12 +87,13 @@ fn dir(name: &str) -> PathBuf {
 }
 
 /// A session that listens on `port` and upgrades each connection to TLS (as the field's
-/// gate does), echoing what it reads.
+/// gate does), echoing what it reads. Push mode comes after the upgrade: set active first,
+/// the reader can take the client's TLS hello as plain bytes (field 0268).
 const SERVE: &str = r#"
 (event-buffer 64)
 (define on-connection (lambda (cid)
-  (begin (tcp-activate cid) (tcp-set-active cid "active")
-    (match (tcp-tls-server cid) ((ok x) "upgrading") ((err e) e)))))
+  (begin (tcp-activate cid)
+    (match (tcp-tls-server cid) ((ok x) (begin (tcp-set-active cid "active") "upgrading")) ((err e) e)))))
 (define on-data (lambda (e) (tcp-send (car e) (car (cdr e)))))
 "#;
 
