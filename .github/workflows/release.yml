@@ -79,13 +79,19 @@ jobs:
           file theater-repl-linux-x86_64
           ./theater-repl-linux-x86_64 --help
           ./theater-repl-linux-x86_64 version | grep -F "${{ steps.tag.outputs.tag }}"
+          # beside the binary, for install.sh and for pins: `sha256sum -c` reads it
+          sha256sum theater-repl-linux-x86_64 > theater-repl-linux-x86_64.sha256
+          cat theater-repl-linux-x86_64.sha256
 
-      # Last, so a failed build leaves no tag behind. This creates the tag.
+      # Last, so a failed build leaves no tag behind. This creates the tag. gh uploads
+      # the assets to a draft and then publishes it, which immutable releases require
+      # (assets can't be added to a published release).
       - name: Publish the release
         if: steps.tag.outputs.tag != ''
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.tag.outputs.tag }}
-          target_commitish: ${{ github.event.workflow_run.head_sha }}
-          files: theater-repl-linux-x86_64
-          fail_on_unmatched_files: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "$TAG" \
+            --notes "theater-repl $TAG, built from $SHA." \
+            theater-repl-linux-x86_64 theater-repl-linux-x86_64.sha256
