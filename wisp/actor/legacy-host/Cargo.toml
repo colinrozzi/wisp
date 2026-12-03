@@ -74,6 +74,7 @@ granite = { path = "../../.." }
 
 # tests/support builds a tiny RPC relay guest by hand (Pack metadata + WAT).
 [dev-dependencies]
+rcgen = "0.13"   # a test CA and server certificate for tests/tls_client_ca.rs (field 0268)
 pack = { package = "packr", version = "=0.25.0" }
 wat = "1.242.0"
 

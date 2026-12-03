@@ -421,10 +421,22 @@ const READ_ONLY_OPS: &[&str] = &["inspect", "chain-tail", "status", "list"];
 /// `[tcp.server_tls]`: the certificate and key (PEM) for `(tcp-tls-server conn)`.
 /// Read once, when the daemon starts. A file that can't be read logs an error and
 /// the verb reports TLS as not configured; the daemon still starts.
+/// `[tcp.client_tls] ca_cert`: a CA file (PEM) that `(tcp-tls-client conn name)`
+/// trusts INSTEAD of the web roots, for a daemon that talks only to servers with
+/// certificates from its own CA (a test's, field 0268). Only this daemon's own config
+/// sets it, a session can't (Theater refuses a child's ca_cert that isn't its
+/// spawner's), and there is no switch that skips verification.
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TcpConfig {
-    server_tls: ServerTlsConfig,
+    server_tls: Option<ServerTlsConfig>,
+    client_tls: Option<ClientTlsFileConfig>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClientTlsFileConfig {
+    ca_cert: PathBuf,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -510,10 +522,11 @@ async fn new_runtime(loaded: &Loaded, config: &ReplConfig) -> Result<Runtime> {
             server_tls: config
                 .tcp
                 .as_ref()
-                .map(|tcp| theater_handler_tcp::ServerTlsConfig {
+                .and_then(|tcp| tcp.server_tls.as_ref())
+                .map(|tls| theater_handler_tcp::ServerTlsConfig {
                     enabled: true,
-                    cert: tcp.server_tls.cert.clone(),
-                    key: tcp.server_tls.key.clone(),
+                    cert: tls.cert.clone(),
+                    key: tls.key.clone(),
                     // Plain on accept; STARTTLS upgrades a connection when asked.
                     auto_handshake: false,
                 }),
@@ -522,7 +535,11 @@ async fn new_runtime(loaded: &Loaded, config: &ReplConfig) -> Result<Runtime> {
             // connect, so nothing changes for a session that never asks.
             client_tls: Some(theater_handler_tcp::ClientTlsConfig {
                 enabled: true,
-                ca_cert: None,
+                ca_cert: config
+                    .tcp
+                    .as_ref()
+                    .and_then(|tcp| tcp.client_tls.as_ref())
+                    .map(|c| c.ca_cert.clone()),
                 skip_verify: false,
                 auto_handshake: false,
             }),
@@ -551,6 +568,13 @@ struct Daemon {
 }
 
 async fn serve(loaded: Loaded, config: ReplConfig, port: u16) -> Result<()> {
+    // said at start, so a daemon that trusts only its own CA is plain to see (lux, field 0268)
+    if let Some(ca) = config.tcp.as_ref().and_then(|t| t.client_tls.as_ref()) {
+        eprintln!(
+            "theater-repl: client TLS trusts only the CA in {} (not the web roots)",
+            ca.ca_cert.display()
+        );
+    }
     let runtime = new_runtime(&loaded, &config).await?;
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(address)
@@ -1571,8 +1595,20 @@ mod tests {
         assert!(toml::from_str::<ReplConfig>("[keys]\n").is_err());
         let c: ReplConfig =
             toml::from_str("[tcp.server_tls]\ncert = \"/c\"\nkey = \"/k\"\n").unwrap();
-        assert_eq!(c.tcp.unwrap().server_tls.cert, PathBuf::from("/c"));
+        assert_eq!(c.tcp.unwrap().server_tls.unwrap().cert, PathBuf::from("/c"));
         assert!(toml::from_str::<ReplConfig>("[tcp.server_tls]\ncert = \"/c\"\n").is_err());
+        // client_tls: a CA file only; there is no skip_verify to set (field 0268, lux)
+        let c: ReplConfig = toml::from_str("[tcp.client_tls]\nca_cert = \"/ca.pem\"\n").unwrap();
+        let tcp = c.tcp.unwrap();
+        assert!(tcp.server_tls.is_none());
+        assert_eq!(tcp.client_tls.unwrap().ca_cert, PathBuf::from("/ca.pem"));
+        assert!(toml::from_str::<ReplConfig>("[tcp.client_tls]\nskip_verify = true\n").is_err());
+        assert!(
+            toml::from_str::<ReplConfig>(
+                "[tcp.client_tls]\nca_cert = \"/a\"\nskip_verify = true\n"
+            )
+            .is_err()
+        );
     }
 
     #[test]
