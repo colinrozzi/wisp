@@ -18,12 +18,17 @@ async fn session() -> anyhow::Result<Session> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_send_gives_up_after_the_write_timeout() -> anyhow::Result<()> {
-    // a peer that accepts and then never reads
+    // a peer that accepts and then never reads. It holds the connection until the
+    // test is done, not for a fixed time: on a slow runner building `big` below
+    // outlasted a 20 s hold, the peer closed first, and the send failed with a
+    // broken pipe instead of timing out (wisp CI, 2026-12-03). If the test fails
+    // early, dropping `done` lets the peer go.
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
+    let (done, until_done) = std::sync::mpsc::channel::<()>();
     let deaf = std::thread::spawn(move || {
         let (conn, _) = listener.accept().expect("accept");
-        std::thread::sleep(Duration::from_secs(20));
+        let _ = until_done.recv();
         drop(conn);
     });
 
@@ -60,6 +65,7 @@ async fn a_send_gives_up_after_the_write_timeout() -> anyhow::Result<()> {
     assert!(off.starts_with("(ok"), "turning it off: {off}");
     let bad = session.evaluate("(tcp-set-write-timeout)").await?;
     assert!(bad.contains("expects"), "no argument: {bad}");
-    drop(deaf);
+    drop(done);
+    deaf.join().expect("the deaf peer");
     Ok(())
 }
