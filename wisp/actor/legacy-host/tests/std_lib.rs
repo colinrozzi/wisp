@@ -334,3 +334,94 @@ fn a_bundle_keeps_std_and_can_replace_it() {
         ("(reverse (list 1 2))", "(2 1)"),
     ]);
 }
+
+// Relative requires ("./x", "../x"): a module names a file next to itself, so a library's
+// modules can require one another wherever it sits under the root (field, ticket 0268).
+const Y: &str = "(module y (provide yv) (define yv 42))";
+
+#[test]
+fn a_relative_require_resolves_against_the_requiring_file() {
+    let daemon = Daemon::start(
+        "relative",
+        &[
+            ("lib/a/y.wisp", Y),
+            (
+                "lib/a/x.wisp",
+                r#"(module x (provide xv) (require y "./y.wisp") (define xv (+ yv 1)))"#,
+            ),
+            (
+                "lib/a/b/z.wisp",
+                r#"(module z (provide zv) (require y "../y.wisp") (define zv (+ yv 2)))"#,
+            ),
+            (
+                "lib/a/c/w.wisp",
+                r#"(module w (provide wv) (require z "../b/z.wisp") (define wv (+ zv 3)))"#,
+            ),
+            (
+                "lib/a/top.wisp",
+                r#"(module top (provide tv) (require w "./c/w.wisp") (define tv (+ wv 4)))"#,
+            ),
+        ],
+    );
+    daemon.check(&[
+        (r#"(require x "lib/a/x.wisp")"#, "()"),
+        ("xv", "43"),
+        (r#"(require z "lib/a/b/z.wisp")"#, "()"),
+        ("zv", "44"),
+        // a chain: top -> ./c/w -> ../b/z -> ../y, each against its own file's directory
+        (r#"(require top "lib/a/top.wisp")"#, "()"),
+        ("tv", "51"),
+    ]);
+}
+
+#[test]
+fn a_relative_require_at_top_level_resolves_against_the_root() {
+    let daemon = Daemon::start("relative-top", &[("lib/y.wisp", Y)]);
+    daemon.check(&[(r#"(require y "./lib/./y.wisp")"#, "()"), ("yv", "42")]);
+}
+
+#[test]
+fn a_relative_require_never_climbs_above_the_root() {
+    let daemon = Daemon::start(
+        "relative-climb",
+        &[
+            (
+                "top.wisp",
+                r#"(module top (provide t) (require p "../../etc/passwd") (define t 1))"#,
+            ),
+            (
+                "a/b/c/deep.wisp",
+                r#"(module deep (provide d) (require p "../../../../../etc/passwd") (define d 1))"#,
+            ),
+            (
+                "a/inside.wisp",
+                r#"(module inside (provide i) (require p "./b/../../../etc/passwd") (define i 1))"#,
+            ),
+        ],
+    );
+    for (form, want) in [
+        (
+            r#"(require p "../etc/passwd")"#,
+            "require path climbs above its root: ../etc/passwd",
+        ),
+        (
+            r#"(require top "top.wisp")"#,
+            "require path climbs above its root: ../../etc/passwd",
+        ),
+        (
+            r#"(require deep "a/b/c/deep.wisp")"#,
+            "require path climbs above its root: ../../../../../etc/passwd",
+        ),
+        (
+            r#"(require inside "a/inside.wisp")"#,
+            "require path climbs above its root: ./b/../../../etc/passwd",
+        ),
+        (r#"(require q "./")"#, "require path names no file: ./"),
+    ] {
+        let got = daemon.eval(form);
+        assert!(
+            got.starts_with("error:") && got.contains(want),
+            "{form}: {got}"
+        );
+    }
+}
