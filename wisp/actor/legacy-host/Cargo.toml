@@ -23,23 +23,23 @@ clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
-theater = { git = "https://github.com/colinrozzi/theater.git", rev = "56ceb29696f2f55d7eaf56a4a5370a2b3e4734bc" }
-theater-native = { git = "https://github.com/colinrozzi/theater.git", rev = "56ceb29696f2f55d7eaf56a4a5370a2b3e4734bc" }
-theater-handler-rpc = { git = "https://github.com/colinrozzi/theater.git", rev = "56ceb29696f2f55d7eaf56a4a5370a2b3e4734bc" }
-theater-handler-self = { git = "https://github.com/colinrozzi/theater.git", rev = "56ceb29696f2f55d7eaf56a4a5370a2b3e4734bc" }
-theater-handler-store = { git = "https://github.com/colinrozzi/theater.git", rev = "56ceb29696f2f55d7eaf56a4a5370a2b3e4734bc" }
-theater-handler-runtime = { git = "https://github.com/colinrozzi/theater.git", rev = "56ceb29696f2f55d7eaf56a4a5370a2b3e4734bc" }
-theater-handler-message-server = { git = "https://github.com/colinrozzi/theater.git", rev = "56ceb29696f2f55d7eaf56a4a5370a2b3e4734bc" }
-theater-handler-timer = { git = "https://github.com/colinrozzi/theater.git", rev = "56ceb29696f2f55d7eaf56a4a5370a2b3e4734bc" }
-theater-handler-assembler = { git = "https://github.com/colinrozzi/theater.git", rev = "56ceb29696f2f55d7eaf56a4a5370a2b3e4734bc" }
-theater-handler-filesystem = { git = "https://github.com/colinrozzi/theater.git", rev = "56ceb29696f2f55d7eaf56a4a5370a2b3e4734bc" }
-theater-handler-terminal = { git = "https://github.com/colinrozzi/theater.git", rev = "56ceb29696f2f55d7eaf56a4a5370a2b3e4734bc" }
-theater-handler-http-client = { git = "https://github.com/colinrozzi/theater.git", rev = "56ceb29696f2f55d7eaf56a4a5370a2b3e4734bc" }
-theater-handler-tcp = { git = "https://github.com/colinrozzi/theater.git", rev = "56ceb29696f2f55d7eaf56a4a5370a2b3e4734bc" }
-theater-handler-udp = { git = "https://github.com/colinrozzi/theater.git", rev = "56ceb29696f2f55d7eaf56a4a5370a2b3e4734bc" }
-theater-handler-process = { git = "https://github.com/colinrozzi/theater.git", rev = "56ceb29696f2f55d7eaf56a4a5370a2b3e4734bc" }
-theater-handler-podman = { git = "https://github.com/colinrozzi/theater.git", rev = "56ceb29696f2f55d7eaf56a4a5370a2b3e4734bc" }
-theater-handler-lifecycle = { git = "https://github.com/colinrozzi/theater.git", rev = "56ceb29696f2f55d7eaf56a4a5370a2b3e4734bc" }
+theater = { git = "https://github.com/colinrozzi/theater.git", rev = "abf73fec83ce7fe20b3eb899f36180b9260575cd" }
+theater-native = { git = "https://github.com/colinrozzi/theater.git", rev = "abf73fec83ce7fe20b3eb899f36180b9260575cd" }
+theater-handler-rpc = { git = "https://github.com/colinrozzi/theater.git", rev = "abf73fec83ce7fe20b3eb899f36180b9260575cd" }
+theater-handler-self = { git = "https://github.com/colinrozzi/theater.git", rev = "abf73fec83ce7fe20b3eb899f36180b9260575cd" }
+theater-handler-store = { git = "https://github.com/colinrozzi/theater.git", rev = "abf73fec83ce7fe20b3eb899f36180b9260575cd" }
+theater-handler-runtime = { git = "https://github.com/colinrozzi/theater.git", rev = "abf73fec83ce7fe20b3eb899f36180b9260575cd" }
+theater-handler-message-server = { git = "https://github.com/colinrozzi/theater.git", rev = "abf73fec83ce7fe20b3eb899f36180b9260575cd" }
+theater-handler-timer = { git = "https://github.com/colinrozzi/theater.git", rev = "abf73fec83ce7fe20b3eb899f36180b9260575cd" }
+theater-handler-assembler = { git = "https://github.com/colinrozzi/theater.git", rev = "abf73fec83ce7fe20b3eb899f36180b9260575cd" }
+theater-handler-filesystem = { git = "https://github.com/colinrozzi/theater.git", rev = "abf73fec83ce7fe20b3eb899f36180b9260575cd" }
+theater-handler-terminal = { git = "https://github.com/colinrozzi/theater.git", rev = "abf73fec83ce7fe20b3eb899f36180b9260575cd" }
+theater-handler-http-client = { git = "https://github.com/colinrozzi/theater.git", rev = "abf73fec83ce7fe20b3eb899f36180b9260575cd" }
+theater-handler-tcp = { git = "https://github.com/colinrozzi/theater.git", rev = "abf73fec83ce7fe20b3eb899f36180b9260575cd" }
+theater-handler-udp = { git = "https://github.com/colinrozzi/theater.git", rev = "abf73fec83ce7fe20b3eb899f36180b9260575cd" }
+theater-handler-process = { git = "https://github.com/colinrozzi/theater.git", rev = "abf73fec83ce7fe20b3eb899f36180b9260575cd" }
+theater-handler-podman = { git = "https://github.com/colinrozzi/theater.git", rev = "abf73fec83ce7fe20b3eb899f36180b9260575cd" }
+theater-handler-lifecycle = { git = "https://github.com/colinrozzi/theater.git", rev = "abf73fec83ce7fe20b3eb899f36180b9260575cd" }
 tokio = { version = "1", features = ["full"] }
 ed25519-dalek = "2"
 getrandom = "0.2"
