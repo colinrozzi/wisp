@@ -439,3 +439,40 @@ fn a_service_gets_its_roster_before_its_start_file() {
     assert_ne!(row[1], "running", "{row:?}");
     assert!(row[4..].join(" ").contains("world-writable"), "{row:?}");
 }
+
+/// A request between two service actors (0277): the answering service's
+/// on-request answers it; one with no on-request answers empty and keeps running.
+#[test]
+fn a_service_answers_another_services_request() {
+    let answering = "(msg-register)\n(define on-request (lambda (e) (string-append \"echo \" (bytes->string (list-get e 1)))))\n";
+    let silent = "(msg-register)\n";
+    let asking = "(define booted 1)\n";
+    let daemon = Daemon::start(
+        "request",
+        &[
+            ("ans/start.wisp", answering),
+            ("sil/start.wisp", silent),
+            ("ask/start.wisp", asking),
+        ],
+        "[[service]]\nname = \"ans\"\nstart = \"ans/start.wisp\"\n\n\
+         [[service]]\nname = \"sil\"\nstart = \"sil/start.wisp\"\n\n\
+         [[service]]\nname = \"ask\"\nstart = \"ask/start.wisp\"\n",
+    );
+    for name in ["ans", "sil", "ask"] {
+        daemon.until(name, "running", |row| row[1] == "running");
+    }
+    let ans = daemon.actor("ans").unwrap();
+    let sil = daemon.actor("sil").unwrap();
+    let ask = |to: &str| {
+        daemon.ok(&[
+            "eval",
+            "ask",
+            &format!("(match (msg-request \"{to}\" \"ping\") ((ok b) (bytes->string b)) ((err e) (string-append \"err \" e)))"),
+        ])
+    };
+    assert_eq!(ask(&ans), "echo ping");
+    assert_eq!(ask(&sil), "");
+    // the one without on-request is still the same running actor
+    assert_eq!(daemon.actor("sil").unwrap(), sil);
+    assert_eq!(daemon.ok(&["eval", "sil", "(+ 1 2)"]), "3");
+}
