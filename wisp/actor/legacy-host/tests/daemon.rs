@@ -925,8 +925,9 @@ fn a_spawned_interpreter_runs_its_start_file_and_reports() {
 
 /// Requests into REPL sessions (0277): on-request's answer (a string or bytes)
 /// is the reply. With no on-request, a handler that fails, or another kind of
-/// answer, the reply is empty and the session keeps running: before, a session
-/// had no handle-request export and a request stopped it.
+/// answer, the requester gets an error saying why, and the session keeps running
+/// (0279): before 0277, a session had no handle-request export and a request
+/// stopped it.
 #[test]
 fn a_request_reaches_on_request_and_never_stops_the_session() {
     let root = std::env::temp_dir().join(format!("wisp-request-{}", std::process::id()));
@@ -968,12 +969,40 @@ fn a_request_reaches_on_request_and_never_stops_the_session() {
         "(define on-request (lambda (e) (list-get e 1)))",
     ]);
     assert_eq!(ask(&b), "hi");
-    // a handler that fails: an empty answer, and b keeps running
+    // a handler that fails: its error, and b keeps running
     daemon.ok(&["eval", "b", "(define on-request (lambda (e) (car 5)))"]);
-    assert_eq!(ask(&b), "");
+    let failed = ask(&b);
+    assert!(
+        failed.starts_with("err ") && failed.contains("car"),
+        "{failed}"
+    );
     assert_eq!(daemon.ok(&["eval", "b", "(+ 1 2)"]), "3");
-    // no on-request at all: the same
-    assert_eq!(ask(&c), "");
+    // an answer that isn't a string or bytes
+    daemon.ok(&["eval", "b", "(define on-request (lambda (e) 42))"]);
+    assert_eq!(ask(&b), "err on-request answered 42, not a string or bytes");
+    // no on-request at all
+    assert_eq!(ask(&c), "err no on-request handler");
     assert_eq!(daemon.ok(&["eval", "c", "(+ 1 2)"]), "3");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// (panic reason) stops the session that calls it (0279): the call returns,
+/// then Theater stops the actor, and the daemon records it as panicked.
+#[test]
+fn panic_stops_the_session() {
+    let root = std::env::temp_dir().join(format!("wisp-panic-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let daemon = Daemon::start(&root);
+    daemon.ok(&["new", "p"]);
+    let wrong = daemon.cli(&["eval", "p", "(panic 5)"]);
+    let wrong = text(&wrong.stderr) + &text(&wrong.stdout);
+    assert!(wrong.contains("panic expects a reason string"), "{wrong}");
+    daemon.cli(&["eval", "p", "(panic \"on purpose\")"]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while daemon.cli(&["eval", "p", "(+ 1 2)"]).status.success() {
+        assert!(Instant::now() < deadline, "p still answers after panic");
+        std::thread::sleep(Duration::from_millis(200));
+    }
     let _ = std::fs::remove_dir_all(&root);
 }

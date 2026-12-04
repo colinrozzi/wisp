@@ -67,7 +67,7 @@ pub fn subscription(
                 Some(ChainEventPayload::Lifecycle(ActorLifecycleEvent::Terminated { cause })) => {
                     cause
                 }
-                _ => TerminationCause::Failed {
+                _ => TerminationCause::Panicked {
                     error: "terminated (cause not decodable)".into(),
                 },
             };
@@ -80,11 +80,11 @@ pub fn subscription(
     (events, out)
 }
 
-/// A cause as the daemon prints it: `failed: <trap text>`, `stopped`, ….
+/// A cause as the daemon prints it: `panicked: <why>`, `stopped`, ….
 pub fn describe(cause: &TerminationCause) -> String {
     match cause {
         TerminationCause::Completed { .. } => "completed".into(),
-        TerminationCause::Failed { error } => format!("failed: {error}"),
+        TerminationCause::Panicked { error } => format!("panicked: {error}"),
         TerminationCause::Stopped => "stopped".into(),
         TerminationCause::Killed => "killed".into(),
         TerminationCause::PeerKilled { peer } => format!("peer-killed: {peer}"),

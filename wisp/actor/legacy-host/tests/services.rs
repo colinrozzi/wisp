@@ -441,7 +441,8 @@ fn a_service_gets_its_roster_before_its_start_file() {
 }
 
 /// A request between two service actors (0277): the answering service's
-/// on-request answers it; one with no on-request answers empty and keeps running.
+/// on-request answers it; one with no on-request answers an error and keeps
+/// running (0279).
 #[test]
 fn a_service_answers_another_services_request() {
     let answering = "(msg-register)\n(define on-request (lambda (e) (string-append \"echo \" (bytes->string (list-get e 1)))))\n";
@@ -471,8 +472,28 @@ fn a_service_answers_another_services_request() {
         ])
     };
     assert_eq!(ask(&ans), "echo ping");
-    assert_eq!(ask(&sil), "");
+    assert_eq!(ask(&sil), "err no on-request handler");
     // the one without on-request is still the same running actor
     assert_eq!(daemon.actor("sil").unwrap(), sil);
     assert_eq!(daemon.ok(&["eval", "sil", "(+ 1 2)"]), "3");
+}
+
+/// A service that calls (panic reason) stops, and the boot list records why
+/// before it starts it again (0279).
+#[test]
+fn a_service_that_panics_is_recorded_as_panicked() {
+    let daemon = Daemon::start(
+        "panic",
+        &[("svc/start.wisp", GOOD)],
+        "[[service]]\nname = \"svc\"\nstart = \"svc/start.wisp\"\n",
+    );
+    daemon.until("svc", "ran", |row| row[1] == "running");
+    daemon.cli(&["eval", "svc", "(panic \"on purpose\")"]);
+    let row = daemon.until("svc", "restarted", |row| {
+        row[1] == "running" && row[2] == "1"
+    });
+    assert!(
+        row[4..].join(" ").starts_with("panicked: on purpose"),
+        "{row:?}"
+    );
 }
