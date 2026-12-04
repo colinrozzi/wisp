@@ -153,6 +153,24 @@
                   (str-bytes-tuple (text (global.get $start-report)) (text msg))))
                 "ok")))))))))
 
+; handle-request's reply, result<option<list<u8>>, string> (0277): ok(some bytes)
+; for on-request's answer (a string's bytes, or a byte list as it is), and ok(none)
+; for anything else: no handler, a handler that failed, or another kind of answer.
+; Never err: Theater takes an export's err for a failed call and stops the actor,
+; so ok(none) keeps the session running (the requester gets an empty answer; the
+; reason is in this session's events, (poll-events)).
+(fn request-reply-type () value
+  (result-type (unary-type "option" (unary-type "list" (symbol "u8"))) (symbol "string")))
+(fn request-reply ((answer value)) value
+  (compound (request-reply-type) "ok"
+    (list-push (list-new value)
+      (if (failed? answer) (opt-bytes-none)
+        (value-case answer
+          ((text s) (opt-bytes-some answer))
+          ((bytes b) (opt-bytes-some answer))
+          ((typed-list element items) (opt-bytes-some answer))
+          (else (opt-bytes-none)))))))
+
 ; The public evaluation operation, reachable through rpc.call and discoverable
 ; through rpc.describe. Source in, printed value (or "error:" diagnostic) out.
 (export "theater:simple/wisp.evaluate"
@@ -164,7 +182,7 @@
 ; the firing + result for (poll-events). handle-tick's arg is a bare timer-name
 ; string; the others arrive as a Tuple of args, so we take the raw CGRF as `any` and
 ; unmarshal it (the handler receives a (sequence ...) of the args). Returns are
-; ignored by the runtime (handle-request's reply is a future refinement); each
+; ignored by the runtime (except handle-request's, which is the reply); each
 ; answers "ok" or "error: ..." (handler-answer) so the chain shows failed handlers.
 (export "theater:simple/timer.handle-tick"
   (fn handle-tick ((name string)) string
@@ -180,6 +198,15 @@
 (export "theater:simple/message-server-client.handle-send"
   (fn handle-send ((raw any)) string
     (handler-answer (dispatch-event "on-message" (unmarshal raw)))))
+; After (msg-register): another actor's (msg-request this-actor message) arrives
+; here and is dispatched to on-request, which receives (sequence request-id
+; message-bytes). Its answer is the reply: a string or bytes. With no on-request
+; handler, or one that fails or answers something else, the requester gets an
+; empty answer and the actor keeps running (0277; before, a session had no
+; handle-request export, and a request stopped it).
+(export "theater:simple/message-server-client.handle-request"
+  (fn handle-request ((raw any)) any
+    (marshal (request-reply (dispatch-event "on-request" (unmarshal raw))))))
 ; Channel callbacks (same interface). After a peer (msg-open target initial-msg),
 ; Theater delivers the open/messages/close here — dispatched to on-channel-open /
 ; on-channel-message / on-channel-close for (poll-events). open/message arrive as a

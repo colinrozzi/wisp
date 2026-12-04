@@ -922,3 +922,58 @@ fn a_spawned_interpreter_runs_its_start_file_and_reports() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Requests into REPL sessions (0277): on-request's answer (a string or bytes)
+/// is the reply. With no on-request, a handler that fails, or another kind of
+/// answer, the reply is empty and the session keeps running: before, a session
+/// had no handle-request export and a request stopped it.
+#[test]
+fn a_request_reaches_on_request_and_never_stops_the_session() {
+    let root = std::env::temp_dir().join(format!("wisp-request-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let daemon = Daemon::start(&root);
+    for name in ["a", "b", "c"] {
+        daemon.ok(&["new", name]);
+    }
+    let list = daemon.ok(&["list"]);
+    let actor = |name: &str| {
+        list.lines()
+            .find(|l| l.split_whitespace().nth(1) == Some(name))
+            .and_then(|l| l.split_whitespace().nth(3))
+            .expect(&list)
+            .to_string()
+    };
+    let (b, c) = (actor("b"), actor("c"));
+    daemon.ok(&["eval", "b", "(msg-register)"]);
+    daemon.ok(&["eval", "c", "(msg-register)"]);
+    let ask = |to: &str| {
+        daemon.ok(&[
+            "eval",
+            "a",
+            &format!("(match (msg-request \"{to}\" \"hi\") ((ok b) (bytes->string b)) ((err e) (string-append \"err \" e)))"),
+        ])
+    };
+
+    daemon.ok(&[
+        "eval",
+        "b",
+        "(define on-request (lambda (e) (string-append \"got \" (bytes->string (list-get e 1)))))",
+    ]);
+    assert_eq!(ask(&b), "got hi");
+    // the request's bytes, answered as they came
+    daemon.ok(&[
+        "eval",
+        "b",
+        "(define on-request (lambda (e) (list-get e 1)))",
+    ]);
+    assert_eq!(ask(&b), "hi");
+    // a handler that fails: an empty answer, and b keeps running
+    daemon.ok(&["eval", "b", "(define on-request (lambda (e) (car 5)))"]);
+    assert_eq!(ask(&b), "");
+    assert_eq!(daemon.ok(&["eval", "b", "(+ 1 2)"]), "3");
+    // no on-request at all: the same
+    assert_eq!(ask(&c), "");
+    assert_eq!(daemon.ok(&["eval", "c", "(+ 1 2)"]), "3");
+    let _ = std::fs::remove_dir_all(&root);
+}
