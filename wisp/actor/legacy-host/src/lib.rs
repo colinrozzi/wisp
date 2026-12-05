@@ -353,12 +353,20 @@ impl Runtime {
         manifest: ManifestConfig,
         name: String,
     ) -> Result<Session> {
+        // The manifest's initial_state, as the runtime handler's spawn gives it, so a
+        // session started from a manifest (`new --manifest`, a boot-list service)
+        // runs its start file and gets its args, as a spawned child does (0290).
+        let init_state = manifest
+            .initial_state
+            .as_ref()
+            .map(|s| theater::pack_bridge::Value::String(s.clone()))
+            .unwrap_or_else(default_init_state);
         let (response_tx, response_rx) = oneshot::channel();
         self.commands.send(TheaterCommand::SpawnActor {
             wasm_bytes: wasm,
             name: Some(name),
             manifest: Some(manifest),
-            init_state: default_init_state(),
+            init_state,
             response_tx,
             subscription_tx: None,
             parent_id: None,

@@ -1126,6 +1126,30 @@ fn a_bundled_package_runs_from_its_own_sources_only() {
         std::thread::sleep(Duration::from_millis(200));
     };
     assert_eq!(booted, "from the package test-store");
+    // a session started from the same manifest by `new --manifest` gets it too:
+    // the daemon's own spawn gives the manifest's initial_state (0290)
+    daemon.ok(&[
+        "new",
+        "bynew",
+        "--manifest",
+        manifest("bynew", "start app/node.wisp\\narg store from-new")
+            .to_str()
+            .unwrap(),
+    ]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let out = daemon.cli(&["eval", "bynew", "booted"]);
+        if out.status.success() {
+            assert_eq!(text(&out.stdout), "from the package from-new");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "new --manifest: {}",
+            text(&out.stderr)
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
     // a source the package doesn't hold is refused, though it's on disk
     let other = daemon.run(&["eval", "bundled", "(require other \"app/other.wisp\")"]);
     assert!(other.contains("not in this package"), "{other}");
