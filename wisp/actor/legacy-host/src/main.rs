@@ -184,6 +184,16 @@ enum Command {
     Repl,
     /// Print the installed version.
     Version,
+    /// Build a bundled package (0290): this release's Wisp actor with FILE...
+    /// (paths under ROOT, embedded under those same paths) built into its wasm,
+    /// plus the standard library unless ROOT has its own std/ files. Writes
+    /// OUT.wisp (the generated source) and OUT.wasm. Needs no daemon.
+    Bundle {
+        out: PathBuf,
+        root: PathBuf,
+        #[arg(required = true)]
+        files: Vec<String>,
+    },
     /// Download the latest release and replace this binary in place.
     Upgrade,
 }
@@ -246,6 +256,17 @@ async fn main() -> Result<()> {
         }
         Command::Version => {
             println!("{VERSION}");
+            Ok(())
+        }
+        Command::Bundle { out, root, files } => {
+            let mut sources = wisp_interpreter_actor::bundle::std_built_in();
+            for file in &files {
+                let text = std::fs::read_to_string(root.join(file))
+                    .with_context(|| format!("reading {}", root.join(file).display()))?;
+                sources.insert(file.clone(), text);
+            }
+            let wasm = wisp_interpreter_actor::bundle::build_built_in(&sources, &out)?;
+            println!("{} ({} sources, {VERSION})", wasm.display(), sources.len());
             Ok(())
         }
         Command::Upgrade => upgrade(),
@@ -1199,7 +1220,11 @@ async fn run_client(command: Command, port: u16) -> Result<()> {
         Command::Follow { id, from, from_now } => follow(port, id, from, from_now).await,
         Command::Wait { id, from, timeout } => wait_once(port, id, from, timeout).await,
         Command::Cursors { id } => send(port, json!({ "op": "cursors", "id": id })).await,
-        Command::Serve | Command::Repl | Command::Version | Command::Upgrade => {
+        Command::Serve
+        | Command::Repl
+        | Command::Version
+        | Command::Upgrade
+        | Command::Bundle { .. } => {
             unreachable!("handled in main")
         }
     }
