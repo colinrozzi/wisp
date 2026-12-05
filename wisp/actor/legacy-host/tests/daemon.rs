@@ -769,6 +769,17 @@ fn a_spawned_interpreter_runs_its_start_file_and_reports() {
     std::fs::create_dir_all(root.join("svc")).unwrap();
     std::fs::write(root.join("svc/good.wisp"), "(define started 42)\n").unwrap();
     std::fs::write(root.join("svc/bad.wisp"), "(no-such-function 1)\n").unwrap();
+    // a start file's ./ require names a file next to it (0290)
+    std::fs::write(
+        root.join("svc/rel.wisp"),
+        "(require helper \"./helper.wisp\")\n(define got (help))\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("svc/helper.wisp"),
+        "(module helper (provide help) (define help (lambda () \"beside it\")))\n",
+    )
+    .unwrap();
     let config = root.join("config.toml");
     std::fs::write(
         &config,
@@ -844,6 +855,19 @@ fn a_spawned_interpreter_runs_its_start_file_and_reports() {
         "{good} / {seen}"
     );
     assert_eq!(daemon.ok(&["eval", "good", "started"]), "42");
+    let rel = spawn("rel", &format!("start svc/rel.wisp\\nreport {me}"));
+    assert!(!rel.contains("error"), "{rel}");
+    wait_for("start ready ");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let out = daemon.cli(&["eval", "rel", "got"]);
+        if out.status.success() {
+            assert_eq!(text(&out.stdout), "beside it");
+            break;
+        }
+        assert!(Instant::now() < deadline, "rel: {}", text(&out.stderr));
+        std::thread::sleep(Duration::from_millis(200));
+    }
 
     // a start file that fails, and one that isn't there: each reports failed, with why
     let bad = spawn("bad", &format!("start svc/bad.wisp\\nreport {me}"));
@@ -1049,7 +1073,7 @@ fn a_bundled_package_runs_from_its_own_sources_only() {
         wisp_interpreter_actor::bundle::std_sources(&actor.join("actor-main.wisp")).unwrap();
     sources.insert(
         "app/node.wisp".into(),
-        "(require lib \"app/lib.wisp\")\n\
+        "(require lib \"./lib.wisp\")\n\
          (require list \"std/list.wisp\")\n\
          (define booted (string-append (hello) \" \" (start-arg \"store\")))\n"
             .into(),
