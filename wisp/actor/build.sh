@@ -2,7 +2,7 @@
 # Build the wisp-repl actor: compile actor.wisp -> actor.wasm beside the manifest.
 # It is generated and not in git. Building legacy-host generates it too (build.rs);
 # this script is for `--actor-dir` and `set-default` when the host needn't rebuild.
-# Rebuild after editing actor.wisp or any included evaluator source (interpreter/*.wisp).
+# Rebuild after editing actor.wisp, actor-main.wisp or any included evaluator source (interpreter/*.wisp).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"

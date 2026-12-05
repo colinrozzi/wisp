@@ -451,6 +451,7 @@
     ((string=? name "self") 1)
     ((string=? name "log") 1)
     ((string=? name "panic") 1)
+    ((string=? name "start-arg") 1)
     ((string=? name "call") 1)
     ((string=? name "describe") 1)
     ((string=? name "exports") 1)
@@ -669,6 +670,36 @@
 ; terminal event is panicked: reason (0279). The call returns first.
 (fn apply-panic ((args (list value))) value
   (if (one-str? args) (unmarshal (raw-invoke "theater:simple/self" "panic" (marshal (list-get args 0)))) (failure "panic expects a reason string")))
+
+; A start file's configuration (0290): the "arg KEY VALUE" lines of the manifest's
+; initial_state, set once at init and never by a verb, so they come only from the
+; manifest (lux). (start-arg KEY) is the value, or a failure naming the missing key.
+; As with embedded sources, the lists exist only after the first arg: test the count.
+(global $start-arg-count s32 mut 0)
+(global $start-arg-keys (list string) mut 0)
+(global $start-arg-values (list string) mut 0)
+(fn start-arg-add ((key string) (v string)) s32
+  (begin
+    (if (i32.eq (global.get $start-arg-count) 0)
+      (begin
+        (global.set $start-arg-keys (list-new string))
+        (global.set $start-arg-values (list-new string))
+        0)
+      0)
+    (global.set $start-arg-keys (list-push (global.get $start-arg-keys) key))
+    (global.set $start-arg-values (list-push (global.get $start-arg-values) v))
+    (global.set $start-arg-count (i32.add (global.get $start-arg-count) 1))
+    0))
+(fn start-arg-at ((key string) (i s32)) value
+  (if (i32.ge_s i (global.get $start-arg-count))
+    (failure (string-append "no start arg: " key))
+    (if (string=? key (list-get (global.get $start-arg-keys) i))
+      (text (list-get (global.get $start-arg-values) i))
+      (start-arg-at key (i32.add i 1)))))
+(fn start-arg-has? ((key string)) s32 (i32.eq (failed? (start-arg-at key 0)) 0))
+(fn apply-start-arg ((args (list value))) value
+  (if (one-str? args) (start-arg-at (as-string (list-get args 0)) 0)
+    (failure "start-arg expects a key string")))
 
 ; store verbs (raw-CGRF convention). Each marshals its string args into a CGRF
 ; tuple, calls the matching raw import, and unmarshals the compound result. The
@@ -1966,7 +1997,7 @@
 (fn apply-help ((args (list value))) value
   (if (i32.eq (list-len args) 0)
     (text (string-append "Wisp REPL — a live session that drives and observes Theater.\nDefinitions accumulate: (define x ...) / (define f (lambda ...)) persist.\n\n"
-      (string-append "self/rpc:  (self) (log msg) (panic reason) (describe id) (exports id) (implements id iface) (call id fn arg...)\n"
+      (string-append "self/rpc:  (self) (log msg) (panic reason) (start-arg key) (describe id) (exports id) (implements id iface) (call id fn arg...)\n"
         (string-append "store:     (store-new) (store-put id text) (store-get id ref) (store-label id lbl ref)\n           (store-get-by-label id lbl) (store-list-labels id) (store-exists id ref) (store-size id) (store-put-at id lbl text)\n"
           (string-append "runtime:   (spawn-actor manifest-path [wasm-bytes]) -> actor-id   (list-actors) (actor-status id) (actor-state id) (actor-manifest id)\n           (stop-actor id) (kill-actor id) (subscribe-spawns) (unsubscribe-spawns) (shutdown-runtime)\nsessions:  (sessions) -> typed list of (session-info id name actor age-secs), one per REPL session;\n           actor is the address msg-send takes. Read one: (match (list-get (sessions) 0) ((session-info id name actor age) actor))\n           (handler-types) -> the daemon's handler types, sorted: a spawner writes a [[handler]] block for each\n"
             (string-append "messaging: (msg-register) (msg-send id text) (msg-request id text) (msg-list-requests)\n           (msg-respond req text) (msg-cancel req) (msg-open id text) (msg-send-channel cid text) (msg-close-channel cid)\n"
@@ -1998,6 +2029,7 @@
     ((string=? name "self") (apply-self args))
     ((string=? name "log") (apply-log args))
     ((string=? name "panic") (apply-panic args))
+    ((string=? name "start-arg") (apply-start-arg args))
     ((string=? name "call") (apply-call args))
     ((string=? name "describe") (apply-describe args))
     ((string=? name "exports") (apply-exports args))

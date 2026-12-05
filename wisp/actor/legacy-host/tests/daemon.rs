@@ -897,10 +897,16 @@ fn a_spawned_interpreter_runs_its_start_file_and_reports() {
             format!("run svc/good.wisp\\nreport {me}"),
             "start PATH",
         ),
+        // report is optional since 0290, but any other line must be an arg
         (
-            "noreport",
-            "start svc/good.wisp".to_string(),
-            "report ACTOR-ID",
+            "junk",
+            "start svc/good.wisp\\nother".to_string(),
+            "arg KEY VALUE",
+        ),
+        (
+            "latereport",
+            format!("start svc/good.wisp\\narg a b\\nreport {me}"),
+            "arg KEY VALUE",
         ),
         (
             "badid",
@@ -910,7 +916,7 @@ fn a_spawned_interpreter_runs_its_start_file_and_reports() {
         (
             "extra",
             format!("start svc/good.wisp\\nreport {me}\\nmore"),
-            "nothing may follow",
+            "arg KEY VALUE",
         ),
     ] {
         let out = spawn(name, &state);
@@ -1004,5 +1010,108 @@ fn panic_stops_the_session() {
         assert!(Instant::now() < deadline, "p still answers after panic");
         std::thread::sleep(Duration::from_millis(200));
     }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A bundled package (0290): the actor with its sources built into its wasm. Its
+/// start file and every module it requires come from the package, never the
+/// disk, so a file at the same path under the fs root doesn't shadow one, and a
+/// source outside the package is refused. The manifest's `arg` lines reach the
+/// start file through (start-arg KEY), with no report line needed; a bad arg
+/// line fails the spawn.
+#[test]
+fn a_bundled_package_runs_from_its_own_sources_only() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/daemon-test")
+        .join(format!("{}-bundle", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("app")).unwrap();
+    // on disk, at the paths the package uses: neither may be read
+    std::fs::write(
+        root.join("app/lib.wisp"),
+        "(module lib (provide hello) (define hello (lambda () \"from disk\")))\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("app/other.wisp"),
+        "(module other (provide x) (define x 1))\n",
+    )
+    .unwrap();
+    let config = root.join("config.toml");
+    std::fs::write(
+        &config,
+        format!("[filesystem]\nroot = {:?}\n", root.display().to_string()),
+    )
+    .unwrap();
+
+    let actor = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut sources =
+        wisp_interpreter_actor::bundle::std_sources(&actor.join("actor-main.wisp")).unwrap();
+    sources.insert(
+        "app/node.wisp".into(),
+        "(require lib \"app/lib.wisp\")\n\
+         (require list \"std/list.wisp\")\n\
+         (define booted (string-append (hello) \" \" (start-arg \"store\")))\n"
+            .into(),
+    );
+    sources.insert(
+        "app/lib.wisp".into(),
+        "(module lib (provide hello) (define hello (lambda () \"from the package\")))\n".into(),
+    );
+    let package = wisp_interpreter_actor::bundle::build(
+        &actor.join("actor-main.wisp"),
+        &sources,
+        &root.join("pkg"),
+    )
+    .unwrap();
+    let stock = std::fs::read_to_string(actor.join("manifest.toml"))
+        .unwrap()
+        .replace(
+            "package = \"./actor.wasm\"",
+            &format!("package = \"{}\"", package.display()),
+        );
+    let manifest = |name: &str, state: &str| {
+        let path = root.join(format!("{name}.toml"));
+        let text = stock.replace(
+            "name = \"wisp-interpreter\"",
+            &format!("name = \"{name}\"\ninitial_state = \"{state}\""),
+        );
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+
+    let daemon = Daemon::start_with(&root, &["--config", config.to_str().unwrap()]);
+    daemon.ok(&["new", "host"]);
+    let spawn = |name: &str, state: &str| {
+        daemon.run(&[
+            "eval",
+            "host",
+            &format!("(spawn-actor \"{}\")", manifest(name, state).display()),
+        ])
+    };
+
+    let spawned = spawn("bundled", "start app/node.wisp\\narg store test-store");
+    assert!(!spawned.contains("error"), "{spawned}");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let booted = loop {
+        let out = daemon.cli(&["eval", "bundled", "booted"]);
+        if out.status.success() {
+            break text(&out.stdout);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the start file never ran: {}",
+            text(&out.stderr)
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(booted, "from the package test-store");
+    // a source the package doesn't hold is refused, though it's on disk
+    let other = daemon.run(&["eval", "bundled", "(require other \"app/other.wisp\")"]);
+    assert!(other.contains("not in this package"), "{other}");
+
+    // a malformed arg line fails the spawn, naming why
+    let bad = spawn("badarg", "start app/node.wisp\\narg Store x");
+    assert!(bad.contains("arg key"), "{bad}");
     let _ = std::fs::remove_dir_all(&root);
 }

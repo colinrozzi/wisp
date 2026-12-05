@@ -38,7 +38,12 @@ fn main() {
 fn compile_actor() {
     // Everything actor.wisp can include. Granite's own source needs no line:
     // changing a build-dependency reruns this script.
-    for path in ["../actor.wisp", "../../interpreter", "../actor.wasm"] {
+    for path in [
+        "../actor.wisp",
+        "../actor-main.wisp",
+        "../../interpreter",
+        "../actor.wasm",
+    ] {
         println!("cargo:rerun-if-changed={path}");
     }
     println!("cargo:rerun-if-env-changed=GRANITE_RC");
