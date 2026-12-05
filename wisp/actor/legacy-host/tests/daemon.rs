@@ -1069,8 +1069,7 @@ fn a_bundled_package_runs_from_its_own_sources_only() {
     .unwrap();
 
     let actor = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut sources =
-        wisp_interpreter_actor::bundle::std_sources(&actor.join("actor-main.wisp")).unwrap();
+    let mut sources = wisp_interpreter_actor::bundle::std_built_in();
     sources.insert(
         "app/node.wisp".into(),
         "(require lib \"./lib.wisp\")\n\
@@ -1082,12 +1081,9 @@ fn a_bundled_package_runs_from_its_own_sources_only() {
         "app/lib.wisp".into(),
         "(module lib (provide hello) (define hello (lambda () \"from the package\")))\n".into(),
     );
-    let package = wisp_interpreter_actor::bundle::build(
-        &actor.join("actor-main.wisp"),
-        &sources,
-        &root.join("pkg"),
-    )
-    .unwrap();
+    // as `theater-repl bundle` builds it: against the actor sources in the binary
+    let package =
+        wisp_interpreter_actor::bundle::build_built_in(&sources, &root.join("pkg")).unwrap();
     let stock = std::fs::read_to_string(actor.join("manifest.toml"))
         .unwrap()
         .replace(

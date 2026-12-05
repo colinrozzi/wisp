@@ -397,15 +397,16 @@ the manifest: no verb changes them.
 
 A bundled package is the actor with a source tree built into its wasm (0290), so
 it needs nothing on disk to load its code: one wasm and one manifest. Build one
-from a wisp checkout:
+with any theater-repl release (no daemon, no wisp checkout):
 
 ```sh
-cargo run --manifest-path wisp/actor/legacy-host/Cargo.toml --example bundle -- \
-  out/field-node ~/work/field field/node.wisp field/server.wisp field/store.wisp …
+theater-repl bundle out/field-node ~/work/field field/node.wisp field/server.wisp field/store.wisp …
 ```
 
 Each file is embedded under the path given (relative to the root), and the
-standard library (`std/list`, `std/result`, `std/str`) is added. That writes
+standard library (`std/list`, `std/result`, `std/str`) is added unless a file
+replaces it. The interpreter in the package is the one built into that
+theater-repl, so a package built by vX runs vX's Wisp. That writes
 `out/field-node.wisp` (the generated source) and `out/field-node.wasm`. Name that
 wasm as the manifest's `package`, with `initial_state = "start field/node.wisp\n…"`.
 

@@ -7,6 +7,7 @@ use std::process::Command;
 
 fn main() {
     compile_actor();
+    write_actor_sources();
 
     let version = std::env::var("THEATER_REPL_VERSION")
         .ok()
@@ -73,6 +74,41 @@ fn compile_actor() {
         &out_dir.join("actor.wasm"),
         &manifest_dir.join("../actor.wasm"),
     );
+}
+
+/// The actor's own Wisp sources, `actor-main.wisp`, the interpreter and the
+/// standard library, as `$OUT_DIR/actor_sources.rs` (`ACTOR_SOURCES`, paths
+/// relative to wisp/). `theater-repl bundle` compiles packages against them
+/// (0290), so a package built by a release carries that release's interpreter.
+fn write_actor_sources() {
+    println!("cargo:rerun-if-changed=../../std");
+    let manifest_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let wisp = std::fs::canonicalize(manifest_dir.join("../..")).unwrap();
+    let mut entries = vec![(
+        "actor/actor-main.wisp".to_string(),
+        wisp.join("actor/actor-main.wisp"),
+    )];
+    for dir in ["interpreter", "std"] {
+        let mut names: Vec<String> = std::fs::read_dir(wisp.join(dir))
+            .unwrap()
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| name.ends_with(".wisp"))
+            .collect();
+        names.sort();
+        for name in names {
+            entries.push((format!("{dir}/{name}"), wisp.join(dir).join(&name)));
+        }
+    }
+    let mut out = String::from("pub const ACTOR_SOURCES: &[(&str, &str)] = &[\n");
+    for (path, file) in entries {
+        out.push_str(&format!(
+            "    ({path:?}, include_str!({:?})),\n",
+            file.display().to_string()
+        ));
+    }
+    out.push_str("];\n");
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::write(out_dir.join("actor_sources.rs"), out).unwrap();
 }
 
 /// Copy by rename, so a reader in this worktree never sees half a file. Leave an
