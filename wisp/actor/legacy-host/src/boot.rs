@@ -59,7 +59,10 @@ pub struct ServiceConfig {
     pub name: String,
     /// The Wisp file evaluated in each fresh session, relative to the
     /// filesystem root. Read again at every start, so edits take effect.
-    pub start: PathBuf,
+    /// Left out for a bundled package (0290): its `manifest`'s initial_state
+    /// names the start file, which is inside the package, and the actor runs it.
+    #[serde(default)]
+    pub start: Option<PathBuf>,
     /// A manifest to start this service's session from, instead of the daemon's
     /// default actor: an absolute path, its `package` resolved beside it, read
     /// again at every start like the start file. For a service whose handlers
@@ -223,15 +226,28 @@ pub fn validate(services: &[ServiceConfig], root: Option<&Path>) -> Result<()> {
             !services[..i].iter().any(|other| other.name == *name),
             "two services are named {name}"
         );
-        anyhow::ensure!(
-            service
-                .start
-                .components()
-                .all(|part| matches!(part, Component::Normal(_)))
-                && service.start.components().next().is_some(),
-            "service {name}: start {} must be a path under the filesystem root",
-            service.start.display()
-        );
+        match &service.start {
+            Some(start) => anyhow::ensure!(
+                start
+                    .components()
+                    .all(|part| matches!(part, Component::Normal(_)))
+                    && start.components().next().is_some(),
+                "service {name}: start {} must be a path under the filesystem root",
+                start.display()
+            ),
+            // a package: its manifest names the start file; no roster, which must
+            // be evaluated before the start file and can't be for a package
+            None => {
+                anyhow::ensure!(
+                    service.manifest.is_some(),
+                    "service {name}: give a start file, or a manifest whose initial_state names one"
+                );
+                anyhow::ensure!(
+                    service.roster.is_none(),
+                    "service {name}: a roster needs a start file the daemon evaluates"
+                );
+            }
+        }
         for (key, path) in [("manifest", &service.manifest), ("roster", &service.roster)] {
             if let Some(path) = path {
                 anyhow::ensure!(
@@ -645,9 +661,17 @@ async fn try_launch(
             Some(_) => tokio::time::sleep(Duration::from_millis(100)).await,
         }
     }
-    let path = daemon.services.root.join(&start);
-    let source =
-        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    // a start file on disk, read now; or none, for a package that runs its own
+    let source = match &start {
+        Some(start) => {
+            let path = daemon.services.root.join(start);
+            Some(
+                std::fs::read_to_string(&path)
+                    .with_context(|| format!("reading {}", path.display()))?,
+            )
+        }
+        None => None,
+    };
     if !current(daemon, name, generation) {
         return Ok(None);
     }
@@ -659,6 +683,27 @@ async fn try_launch(
         }
         None => daemon.default.lock().await.clone(),
     };
+    // Exactly one start file: the service's, or the package's (its manifest's
+    // initial_state), never both, so it can't run twice.
+    let packaged = actor
+        .manifest
+        .initial_state
+        .as_deref()
+        .and_then(|state| state.lines().next())
+        .and_then(|line| line.strip_prefix("start "))
+        .map(str::to_string);
+    let label = match (&start, &packaged) {
+        (Some(_), Some(_)) => {
+            anyhow::bail!("its manifest's initial_state names a start file, so leave out start")
+        }
+        (None, None) => anyhow::bail!("its manifest's initial_state names no start file"),
+        (Some(start), None) => start.display().to_string(),
+        (None, Some(path)) => format!("{path} (in the package)"),
+    };
+    let start_sha = match &source {
+        Some(source) => wisp_interpreter_actor::health::sha256_hex(source.as_bytes()),
+        None => wisp_interpreter_actor::health::sha256_hex(&actor.wasm),
+    };
     let session = daemon
         .runtime
         .spawn_named((*actor.wasm).clone(), actor.manifest.clone(), name.into())
@@ -669,10 +714,7 @@ async fn try_launch(
         Note {
             source: actor.origin,
             since: Instant::now(),
-            start: Some((
-                start.display().to_string(),
-                wisp_interpreter_actor::health::sha256_hex(source.as_bytes()),
-            )),
+            start: Some((label.clone(), start_sha)),
         },
     );
     let owned = daemon
@@ -699,23 +741,29 @@ async fn try_launch(
                 .map(|line| format!("(vector-push! service-roster {line})")),
         );
     }
-    forms.push(source.clone());
     let mut result = Ok(());
-    for form in &forms {
-        result = match session.evaluate(form).await {
-            Ok(output) if output.starts_with("error:") => Err(anyhow::anyhow!("{output}")),
-            Ok(_) => Ok(()),
-            Err(error) => Err(error),
-        };
-        if result.is_err() {
-            break;
+    match &source {
+        Some(source) => {
+            forms.push(source.clone());
+            for form in &forms {
+                result = match session.evaluate(form).await {
+                    Ok(output) if output.starts_with("error:") => Err(anyhow::anyhow!("{output}")),
+                    Ok(_) => Ok(()),
+                    Err(error) => Err(error),
+                };
+                if result.is_err() {
+                    break;
+                }
+            }
         }
+        // the package runs its own start file just after init: wait for its outcome
+        None => result = package_started(&session).await,
     }
     if let Err(error) = result {
         // Forget the actor before stopping it, so its death is not a second one.
         daemon.services.with(name, |s| s.actor = None);
         let _ = session.stop().await;
-        return Err(error.context(start.display().to_string()));
+        return Err(error.context(label));
     }
     // The start is done; a death noticed during it is handled now.
     let pending = daemon.services.with(name, |s| {
@@ -740,6 +788,28 @@ async fn try_launch(
     }
 }
 
+/// A package's start file runs on a timer just after its init (actor-main.wisp
+/// start-run), and records how it went: wait for `(start-outcome)` to say. Each
+/// evaluate queues behind the start file, so this rarely asks more than twice.
+async fn package_started(session: &wisp_interpreter_actor::Session) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        let outcome = session.evaluate("(start-outcome)").await?;
+        let outcome = outcome.trim().trim_matches('"');
+        if outcome == "ready" {
+            return Ok(());
+        }
+        if let Some(why) = outcome.strip_prefix("failed ") {
+            anyhow::bail!("{why}");
+        }
+        anyhow::ensure!(
+            outcome.is_empty() && Instant::now() < deadline,
+            "the start file gave no outcome: {outcome}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -747,7 +817,7 @@ mod tests {
     fn spec(restart: Restart, max_restarts: u32, period_secs: u64) -> ServiceConfig {
         ServiceConfig {
             name: "web".into(),
-            start: "serve.wisp".into(),
+            start: Some("serve.wisp".into()),
             manifest: None,
             roster: None,
             restart,
@@ -824,12 +894,20 @@ mod tests {
         assert!(validate(&[c.clone(), c.clone()], Some(root)).is_err());
         for bad in ["/etc/x.wisp", "../x.wisp", "a/../../x.wisp", ""] {
             let mut c = c.clone();
-            c.start = bad.into();
+            c.start = Some(bad.into());
             assert!(validate(&[c], Some(root)).is_err(), "{bad}");
         }
         assert!(
             toml::from_str::<ServiceConfig>("name = \"w\"\nstart = \"s\"\nrestart = \"sometimes\"")
                 .is_err()
         );
+        // a package (0290): no start, but then a manifest, and no roster
+        let mut package = c.clone();
+        package.start = None;
+        assert!(validate(std::slice::from_ref(&package), Some(root)).is_err());
+        package.manifest = Some("/srv/pkg.toml".into());
+        assert!(validate(std::slice::from_ref(&package), Some(root)).is_ok());
+        package.roster = Some("/srv/roster".into());
+        assert!(validate(&[package], Some(root)).is_err());
     }
 }

@@ -192,6 +192,9 @@
                         (string-append "start failed " (string-append who (string-append " " (substring out 0 (if (i32.gt_s (string-len out) 200) 200 (string-len out))))))
                         (string-append "start ready " who)))
               (begin
+                (start-outcome-set (if (string-prefix? out "error:")
+                  (string-append "failed " (substring out 0 (if (i32.gt_s (string-len out) 200) 200 (string-len out))))
+                  "ready"))
                 ; with no report line there is no one to tell
                 (if (string-len (global.get $start-report))
                   (begin

@@ -497,3 +497,60 @@ fn a_service_that_panics_is_recorded_as_panicked() {
         "{row:?}"
     );
 }
+
+/// A bundled package as a service (0290): no start file on disk, only a manifest
+/// whose package is the bundle and whose initial_state names the start file
+/// inside it, with its args. The daemon starts it, waits for that start file's
+/// outcome, and counts a failing one as a failed start, as for a start file on
+/// disk. A service that gives both a start file and a manifest naming one is
+/// refused, so a start file never runs twice.
+#[test]
+fn a_bundled_package_runs_as_a_service() {
+    let actor = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/services-test")
+        .join(format!("{}-package-files", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut sources = wisp_interpreter_actor::bundle::std_built_in();
+    sources.insert(
+        "app/good.wisp".into(),
+        "(define booted (string-append \"up as \" (start-arg \"role\")))\n".into(),
+    );
+    sources.insert("app/bad.wisp".into(), "(no-such-function 1)\n".into());
+    let package =
+        wisp_interpreter_actor::bundle::build_built_in(&sources, &dir.join("pkg")).unwrap();
+    let stock = std::fs::read_to_string(actor.join("manifest.toml")).unwrap();
+    let manifest = |name: &str, state: &str| {
+        let path = dir.join(format!("{name}.toml"));
+        let text = stock
+            .replace(
+                "package = \"./actor.wasm\"",
+                &format!("package = \"{}\"", package.display()),
+            )
+            .replace(
+                "name = \"wisp-interpreter\"",
+                &format!("name = \"{name}\"\ninitial_state = \"{state}\""),
+            );
+        std::fs::write(&path, text).unwrap();
+        path.display().to_string()
+    };
+    let good = manifest("good", "start app/good.wisp\\narg role web");
+    let bad = manifest("bad", "start app/bad.wisp");
+
+    let daemon = Daemon::start(
+        "package",
+        &[("svc/start.wisp", GOOD)],
+        &format!(
+            "[[service]]\nname = \"web\"\nmanifest = {good:?}\n\n\
+             [[service]]\nname = \"broken\"\nmanifest = {bad:?}\nmax_restarts = 0\n\n\
+             [[service]]\nname = \"twice\"\nstart = \"svc/start.wisp\"\nmanifest = {good:?}\nmax_restarts = 0\n"
+        ),
+    );
+    daemon.until("web", "running", |row| row[1] == "running");
+    assert_eq!(daemon.ok(&["eval", "web", "booted"]), "up as web");
+    let broken = daemon.until("broken", "given up", |row| row[1] == "given-up");
+    assert!(broken.join(" ").contains("no-such-function"), "{broken:?}");
+    let twice = daemon.until("twice", "given up", |row| row[1] == "given-up");
+    assert!(twice.join(" ").contains("leave out start"), "{twice:?}");
+}

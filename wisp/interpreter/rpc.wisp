@@ -452,6 +452,7 @@
     ((string=? name "log") 1)
     ((string=? name "panic") 1)
     ((string=? name "start-arg") 1)
+    ((string=? name "start-outcome") 1)
     ((string=? name "call") 1)
     ((string=? name "describe") 1)
     ((string=? name "exports") 1)
@@ -697,6 +698,14 @@
       (text (list-get (global.get $start-arg-values) i))
       (start-arg-at key (i32.add i 1)))))
 (fn start-arg-has? ((key string)) s32 (i32.eq (failed? (start-arg-at key 0)) 0))
+; How the start file named by initial_state went (0290): "" before it has run,
+; "ready", or "failed REASON". The actor's start-run sets it; (start-outcome) reads
+; it, so a daemon that started the actor from a manifest can tell (boot.rs).
+(global $start-outcome string mut 0)
+(fn start-outcome-set ((s string)) s32 (begin (global.set $start-outcome s) 0))
+(fn apply-start-outcome ((args (list value))) value
+  (if (i32.ne (list-len args) 0) (failure "start-outcome expects no arguments")
+    (text (if (string-len (global.get $start-outcome)) (global.get $start-outcome) ""))))
 (fn apply-start-arg ((args (list value))) value
   (if (one-str? args) (start-arg-at (as-string (list-get args 0)) 0)
     (failure "start-arg expects a key string")))
@@ -2030,6 +2039,7 @@
     ((string=? name "log") (apply-log args))
     ((string=? name "panic") (apply-panic args))
     ((string=? name "start-arg") (apply-start-arg args))
+    ((string=? name "start-outcome") (apply-start-outcome args))
     ((string=? name "call") (apply-call args))
     ((string=? name "describe") (apply-describe args))
     ((string=? name "exports") (apply-exports args))
