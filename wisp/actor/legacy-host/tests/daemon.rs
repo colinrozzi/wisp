@@ -1135,3 +1135,103 @@ fn a_bundled_package_runs_from_its_own_sources_only() {
     assert!(bad.contains("arg key"), "{bad}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// 0292 (lux): a child's explicit wisp-crypto keys always win. A child whose
+/// manifest says keys = [] can't sign with its spawner's key, whatever the
+/// manifest's package line says: with one (a path or "built-in") its sign is
+/// refused, and without one the spawn itself is refused, so no child runs on
+/// the spawner's grant. The control, with no wisp-crypto block at all, inherits
+/// the spawner's keys (0156) and signs, so the probe can sign when allowed.
+#[test]
+fn a_childs_explicit_keys_always_win() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/daemon-test")
+        .join(format!("{}-child-keys", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("fs")).unwrap();
+    std::fs::create_dir_all(root.join("keys")).unwrap();
+    std::fs::write(
+        root.join("fs/probe.wisp"),
+        "(define r (match (sign \"k1\" \"abc\") ((ok s) \"signed\") ((err e) (string-append \"refused: \" e))))\n",
+    )
+    .unwrap();
+    let config = root.join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "[filesystem]\nroot = {:?}\n[keys]\ndir = {:?}\n",
+            root.join("fs").display().to_string(),
+            root.join("keys").display().to_string()
+        ),
+    )
+    .unwrap();
+    let actor = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let package = std::fs::canonicalize(actor.join("actor.wasm")).unwrap();
+    let stock = std::fs::read_to_string(actor.join("manifest.toml")).unwrap();
+    // a manifest named `name`, its package line replaced by `package` ("" for none),
+    // with or without a wisp-crypto block granting no keys
+    let manifest = |name: &str, package: &str, block: bool| {
+        let mut text = stock
+            .replace("package = \"./actor.wasm\"", package)
+            .replace(
+                "name = \"wisp-interpreter\"",
+                &format!("name = \"{name}\"\ninitial_state = \"start probe.wisp\""),
+            );
+        if block {
+            text.push_str("\n[[handler]]\ntype = \"wisp-crypto\"\nkeys = []\n");
+        }
+        let path = root.join(format!("{name}.toml"));
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+
+    let daemon = Daemon::start_with(&root, &["--config", config.to_str().unwrap()]);
+    daemon.ok(&["new", "host"]);
+    daemon.ok(&["eval", "host", "(key-new \"k1\")"]);
+    let spawn = |path: PathBuf| {
+        daemon.run(&[
+            "eval",
+            "host",
+            &format!("(spawn-actor \"{}\")", path.display()),
+        ])
+    };
+    // the probe's answer in session `name`, once its start file has run
+    let probe = |name: &str| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let out = daemon.cli(&["eval", name, "r"]);
+            if out.status.success() {
+                return text(&out.stdout);
+            }
+            assert!(Instant::now() < deadline, "{name}: {}", text(&out.stderr));
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+
+    let with_path = format!("package = \"{}\"", package.display());
+    for (name, line) in [
+        ("path", with_path.as_str()),
+        ("builtin", "package = \"built-in\""),
+    ] {
+        let out = spawn(manifest(name, line, true));
+        assert!(!out.contains("error"), "{name}: {out}");
+        let r = probe(name);
+        assert!(
+            r.starts_with("refused: "),
+            "{name} signed with keys = []: {r}"
+        );
+    }
+    // no package line: refused at spawn, so nothing runs to sign
+    let out = spawn(manifest("nopackage", "", true));
+    assert!(out.contains("bad-manifest"), "{out}");
+    let missing = daemon.cli(&["eval", "nopackage", "r"]);
+    assert!(
+        !missing.status.success(),
+        "a child with no package line runs"
+    );
+    // the control: no wisp-crypto block inherits the spawner's keys
+    let out = spawn(manifest("inherits", &with_path, false));
+    assert!(!out.contains("error"), "{out}");
+    assert_eq!(probe("inherits"), "signed");
+    let _ = std::fs::remove_dir_all(&root);
+}
