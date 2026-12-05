@@ -232,6 +232,22 @@ max_restarts = 5             # more restarts than this within period_secs,
 period_secs = 60             #   and the daemon gives up
 ```
 
+A bundled package runs as a service with no start file on disk (0290): give only
+`manifest`, naming the package with `initial_state = "start PATH\narg …"`. The
+start file is the package's own; the daemon starts the session from the manifest,
+waits for that file's outcome (`(start-outcome)`: `ready` or `failed …`), and
+counts a failure as a failed start, as for a start file on disk:
+
+```toml
+[[service]]
+name = "viewer"
+manifest = "/abs/field-viewer.toml"   # package = the bundle, initial_state = "start …"
+```
+
+Giving `start` as well as a manifest whose `initial_state` names a start file is a
+failed start (`leave out start`), so a start file never runs twice; a package
+service takes no `roster`.
+
 `[http] allowed_hosts` is the http-client allowlist: an exact match on the URL's
 host (no port, no wildcards; `localhost` and `127.0.0.1` are different hosts), as
 Theater's handler checks it. A request to any other host fails with
