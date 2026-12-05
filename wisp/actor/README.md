@@ -413,8 +413,10 @@ Such an actor reads only its own sources: its start file and every `require` com
 from the package, never the disk, a URL or the daemon's bundle, so a file in its
 fs root can't shadow one of its modules, and a source the package doesn't hold
 is refused (`source is not in this package: …`). Paths are as `require` resolves
-them, relative to the package root, and a start file's requires name modules from
-that root (`(require store "field/store.wisp")`). `include` still goes through the
+them, relative to the package root. A start file's `./` and `../` requires name
+files next to it, as a module's do (`(require store "./store.wisp")` in
+`field/node.wisp` is `field/store.wisp`); this holds for every start file named by
+`initial_state`, bundled or on disk. `include` still goes through the
 host's `wisp-source`.
 
 How it works: this is the userland supervisor of theater#235's supervision

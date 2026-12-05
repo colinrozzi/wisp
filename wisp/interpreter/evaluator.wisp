@@ -476,14 +476,25 @@
       (global.set $started 1) 0)))
 
 ; base is the canonical source file, or empty for interactive input. Each input
-; gets its own include-once set, matching one compiler expansion graph.
+; gets its own include-once set, matching one compiler expansion graph. A relative
+; require at its top level names a file from the root (the daemon's boot list
+; evaluates start files this way).
 (export (fn evaluate-from ((source string) (base string)) string
+  (evaluate-with source base (list-new string))))
+
+; A start file named by a manifest's initial_state (0290): base is on the source
+; stack, so its "./" and "../" requires name files next to it, as a module's do
+; (#157), in a bundled package as on disk.
+(fn evaluate-start ((source string) (base string)) string
+  (evaluate-with source base (list-push (list-new string) base)))
+
+(fn evaluate-with ((source string) (base string) (stack (list string))) string
   (begin
     (ensure-started)
     (start-steps)
     (global.set $include-seen (list-new string))
     (global.set $loading (list-new string))
-    (global.set $source-stack (list-new string))
+    (global.set $source-stack stack)
     (if (string-len base) (begin (global.set $include-seen (list-push (global.get $include-seen) base)) 0) 0)
     (if (i32.gt_s (string-len source) (if (string-len base) 65536 4096)) "error: source exceeds input limit"
       (let (forms (expand-source source base 0))
@@ -494,4 +505,4 @@
                 (value-case expanded
                   ((sequence ready) (show (eval-body ready 0 (list-new binding) 0 1 (nil))))
                   (else (show expanded)))))
-            (else (show forms)))))))))
+            (else (show forms))))))))

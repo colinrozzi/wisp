@@ -183,7 +183,7 @@
         ; a bundled package's start file is one of its own sources, never the disk
         (let (src (if (embedded?) (embedded-source path) (read-source-from-path path)))
           (let (out (value-case src
-                      ((text s) (evaluate-from s path))
+                      ((text s) (evaluate-start s path))
                       (else (string-append "error: cannot read " path))))
             (let (who (if (string-len (global.get $start-token))
                         (string-append (self) (string-append " " (global.get $start-token)))
