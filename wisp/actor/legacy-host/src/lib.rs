@@ -1,3 +1,4 @@
+pub mod bundle;
 pub mod chain;
 pub mod crypto;
 pub mod deaths;

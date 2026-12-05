@@ -256,10 +256,42 @@
                 (else (normalize-source (substring joined (string-len root) (string-len joined)) path)))))
           (normalize-source joined path))))))
 
+; A bundled package's sources (0290): an actor built with sources embedded in its
+; wasm installs them here once, at init (embed, from its embedded-install). Such an
+; actor reads ONLY these, never the disk, a URL or the daemon's bundle, so nothing
+; outside the package can shadow one of its modules (lux). Paths are as require
+; resolves them: relative to the package root, like "field/store.wisp".
+; The lists exist only once the first source is embedded (a list global starts as
+; no list at all), so everything tests the count.
+(global $embedded-count s32 mut 0)
+(global $embedded-paths (list string) mut 0)
+(global $embedded-texts (list string) mut 0)
+(fn embedded? () s32 (i32.gt_s (global.get $embedded-count) 0))
+(fn embed ((path string) (source string)) s32
+  (begin
+    (if (i32.eq (global.get $embedded-count) 0)
+      (begin
+        (global.set $embedded-paths (list-new string))
+        (global.set $embedded-texts (list-new string))
+        0)
+      0)
+    (global.set $embedded-paths (list-push (global.get $embedded-paths) path))
+    (global.set $embedded-texts (list-push (global.get $embedded-texts) source))
+    (global.set $embedded-count (i32.add (global.get $embedded-count) 1))
+    0))
+(fn embedded-source-at ((path string) (i s32)) value
+  (if (i32.ge_s i (global.get $embedded-count))
+    (failure (string-append "source is not in this package: " path))
+    (if (string=? path (list-get (global.get $embedded-paths) i))
+      (text (list-get (global.get $embedded-texts) i))
+      (embedded-source-at path (i32.add i 1)))))
+(fn embedded-source ((path string)) value (embedded-source-at path 0))
+
 (fn read-source-at ((source string)) value
-  (if (url-source? source) (read-source-from-url source)
-    (let (on-disk (read-source-from-path source))
-      (if (failed? on-disk) (read-source-from-bundle source on-disk) on-disk))))
+  (if (embedded?) (embedded-source source)
+    (if (url-source? source) (read-source-from-url source)
+      (let (on-disk (read-source-from-path source))
+        (if (failed? on-disk) (read-source-from-bundle source on-disk) on-disk)))))
 
 ; Load an explicit source as a module and evaluate its forms at top level. A
 ; well-formed file defines (module NAME ...), which registers NAME in $modules on

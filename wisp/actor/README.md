@@ -7,7 +7,9 @@ actor system** through a broad set of host interfaces. It's the interactive way 
 prototype and develop Theater actors — poke at the system live, then crystallize
 the working code into an actor.
 
-`actor.wisp` is the whole actor: it `(include …)`s the shared evaluator
+`actor-main.wisp` is the whole actor (`actor.wisp`, the entry the build compiles,
+includes it with no embedded sources; a bundled package includes it with its
+own): it `(include …)`s the shared evaluator
 (`interpreter/evaluator.wisp`, which includes the codec `marshal.wisp` and the host
 bridge `rpc.wisp`) and declares the Theater ABI in Wisp. The stock compiler emits
 `actor.wasm`, which is generated and not in git: building `legacy-host` or running
@@ -365,8 +367,8 @@ its spawner. When it has run, the child sends the `report` actor one message,
 `start ready <its id>`, or `start failed <its id> <why>` (the `error:` text, cut to
 200 bytes); the spawner decides what a failure means (the supervisor counts it as
 a death). The path is relative to the child's fs root, 1 to 256 bytes, with no
-empty, `.` or `..` part; the report id is 1 to 64 of `[0-9a-f-]`; and nothing may
-follow the report line. Anything else makes `init` fail, so `spawn-actor`
+empty, `.` or `..` part; the report id is 1 to 64 of `[0-9a-f-]`. Anything else
+makes `init` fail, so `spawn-actor`
 returns the reason (`start: the path has a '..' part`), rather than starting an
 empty session. With no `initial_state`, an interpreter starts empty, as before.
 
@@ -377,6 +379,43 @@ a spawner that gives each child its own secret token (the supervisor does) can
 tell that child's report from one a sibling forged. It stays secret only while no
 child can read another's manifest or state, i.e. while children have no runtime
 grant (`actor-manifest`, `actor-state`).
+
+The report line is optional (0290): an actor started on its own, with no
+spawner waiting, gives only `start PATH`. After it, up to 32 `arg KEY VALUE` lines
+are the start file's configuration, read with `(start-arg "KEY")` (the value, or a
+failure naming the missing key):
+
+```toml
+initial_state = "start field/node.wisp\narg store server3\narg listen 127.0.0.1:7800"
+```
+
+A key is 1 to 32 of `[a-z0-9-]` and given once, a value 1 to 256 bytes; checking
+what a value may hold is the start file's job. Args are set only by `init`, from
+the manifest: no verb changes them.
+
+### Bundled packages
+
+A bundled package is the actor with a source tree built into its wasm (0290), so
+it needs nothing on disk to load its code: one wasm and one manifest. Build one
+from a wisp checkout:
+
+```sh
+cargo run --manifest-path wisp/actor/legacy-host/Cargo.toml --example bundle -- \
+  out/field-node ~/work/field field/node.wisp field/server.wisp field/store.wisp …
+```
+
+Each file is embedded under the path given (relative to the root), and the
+standard library (`std/list`, `std/result`, `std/str`) is added. That writes
+`out/field-node.wisp` (the generated source) and `out/field-node.wasm`. Name that
+wasm as the manifest's `package`, with `initial_state = "start field/node.wisp\n…"`.
+
+Such an actor reads only its own sources: its start file and every `require` come
+from the package, never the disk, a URL or the daemon's bundle, so a file in its
+fs root can't shadow one of its modules, and a source the package doesn't hold
+is refused (`source is not in this package: …`). Paths are as `require` resolves
+them, relative to the package root, and a start file's requires name modules from
+that root (`(require store "field/store.wisp")`). `include` still goes through the
+host's `wisp-source`.
 
 How it works: this is the userland supervisor of theater#235's supervision
 design; the runtime itself neither restarts nor owns actors. Before spawning
@@ -648,7 +687,7 @@ The bridge (`interpreter/rpc.wisp`) is uniform, so adding a verb is small:
    deployments enable handlers via the manifest instead), and stub it in
    `tests/interpreter_engine.rs` (the packr preflight has no wildcard trap).
 
-For an inbound trigger: add an `export` in `actor.wisp` for the callback
+For an inbound trigger: add an `export` in `actor-main.wisp` for the callback
 (`handle-*`) that calls `(dispatch-event "on-…" <event>)` — the arg is a bare value
 for single-arg callbacks, or the raw `any` unmarshalled to a `(sequence …)` for
 Tuple-wrapped ones.
@@ -662,7 +701,7 @@ give `(err "unmarshal: …")`. See `decode-cgrf` in `interpreter/marshal.wisp` a
 
 ## The actor ABI and `wisp-source`
 
-`actor.wisp` exports:
+`actor-main.wisp` exports:
 
 - `theater:simple/actor.init(state) -> result<tuple<option<list<u8>>>, string>` —
   lifecycle entry; a fresh module is an empty session, so init is not a reset.
