@@ -562,6 +562,9 @@ async fn new_runtime(loaded: &Loaded, config: &ReplConfig) -> Result<Runtime> {
                     .and_then(|tcp| tcp.client_tls.as_ref())
                     .map(|c| c.ca_cert.clone()),
                 skip_verify: false,
+                // a pin (theater#275) is a per-actor choice, in its manifest's
+                // client_tls; the daemon's own default trusts the roots or ca_cert
+                pin_sha256: None,
                 auto_handshake: false,
             }),
             ..Default::default()
