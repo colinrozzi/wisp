@@ -440,8 +440,8 @@ struct HttpConfig {
     allowed_hosts: Vec<String>,
 }
 
-/// `[keys]`: the directory of signing keys, one `<name>.key` per key. No section:
-/// the key verbs return an error.
+/// `[keys]`: the directory theater:simple/keys keeps keys in (`<name>.key`,
+/// `<name>.p256`, `<name>.x25519`). No section: the key verbs return an error.
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KeysConfig {
@@ -564,9 +564,8 @@ async fn new_runtime(loaded: &Loaded, config: &ReplConfig) -> Result<Runtime> {
     let grants = wisp_interpreter_actor::Grants {
         fs: fs_access(config)?,
         http,
-        keys: wisp_interpreter_actor::crypto::KeyAccess {
+        keys: theater_handler_keys::KeysHandlerConfig {
             dir: config.keys.as_ref().map(|keys| keys.dir.clone()),
-            grant: None,
         },
         tcp: theater_handler_tcp::TcpHandlerConfig {
             server_tls: config

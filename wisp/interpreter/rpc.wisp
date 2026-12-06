@@ -276,37 +276,34 @@
 (import wisp-chain tail ((actor string) (n s32)) (result (list chain-event) string))
 (import wisp-chain verify ((actor string)) (result chain-check string))
 
-; wisp-crypto: the theater-repl daemon's hashing and signing (crypto.pact). Signing
-; keys stay in the daemon, in the [keys] directory; a session only names them.
-(import wisp-crypto sha256 ((data (list u8))) string)
-(import wisp-crypto key-new ((name string)) (result string string))
-(import wisp-crypto key-public ((name string)) (result string string))
-(import wisp-crypto key-list () (result (list string) string))
-(import wisp-crypto sign ((name string) (data (list u8))) (result string string))
-(import wisp-crypto verify ((public-key string) (signature string) (data (list u8))) bool)
-(import wisp-crypto p256-key-new ((name string)) (result string string))
-(import wisp-crypto p256-public ((name string)) (result string string))
-(import wisp-crypto vapid-header ((name string) (audience string) (subject string)) (result string string))
-(import wisp-crypto webpush-encrypt ((p256dh string) (auth string) (payload (list u8))) (result (list u8) string))
-(import wisp-crypto x25519-key-new ((name string)) (result string string))
-(import wisp-crypto x25519-public ((name string)) (result string string))
-(import wisp-crypto seal ((recipient string) (plaintext (list u8))) (result (list u8) string))
-(import wisp-crypto open ((name string) (sealed (list u8))) (result (list u8) string))
-(import wisp-crypto scrypt-hash ((password (list u8))) (result string string))
-(import wisp-crypto scrypt-check ((password (list u8)) (line string)) bool)
-(import wisp-crypto random-bytes ((n u32)) (result (list u8) string))
+; theater:simple/keys (theater#277): keys the daemon holds, in the [keys] directory; a
+; session names them and never sees one. Which it may use is its manifest's keys block.
+(import theater:simple/keys key-new ((name string)) (result string string))
+(import theater:simple/keys public ((name string)) (result string string))
+(import theater:simple/keys sign ((name string) (data (list u8))) (result string string))
+(import theater:simple/keys list () (result (list string) string))
+(import theater:simple/keys p256-key-new ((name string)) (result string string))
+(import theater:simple/keys p256-public ((name string)) (result string string))
+(import theater:simple/keys p256-sign ((name string) (data (list u8))) (result (list u8) string))
+(import theater:simple/keys webpush-encrypt ((p256dh string) (auth string) (payload (list u8))) (result (list u8) string))
+(import theater:simple/keys x25519-key-new ((name string)) (result string string))
+(import theater:simple/keys x25519-public ((name string)) (result string string))
+(import theater:simple/keys seal ((recipient string) (plaintext (list u8))) (result (list u8) string))
+(import theater:simple/keys open ((name string) (sealed (list u8))) (result (list u8) string))
+; theater:simple/random: the OS's randomness (getrandom)
+(import theater:simple/random random-bytes ((len u32)) (result (list u8) string))
 ; granite-crypto (github.com/colinrozzi/granite-crypto, pinned in
-; wisp/actor/granite-crypto.pin): composed into this module at build time
-; (legacy-host/src/compose.rs), so these are internal calls, never host calls, and
-; the built actor has no such import.
+; wisp/actor/granite-crypto.toml): composed into this module at build time
+; (legacy-host/src/granite_crypto.rs), so these are internal calls, never host calls,
+; and the built actor has no such import.
 (import granite:crypto/core sha256 ((data (list u8))) (list u8))
 (import granite:crypto/core hmac-sha1 ((key (list u8)) (data (list u8))) (list u8))
 (import granite:crypto/core hmac-sha256 ((key (list u8)) (data (list u8))) (list u8))
 (import granite:crypto/core ed25519-verify ((public (list u8)) (signature (list u8)) (message (list u8))) bool)
 (import granite:crypto/core scrypt-line ((password (list u8)) (salt (list u8))) (option string))
 (import granite:crypto/core scrypt-check-line ((password (list u8)) (line string)) bool)
-(import wisp-crypto hmac-sha1 ((key (list u8)) (data (list u8))) string)
-(import wisp-crypto hmac-sha256 ((key (list u8)) (data (list u8))) string)
+(import granite:crypto/core vapid-signing-input ((audience string) (subject string) (exp u64)) string)
+(import granite:crypto/core vapid-header ((signing-input string) (signature (list u8)) (public string)) string)
 
 ; message-server: inter-actor messaging. Clean string/list<u8>/result shapes; the
 ; message bodies cross as list<u8> via str->bytes. (send/request target ANOTHER
@@ -890,7 +887,7 @@
   (if (i32.ne (list-len args) 0) (failure "handler-types expects no arguments")
     (unmarshal (raw-invoke "wisp-sessions" "handler-types" (arg-tuple (list-new value))))))
 
-; --- crypto (wisp-crypto) ----------------------------------------------------
+; --- crypto (granite-crypto, theater:simple/keys, theater:simple/random) -----------
 ; (sha256 x) -> 64 hex chars, x a string or bytes. (key-new name) / (key-public name)
 ; -> (ok public-key-hex). (key-list) -> (ok names); like the others it fails with no
 ; [keys] section, so it wraps. (sign name text) -> (ok sig-hex), text a string or
@@ -965,22 +962,31 @@
   (if (if (i32.eq (list-len args) 1) (crypto-data? (list-get args 0)) 0)
     (crypto-hex (unmarshal (raw-invoke "granite:crypto/core" "sha256" (marshal (str-to-bytes (list-get args 0))))))
     (failure "sha256 expects (sha256 string-or-bytes)")))
+;; theater:simple/keys answers a result whose other side is typed (tuple); the
+;; verbs answered result<T, string> before (wisp-crypto), and print the same now.
+(fn keyed ((ok-type value) (r value)) value
+  (value-case r
+    ((compound ty case items)
+      (if (i32.or (string=? case "ok") (string=? case "err"))
+        (compound (mk-result-type ok-type (symbol "string")) case items)
+        r))
+    (else r)))
 (fn apply-key-new ((args (list value))) value
   (if (if (i32.eq (list-len args) 1) (string-arg? (list-get args 0)) 0)
-    (unmarshal (raw-invoke "wisp-crypto" "key-new" (marshal (list-get args 0))))
+    (keyed (symbol "string") (unmarshal (raw-invoke "theater:simple/keys" "key-new" (marshal (list-get args 0)))))
     (failure "key-new expects (key-new name)")))
 (fn apply-key-public ((args (list value))) value
   (if (if (i32.eq (list-len args) 1) (string-arg? (list-get args 0)) 0)
-    (unmarshal (raw-invoke "wisp-crypto" "key-public" (marshal (list-get args 0))))
+    (keyed (symbol "string") (unmarshal (raw-invoke "theater:simple/keys" "public" (marshal (list-get args 0)))))
     (failure "key-public expects (key-public name)")))
 (fn apply-key-list ((args (list value))) value
   (if (i32.ne (list-len args) 0) (failure "key-list expects no arguments")
-    (unmarshal (raw-invoke "wisp-crypto" "key-list" (arg-tuple (list-new value))))))
+    (keyed (sequence (list-push (list-push (list-new value) (symbol "list")) (symbol "string"))) (unmarshal (raw-invoke "theater:simple/keys" "list" (arg-tuple (list-new value)))))))
 (fn apply-sign ((args (list value))) value
   (if (if (i32.eq (list-len args) 2)
         (i32.and (string-arg? (list-get args 0)) (crypto-data? (list-get args 1))) 0)
-    (unmarshal (raw-invoke "wisp-crypto" "sign"
-      (marshal (sequence (list-push (list-push (list-new value) (list-get args 0)) (str-to-bytes (list-get args 1)))))))
+    (keyed (symbol "string") (unmarshal (raw-invoke "theater:simple/keys" "sign"
+      (marshal (sequence (list-push (list-push (list-new value) (list-get args 0)) (str-to-bytes (list-get args 1))))))))
     (failure "sign expects (sign key-name text)")))
 (fn apply-verify ((args (list value))) value
   (if (if (i32.eq (list-len args) 3)
@@ -992,26 +998,53 @@
             (marshal (sequence (list-push (list-push (list-push (list-new value) public) signature) (str-to-bytes (list-get args 2))))))))))
     (failure "verify expects (verify public-key-hex sig-hex text)")))
 
+; VAPID (RFC 8292): an ES256 JWT for the audience, good for 12 hours. granite-crypto
+; builds the token's public parts (claims as escaped JSON); the key handler signs it.
+(fn vapid-claims-exp ((now value)) value
+  (value-case now
+    ((u64-value ms) (u64-value (i64.add (i64.div_u ms (i64.const 1000)) (i64.const 43200))))
+    (else now)))
+(fn vapid ((args (list value))) value
+  (let (name (list-get args 0))
+    (let (exp (vapid-claims-exp (unmarshal (raw-invoke "theater:simple/timer" "now" (arg-tuple (list-new value))))))
+      (let (input (unmarshal (raw-invoke "granite:crypto/core" "vapid-signing-input"
+                    (marshal (sequence (list-push (list-push (list-push (list-new value) (list-get args 1)) (list-get args 2)) exp))))))
+        (let (signed (unmarshal (raw-invoke "theater:simple/keys" "p256-sign"
+                       (marshal (sequence (list-push (list-push (list-new value) name) (str-to-bytes input)))))))
+          (value-case signed
+            ((compound sty scase sitems)
+              (if (string=? scase "ok")
+                (let (public (unmarshal (raw-invoke "theater:simple/keys" "p256-public" (marshal name))))
+                  (value-case public
+                    ((compound pty pcase pitems)
+                      (if (string=? pcase "ok")
+                        (string-result "ok" (unmarshal (raw-invoke "granite:crypto/core" "vapid-header"
+                          (marshal (sequence (list-push (list-push (list-push (list-new value) input) (list-get sitems 0)) (list-get pitems 0)))))))
+                        (keyed (symbol "string") public)))
+                    (else public)))
+                (string-result "err" (list-get sitems 0))))
+            (else signed)))))))
+
 ; Web Push: (p256-key-new name) / (p256-public name) -> (ok public-key-base64url);
 ; (vapid-header name audience subject) -> (ok "vapid t=..., k=...");
 ; (webpush-encrypt p256dh auth payload) -> (ok bytes), payload a string or bytes.
 (fn apply-p256-key-new ((args (list value))) value
   (if (one-str? args)
-    (unmarshal (raw-invoke "wisp-crypto" "p256-key-new" (marshal (list-get args 0))))
+    (keyed (symbol "string") (unmarshal (raw-invoke "theater:simple/keys" "p256-key-new" (marshal (list-get args 0)))))
     (failure "p256-key-new expects (p256-key-new name)")))
 (fn apply-p256-public ((args (list value))) value
   (if (one-str? args)
-    (unmarshal (raw-invoke "wisp-crypto" "p256-public" (marshal (list-get args 0))))
+    (keyed (symbol "string") (unmarshal (raw-invoke "theater:simple/keys" "p256-public" (marshal (list-get args 0)))))
     (failure "p256-public expects (p256-public name)")))
 (fn apply-vapid-header ((args (list value))) value
   (if (i32.and (i32.eq (list-len args) 3) (all-strings? args 0))
-    (unmarshal (raw-invoke "wisp-crypto" "vapid-header" (arg-tuple args)))
+    (vapid args)
     (failure "vapid-header expects (vapid-header key-name audience subject)")))
 (fn apply-webpush-encrypt ((args (list value))) value
   (if (if (i32.eq (list-len args) 3)
         (i32.and (i32.and (string-arg? (list-get args 0)) (string-arg? (list-get args 1))) (crypto-data? (list-get args 2))) 0)
-    (unmarshal (raw-invoke "wisp-crypto" "webpush-encrypt"
-      (marshal (sequence (list-push (list-push (list-push (list-new value) (list-get args 0)) (list-get args 1)) (str-to-bytes (list-get args 2)))))))
+    (keyed (sequence (list-push (list-push (list-new value) (symbol "list")) (symbol "u8"))) (unmarshal (raw-invoke "theater:simple/keys" "webpush-encrypt"
+      (marshal (sequence (list-push (list-push (list-push (list-new value) (list-get args 0)) (list-get args 1)) (str-to-bytes (list-get args 2))))))))
     (failure "webpush-encrypt expects (webpush-encrypt p256dh auth payload)")))
 
 ; Sealed boxes: (x25519-key-new name) / (x25519-public name) -> (ok public-key-hex);
@@ -1019,23 +1052,23 @@
 ; (err "cannot open").
 (fn apply-x25519-key-new ((args (list value))) value
   (if (one-str? args)
-    (unmarshal (raw-invoke "wisp-crypto" "x25519-key-new" (marshal (list-get args 0))))
+    (keyed (symbol "string") (unmarshal (raw-invoke "theater:simple/keys" "x25519-key-new" (marshal (list-get args 0)))))
     (failure "x25519-key-new expects (x25519-key-new name)")))
 (fn apply-x25519-public ((args (list value))) value
   (if (one-str? args)
-    (unmarshal (raw-invoke "wisp-crypto" "x25519-public" (marshal (list-get args 0))))
+    (keyed (symbol "string") (unmarshal (raw-invoke "theater:simple/keys" "x25519-public" (marshal (list-get args 0)))))
     (failure "x25519-public expects (x25519-public name)")))
 (fn apply-seal ((args (list value))) value
   (if (if (i32.eq (list-len args) 2)
         (i32.and (string-arg? (list-get args 0)) (crypto-data? (list-get args 1))) 0)
-    (unmarshal (raw-invoke "wisp-crypto" "seal"
-      (marshal (sequence (list-push (list-push (list-new value) (list-get args 0)) (str-to-bytes (list-get args 1)))))))
+    (keyed (sequence (list-push (list-push (list-new value) (symbol "list")) (symbol "u8"))) (unmarshal (raw-invoke "theater:simple/keys" "seal"
+      (marshal (sequence (list-push (list-push (list-new value) (list-get args 0)) (str-to-bytes (list-get args 1))))))))
     (failure "seal expects (seal public-key-hex text)")))
 (fn apply-open ((args (list value))) value
   (if (if (i32.eq (list-len args) 2)
         (i32.and (string-arg? (list-get args 0)) (crypto-data? (list-get args 1))) 0)
-    (unmarshal (raw-invoke "wisp-crypto" "open"
-      (marshal (sequence (list-push (list-push (list-new value) (list-get args 0)) (str-to-bytes (list-get args 1)))))))
+    (keyed (sequence (list-push (list-push (list-new value) (symbol "list")) (symbol "u8"))) (unmarshal (raw-invoke "theater:simple/keys" "open"
+      (marshal (sequence (list-push (list-push (list-new value) (list-get args 0)) (str-to-bytes (list-get args 1))))))))
     (failure "open expects (open key-name sealed-bytes)")))
 
 ; Passwords: (scrypt-hash password) -> (ok "scrypt$N$r$p$salt-hex$hash-hex");
@@ -1044,7 +1077,7 @@
   (if (if (i32.eq (list-len args) 1) (crypto-data? (list-get args 0)) 0)
     ; the salt is the host's 16 random bytes (a salt isn't secret); the line is
     ; auth-helper's, scrypt$N$r$p$salt-hex$hash-hex
-    (let (salt (unmarshal (raw-invoke "wisp-crypto" "random-bytes" (marshal (u32-value 16)))))
+    (let (salt (unmarshal (raw-invoke "theater:simple/random" "random-bytes" (marshal (u32-value 16)))))
       (value-case salt
         ((compound ty case items)
           (if (string=? case "ok")
@@ -1069,7 +1102,11 @@
 ; (hmac-sha256 key data) -> lowercase hex, key and data each a string or bytes.
 (fn apply-random-bytes ((args (list value))) value
   (if (if (i32.eq (list-len args) 1) (value-case (list-get args 0) ((integer n) 1) (else 0)) 0)
-    (unmarshal (raw-invoke "wisp-crypto" "random-bytes" (marshal (as-u32 (list-get args 0)))))
+    (let (n (value-case (list-get args 0) ((integer n) n) (else 0)))
+      (if (i32.and (i32.ge_s n 1) (i32.le_s n 1024))
+        (unmarshal (raw-invoke "theater:simple/random" "random-bytes" (marshal (as-u32 (list-get args 0)))))
+        (compound (mk-result-type (sequence (list-push (list-push (list-new value) (symbol "list")) (symbol "u8"))) (symbol "string")) "err"
+          (list-push (list-new value) (text (string-append "random-bytes takes 1 to 1024 bytes, not " (show-integer n)))))))
     (failure "random-bytes expects (random-bytes count)")))
 (fn hmac-args? ((args (list value))) s32
   (if (i32.eq (list-len args) 2)

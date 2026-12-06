@@ -3,13 +3,13 @@
 # (legacy-host/src/granite_crypto.rs). granite-crypto.wasm beside this file is the release's
 # granite_crypto.wasm. build.rs refuses a file whose sha256 differs; CI rebuilds the tag with
 # nix and compares (anyone can: nix build github:colinrozzi/granite-crypto/<tag>).
-tag = "v0.1.1"
-commit = "38cff3e96c7af70da60c3eb5f98913573d5894e7"
-sha256 = "ea34a1a447c4d12bab9d5de56038aff6b74d2bf0e57313d8141e8392c9e4ada5"
+tag = "v0.2.0"
+commit = "134b41024b9bca2b02f5940c2296c74f8df7e10c"
+sha256 = "41164a09e3c6c1856a8705ea2973603a454039ae869d26892e7a715784cbb049"
 
 # The crate versions granite-crypto locks at that tag. tests/granite_crypto.rs checks that
-# legacy-host's Cargo.lock has the same, so the daemon's own crypto (wisp-crypto, until its
-# verbs move to the key handler) and the composed one can't drift apart.
+# legacy-host's Cargo.lock has the same wherever it locks one too, so the key handler (which
+# signs) and granite-crypto (which verifies) use the same curve crates.
 [crates]
 ed25519-dalek = "2.2.0"
 curve25519-dalek = "4.1.3"

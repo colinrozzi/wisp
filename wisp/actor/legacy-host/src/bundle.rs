@@ -147,7 +147,8 @@ pub fn interfaces_of(handler_type: &str) -> Result<&'static [&'static str]> {
         "terminal" => &["theater:simple/terminal"],
         "udp" => &["theater:simple/udp"],
         "assembler" => &["wisp:assembler/runtime"],
-        "wisp-crypto" => &["wisp-crypto"],
+        "keys" => &["theater:simple/keys"],
+        "random" => &["theater:simple/random"],
         "wisp-source" | "wisp-events" | "wisp-sessions" | "wisp-chain" => {
             bail!("handler {handler_type:?} is for REPL sessions only: a package never has it")
         }
