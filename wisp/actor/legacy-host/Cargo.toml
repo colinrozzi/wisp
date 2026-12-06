@@ -88,12 +88,13 @@ rcgen = "0.13"   # a test CA and server certificate for tests/tls_client_ca.rs (
 wat = "1.242.0"
 
 
-# packr 0.25.0 with pack#136: compose's wasm-merge enables bulk memory and tail calls, which
-# the Granite-compiled actor uses. Until a packr release has it. The whole family, from the
+# packr 0.25.0 with pack#136 and #137 (pack main): compose's wasm-merge enables bulk memory
+# and tail calls, which the Granite-compiled actor uses, and keeps the actor's interface hashes
+# and order. Until a packr release has them. The whole family, from the
 # one commit, so theater and this crate share one packr-core.
 [patch.crates-io]
-packr = { git = "https://github.com/colinrozzi/pack.git", rev = "895867d" }
-packr-abi = { git = "https://github.com/colinrozzi/pack.git", rev = "895867d" }
-packr-core = { git = "https://github.com/colinrozzi/pack.git", rev = "895867d" }
-packr-derive = { git = "https://github.com/colinrozzi/pack.git", rev = "895867d" }
-packr-wasmtime = { git = "https://github.com/colinrozzi/pack.git", rev = "895867d" }
+packr = { git = "https://github.com/colinrozzi/pack.git", rev = "28d6a00" }
+packr-abi = { git = "https://github.com/colinrozzi/pack.git", rev = "28d6a00" }
+packr-core = { git = "https://github.com/colinrozzi/pack.git", rev = "28d6a00" }
+packr-derive = { git = "https://github.com/colinrozzi/pack.git", rev = "28d6a00" }
+packr-wasmtime = { git = "https://github.com/colinrozzi/pack.git", rev = "28d6a00" }
