@@ -150,8 +150,10 @@ fn hmac_sha256(key: &[u8], data: &[u8]) -> String {
 }
 
 /// Strict: a low-order public key, which any signature can satisfy under the
-/// lax check, is refused.
-fn verify(public_key: &str, signature: &str, data: &[u8]) -> bool {
+/// lax check, is refused. Sessions verify with granite-crypto now; this stays public
+/// as the reference tests/crypto.rs checks it against, until the key verbs leave
+/// wisp-crypto (0305).
+pub fn verify(public_key: &str, signature: &str, data: &[u8]) -> bool {
     let (Some(public_key), Some(signature)) = (from_hex(public_key), from_hex(signature)) else {
         return false;
     };

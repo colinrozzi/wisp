@@ -49,6 +49,14 @@ jobs:
         if: steps.tag.outputs.tag != ''
         run: sudo apt-get update && sudo apt-get install -y musl-tools cmake
 
+      # wasm-merge, for build.rs composing the actor with granite-crypto: the binaryen
+      # flake.lock pins, the same one CI and the nix build use
+      - uses: DeterminateSystems/nix-installer-action@main
+        if: steps.tag.outputs.tag != ''
+      - name: wasm-merge (binaryen, from the flake)
+        if: steps.tag.outputs.tag != ''
+        run: echo "$(nix build .#binaryen --no-link --print-out-paths)/bin" >> "$GITHUB_PATH"
+
       - uses: dtolnay/rust-toolchain@stable
         if: steps.tag.outputs.tag != ''
         with:

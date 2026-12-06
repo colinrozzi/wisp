@@ -328,9 +328,21 @@ refused. The sender is not authenticated: sign the text, or the box, for that.
 and a 32-byte hash: the format and parameters of the site's auth-helper, so its
 stored lines still check. `(scrypt-check password line)` is true when the password
 matches. It is false for a wrong password and for a line that is malformed or would
-cost too much: N not a power of two from 2 to 2^17, r below 1, p not 1-16, more than
-256 MiB of memory (128 * r * N bytes), or a hash not 16-64 bytes. One check at the
-default parameters takes about 0.1 s and 32 MiB; the crypto verbs run on the daemon's blocking pool, so a check does not hold up other sessions.
+cost too much: N not a power of two from 2 to 2^17, r or p below 1, p over 16, more
+than 256 MiB of memory (128 * r * N * p bytes), a salt under 16 bytes, or a hash not
+16-64 bytes. (So RFC 7914's vectors, with their 4- and 14-byte salts, are false as
+lines.) One check at the default parameters takes about 0.15 s and 32 MiB, in the
+session itself: the session is busy for that long.
+
+**Where the computation runs.** `sha256`, `verify`, `hmac-sha1`, `hmac-sha256`,
+`scrypt-hash` and `scrypt-check` are [granite-crypto](https://github.com/colinrozzi/granite-crypto):
+the audited RustCrypto and dalek crates as a Pack component, which the build composes
+into the actor (`legacy-host/src/granite_crypto.rs`, pinned by `granite-crypto.toml`).
+So they are internal calls, not host calls, and the actor's chain records none of
+their inputs (passwords, TOTP secrets). Only scrypt-hash's salt is a host call
+(`random-bytes`). Building the daemon, or `theater-repl bundle`, needs `wasm-merge`
+(binaryen) on PATH: `nix develop` has it. The key verbs (keys, signing, sealing, Web
+Push) and `random-bytes` are still the daemon's.
 
 **Random bytes and HMAC.** `(random-bytes n)` returns `(ok bytes)`: n bytes from the
 operating system's random source (`getrandom`), for salts, tokens and TOTP secrets.

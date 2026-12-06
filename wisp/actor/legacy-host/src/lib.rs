@@ -5,6 +5,7 @@ pub mod deaths;
 pub mod eval_session;
 pub mod events;
 pub mod gate;
+pub mod granite_crypto;
 pub mod health;
 pub mod lineage;
 pub mod sessions;

@@ -295,6 +295,16 @@
 (import wisp-crypto scrypt-hash ((password (list u8))) (result string string))
 (import wisp-crypto scrypt-check ((password (list u8)) (line string)) bool)
 (import wisp-crypto random-bytes ((n u32)) (result (list u8) string))
+; granite-crypto (github.com/colinrozzi/granite-crypto, pinned in
+; wisp/actor/granite-crypto.pin): composed into this module at build time
+; (legacy-host/src/compose.rs), so these are internal calls, never host calls, and
+; the built actor has no such import.
+(import granite:crypto/core sha256 ((data (list u8))) (list u8))
+(import granite:crypto/core hmac-sha1 ((key (list u8)) (data (list u8))) (list u8))
+(import granite:crypto/core hmac-sha256 ((key (list u8)) (data (list u8))) (list u8))
+(import granite:crypto/core ed25519-verify ((public (list u8)) (signature (list u8)) (message (list u8))) bool)
+(import granite:crypto/core scrypt-line ((password (list u8)) (salt (list u8))) (option string))
+(import granite:crypto/core scrypt-check-line ((password (list u8)) (line string)) bool)
 (import wisp-crypto hmac-sha1 ((key (list u8)) (data (list u8))) string)
 (import wisp-crypto hmac-sha256 ((key (list u8)) (data (list u8))) string)
 
@@ -896,9 +906,64 @@
     ((typed-list element items) (all-bytes? items 0))
     ((bytes b) 1)
     (else 0)))
+
+; The computation verbs (sha256, verify, scrypt-hash, scrypt-check, hmac-sha1,
+; hmac-sha256) call granite-crypto: the audited RustCrypto and dalek crates as a
+; Pack component, composed into this module at build time, so the calls are
+; internal and nothing records their inputs (passwords, TOTP secrets). It never
+; runs behind a host call (granite-crypto's README; doc/wisp-packages). It takes
+; and gives bytes; these verbs keep their hex.
+(fn hex-out ((s string) (i s32) (buf s32)) s32
+  (if (i32.ge_s i (string-len s)) buf
+    (let (c (string-ref s i))
+      (let (at (i32.add (i32.add buf 4) (i32.mul i 2)))
+        (begin
+          (i32.store8 at (string-ref "0123456789abcdef" (i32.shr_u c 4)))
+          (i32.store8 (i32.add at 1) (string-ref "0123456789abcdef" (i32.and c 15)))
+          (hex-out s (i32.add i 1) buf))))))
+; Lowercase hex of a string's bytes.
+(fn bytes->hex ((s string)) string
+  (let (n (i32.mul (string-len s) 2))
+    (let (buf (heap-alloc (i32.add n 4)))
+      (begin
+        (i32.store buf n)
+        (hex-out s 0 buf)
+        (let (h (string-from-addr buf))
+          (begin (heap-free buf) h))))))
+; 1 when H is an even number of hex digits of either case (as the host's
+; hex_bytes read them), else 0.
+(fn hex-digits? ((h string) (i s32)) s32
+  (if (i32.ge_s i (string-len h)) 1
+    (if (i32.lt_s (hex-digit (string-ref h i)) 0) 0 (hex-digits? h (i32.add i 1)))))
+(fn hex-in ((h string) (i s32) (n s32) (buf s32)) s32
+  (if (i32.ge_s i n) buf
+    (begin
+      (i32.store8 (i32.add (i32.add buf 4) i)
+        (i32.or (i32.shl (hex-digit (string-ref h (i32.mul i 2))) 4)
+                (hex-digit (string-ref h (i32.add (i32.mul i 2) 1)))))
+      (hex-in h (i32.add i 1) n buf))))
+; The bytes hex H spells, as (bytes ...), or (failure) for odd length or a non-hex
+; digit.
+(fn hex->bytes ((h string)) value
+  (if (i32.eq (i32.and (i32.eq (i32.rem_u (string-len h) 2) 0) (hex-digits? h 0)) 0)
+    (failure "not hex")
+    (let (n (i32.div_u (string-len h) 2))
+      (let (buf (heap-alloc (i32.add n 4)))
+        (begin
+          (i32.store buf n)
+          (hex-in h 0 n buf)
+          (let (b (string-from-addr buf))
+            (begin (heap-free buf) (bytes b))))))))
+(fn text-of ((v value)) string (value-case v ((text s) s) (else "")))
+; A granite-crypto answer of list<u8>, as hex text.
+(fn crypto-hex ((r value)) value
+  (value-case r ((bytes b) (text (bytes->hex b))) (else r)))
+(fn string-result ((case string) (v value)) value
+  (compound (mk-result-type (symbol "string") (symbol "string")) case (list-push (list-new value) v)))
+
 (fn apply-sha256 ((args (list value))) value
   (if (if (i32.eq (list-len args) 1) (crypto-data? (list-get args 0)) 0)
-    (unmarshal (raw-invoke "wisp-crypto" "sha256" (marshal (str-to-bytes (list-get args 0)))))
+    (crypto-hex (unmarshal (raw-invoke "granite:crypto/core" "sha256" (marshal (str-to-bytes (list-get args 0))))))
     (failure "sha256 expects (sha256 string-or-bytes)")))
 (fn apply-key-new ((args (list value))) value
   (if (if (i32.eq (list-len args) 1) (string-arg? (list-get args 0)) 0)
@@ -920,8 +985,11 @@
 (fn apply-verify ((args (list value))) value
   (if (if (i32.eq (list-len args) 3)
         (i32.and (i32.and (string-arg? (list-get args 0)) (string-arg? (list-get args 1))) (crypto-data? (list-get args 2))) 0)
-    (unmarshal (raw-invoke "wisp-crypto" "verify"
-      (marshal (sequence (list-push (list-push (list-push (list-new value) (list-get args 0)) (list-get args 1)) (str-to-bytes (list-get args 2)))))))
+    (let (public (hex->bytes (text-of (list-get args 0))))
+      (let (signature (hex->bytes (text-of (list-get args 1))))
+        (if (i32.or (failed? public) (failed? signature)) (boolean 0)
+          (unmarshal (raw-invoke "granite:crypto/core" "ed25519-verify"
+            (marshal (sequence (list-push (list-push (list-push (list-new value) public) signature) (str-to-bytes (list-get args 2))))))))))
     (failure "verify expects (verify public-key-hex sig-hex text)")))
 
 ; Web Push: (p256-key-new name) / (p256-public name) -> (ok public-key-base64url);
@@ -974,12 +1042,26 @@
 ; (scrypt-check password line) -> true/false.
 (fn apply-scrypt-hash ((args (list value))) value
   (if (if (i32.eq (list-len args) 1) (crypto-data? (list-get args 0)) 0)
-    (unmarshal (raw-invoke "wisp-crypto" "scrypt-hash" (marshal (str-to-bytes (list-get args 0)))))
+    ; the salt is the host's 16 random bytes (a salt isn't secret); the line is
+    ; auth-helper's, scrypt$N$r$p$salt-hex$hash-hex
+    (let (salt (unmarshal (raw-invoke "wisp-crypto" "random-bytes" (marshal (u32-value 16)))))
+      (value-case salt
+        ((compound ty case items)
+          (if (string=? case "ok")
+            (let (line (unmarshal (raw-invoke "granite:crypto/core" "scrypt-line"
+                         (marshal (sequence (list-push (list-push (list-new value) (str-to-bytes (list-get args 0))) (list-get items 0)))))))
+              (value-case line
+                ((compound lty lcase litems)
+                  (if (string=? lcase "some") (string-result "ok" (list-get litems 0))
+                    (string-result "err" (text "scrypt-hash: no line"))))
+                (else line)))
+            salt))
+        (else salt)))
     (failure "scrypt-hash expects (scrypt-hash password)")))
 (fn apply-scrypt-check ((args (list value))) value
   (if (if (i32.eq (list-len args) 2)
         (i32.and (crypto-data? (list-get args 0)) (string-arg? (list-get args 1))) 0)
-    (unmarshal (raw-invoke "wisp-crypto" "scrypt-check"
+    (unmarshal (raw-invoke "granite:crypto/core" "scrypt-check-line"
       (marshal (sequence (list-push (list-push (list-new value) (str-to-bytes (list-get args 0))) (list-get args 1))))))
     (failure "scrypt-check expects (scrypt-check password line)")))
 
@@ -996,11 +1078,11 @@
   (marshal (sequence (list-push (list-push (list-new value) (str-to-bytes (list-get args 0))) (str-to-bytes (list-get args 1))))))
 (fn apply-hmac-sha1 ((args (list value))) value
   (if (hmac-args? args)
-    (unmarshal (raw-invoke "wisp-crypto" "hmac-sha1" (hmac-arg-tuple args)))
+    (crypto-hex (unmarshal (raw-invoke "granite:crypto/core" "hmac-sha1" (hmac-arg-tuple args))))
     (failure "hmac-sha1 expects (hmac-sha1 key data)")))
 (fn apply-hmac-sha256 ((args (list value))) value
   (if (hmac-args? args)
-    (unmarshal (raw-invoke "wisp-crypto" "hmac-sha256" (hmac-arg-tuple args)))
+    (crypto-hex (unmarshal (raw-invoke "granite:crypto/core" "hmac-sha256" (hmac-arg-tuple args))))
     (failure "hmac-sha256 expects (hmac-sha256 key data)")))
 
 ; --- chain recorder (wisp-chain) ---------------------------------------------

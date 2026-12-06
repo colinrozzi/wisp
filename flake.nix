@@ -48,6 +48,9 @@
             pkg-config
             openssl
             wasmtime
+            # wasm-merge: legacy-host's build and `theater-repl bundle` compose the actor
+            # with granite-crypto (Pack's compose)
+            binaryen
           ];
 
           shellHook = ''
@@ -109,7 +112,7 @@
             lockFile = ./wisp/actor/legacy-host/Cargo.lock;
             allowBuiltinFetchGit = true;
           };
-          nativeBuildInputs = with pkgs; [ cmake perl pkg-config ];
+          nativeBuildInputs = with pkgs; [ cmake perl pkg-config binaryen ];
           THEATER_REPL_VERSION = version;
           doCheck = false;
           postInstall = ''
@@ -119,6 +122,8 @@
         };
 
         packages.theater = theater.packages.${system}.theater;
+        # the wasm-merge every build composes the actor with, pinned by flake.lock (release.yml)
+        packages.binaryen = pkgs.binaryen;
 
         apps.theater = {
           type = "app";

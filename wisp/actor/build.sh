@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Build the wisp-repl actor: compile actor.wisp -> actor.wasm beside the manifest.
-# It is generated and not in git. Building legacy-host generates it too (build.rs);
-# this script is for `--actor-dir` and `set-default` when the host needn't rebuild.
+# Build the wisp-repl actor: actor.wasm beside the manifest, for `--actor-dir` and
+# `set-default`. It is generated and not in git. legacy-host's build.rs makes it: it
+# compiles actor.wisp and composes granite-crypto in (0305), which a plain
+# `granite compile` doesn't, so this builds legacy-host (wasm-merge on PATH: nix develop).
 # Rebuild after editing actor.wisp, actor-main.wisp or any included evaluator source (interpreter/*.wisp).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -13,5 +14,5 @@ if [ "${GRANITE_RC:-1}" = "0" ]; then
   echo "build.sh: the Wisp interpreter needs reference counting; unset GRANITE_RC=0" >&2
   exit 1
 fi
-cargo run -q -- compile wisp/actor/actor.wisp wisp/actor/actor
+cargo build -q --manifest-path wisp/actor/legacy-host/Cargo.toml
 echo "built wisp/actor/actor.wasm"
