@@ -642,6 +642,7 @@ fn a_package_built_for_a_manifest_imports_only_its_handlers() {
     let package =
         wisp_interpreter_actor::bundle::build_built_in(&sources, &dir.join("pkg"), &shape).unwrap();
     let (imports, exports) = wasm_names(&std::fs::read(&package).unwrap());
+    // granite:crypto/core isn't here either: build composed granite-crypto in (0305)
     assert_eq!(
         imports.into_iter().collect::<Vec<_>>(),
         ["theater:simple/self", "theater:simple/timer"]

@@ -413,6 +413,21 @@ fn imports(calls: Arc<Mutex<Vec<String>>>, files: Files) -> HostImports {
             host_fn(|_input| async move { Ok(Value::String("crypto not exercised".into())) }),
         );
     }
+    // granite-crypto, which legacy-host's build composes in (0305); not exercised here
+    for name in [
+        "sha256",
+        "hmac-sha1",
+        "hmac-sha256",
+        "ed25519-verify",
+        "scrypt-line",
+        "scrypt-check-line",
+    ] {
+        imports.define(
+            "granite:crypto/core",
+            name,
+            host_fn(|_input| async move { Ok(Value::String("crypto not exercised".into())) }),
+        );
+    }
     imports
 }
 async fn evaluate(instance: &mut WasmtimeInstance, source: &str) -> String {

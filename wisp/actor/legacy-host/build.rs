@@ -5,6 +5,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[allow(dead_code)]
+#[path = "src/granite_crypto.rs"]
+mod granite_crypto;
+
 fn main() {
     compile_actor();
     write_actor_sources();
@@ -47,6 +51,8 @@ fn compile_actor() {
     ] {
         println!("cargo:rerun-if-changed={path}");
     }
+    println!("cargo:rerun-if-changed=../granite-crypto.wasm");
+    println!("cargo:rerun-if-changed=../granite-crypto.toml");
     println!("cargo:rerun-if-env-changed=GRANITE_RC");
     println!("cargo:rerun-if-env-changed=GRANITE_DEBUG_HEAP");
 
@@ -69,10 +75,33 @@ fn compile_actor() {
     if let Err(error) = compiled {
         panic!("compiling wisp/actor/actor.wisp failed: {error:#}");
     }
+    check_granite_crypto_pin(&manifest_dir);
+    let actor = std::fs::read(out_dir.join("actor.wasm")).unwrap();
+    let composed = granite_crypto::compose(actor, granite_crypto::COMPONENT)
+        .unwrap_or_else(|error| panic!("composing the actor with granite-crypto: {error:#}"));
+    std::fs::write(out_dir.join("actor.wasm"), composed).unwrap();
 
     publish(
         &out_dir.join("actor.wasm"),
         &manifest_dir.join("../actor.wasm"),
+    );
+}
+
+/// Refuse a granite-crypto.wasm whose sha256 isn't the one granite-crypto.toml pins.
+fn check_granite_crypto_pin(manifest_dir: &Path) {
+    use sha2::Digest;
+    let pin: toml::Table = toml::from_str(
+        &std::fs::read_to_string(manifest_dir.join("../granite-crypto.toml")).unwrap(),
+    )
+    .unwrap();
+    let want = pin["sha256"].as_str().unwrap();
+    let got: String = sha2::Sha256::digest(granite_crypto::COMPONENT)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(
+        got, want,
+        "wisp/actor/granite-crypto.wasm is not the release granite-crypto.toml pins"
     );
 }
 

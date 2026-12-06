@@ -24,6 +24,31 @@ jobs:
           nix develop -c cargo fmt --all -- --check
           nix develop -c cargo fmt --manifest-path wisp/actor/legacy-host/Cargo.toml -- --check
 
+  # wisp/actor/granite-crypto.wasm is composed into the actor, and every signature check
+  # runs in it: rebuild the pinned tag from source with nix and check the vendored file
+  # and the pin are those bytes (0305). Quick, so pull requests run it too.
+  granite-crypto:
+    name: granite-crypto pin
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+      - name: Rebuild the pinned release and compare
+        run: |
+          set -euo pipefail
+          pin=wisp/actor/granite-crypto.toml
+          tag=$(sed -n 's/^tag = "\(.*\)"$/\1/p' $pin)
+          commit=$(sed -n 's/^commit = "\(.*\)"$/\1/p' $pin)
+          sha=$(sed -n 's/^sha256 = "\(.*\)"$/\1/p' $pin)
+          out=$(nix build "github:colinrozzi/granite-crypto/$commit" --no-link --print-out-paths)
+          built=$(sha256sum "$out/granite_crypto.wasm" | cut -d' ' -f1)
+          vendored=$(sha256sum wisp/actor/granite-crypto.wasm | cut -d' ' -f1)
+          echo "pin $tag ($commit): $sha; rebuilt $built; vendored $vendored"
+          test "$built" = "$sha" && test "$vendored" = "$sha"
+          # and the tag still names that commit
+          test "$(git ls-remote https://github.com/colinrozzi/granite-crypto "refs/tags/$tag^{}" | cut -f1)" = "$commit"
+
   # The theater-repl daemon (wisp/actor/legacy-host) is its own Cargo workspace,
   # so Clippy and Build each cover it separately. It builds Theater from git; the
   # cache keeps later runs fast. Its build.rs generates wisp/actor/actor.wasm.

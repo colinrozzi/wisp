@@ -42,6 +42,9 @@ theater-handler-podman = { git = "https://github.com/colinrozzi/theater.git", re
 theater-handler-lifecycle = { git = "https://github.com/colinrozzi/theater.git", rev = "c5a2790fb40b4af6aad32ef456461b99140d725d" }
 tokio = { version = "1", features = ["full"] }
 ed25519-dalek = "2"
+# Pack's compose: the actor with granite-crypto composed in (src/granite_crypto.rs)
+pack = { package = "packr", version = "=0.25.0" }
+wasmparser = "0.219"
 getrandom = "0.2"
 sha2 = "0.10"
 # HMAC-SHA1 for TOTP (RFC 6238), HMAC-SHA256.
@@ -71,11 +74,27 @@ opt-level = 3
 # build.rs compiles the Wisp actor with Granite in-process (no nested cargo).
 [build-dependencies]
 granite = { path = "../../.." }
+# build.rs checks granite-crypto.wasm against its pin and composes it into the actor
+anyhow = "1"
+pack = { package = "packr", version = "=0.25.0" }
+sha2 = "0.10"
+toml = "0.8"
+wasmparser = "0.219"
 
 # tests/support builds a tiny RPC relay guest by hand (Pack metadata + WAT).
 [dev-dependencies]
 libc = "0.2"   # prlimit on the daemon, for tests/daemon.rs's out-of-descriptors test (0289)
 rcgen = "0.13"   # a test CA and server certificate for tests/tls_client_ca.rs (field 0268)
-pack = { package = "packr", version = "=0.25.0" }
 wat = "1.242.0"
 
+
+# packr 0.25.0 with pack#136 and #137 (pack main): compose's wasm-merge enables bulk memory
+# and tail calls, which the Granite-compiled actor uses, and keeps the actor's interface hashes
+# and order. Until a packr release has them. The whole family, from the
+# one commit, so theater and this crate share one packr-core.
+[patch.crates-io]
+packr = { git = "https://github.com/colinrozzi/pack.git", rev = "28d6a00" }
+packr-abi = { git = "https://github.com/colinrozzi/pack.git", rev = "28d6a00" }
+packr-core = { git = "https://github.com/colinrozzi/pack.git", rev = "28d6a00" }
+packr-derive = { git = "https://github.com/colinrozzi/pack.git", rev = "28d6a00" }
+packr-wasmtime = { git = "https://github.com/colinrozzi/pack.git", rev = "28d6a00" }

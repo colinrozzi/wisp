@@ -2067,8 +2067,7 @@ dependencies = [
 [[package]]
 name = "packr"
 version = "0.25.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "546841f63a8047b47e5ad622fedb8e5fdd3eb2ed479f49380173a26d1ff5dc5c"
+source = "git+https://github.com/colinrozzi/pack.git?rev=28d6a00#28d6a00bd5ed2568c47a02c3db381225e4685673"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2099,8 +2098,7 @@ dependencies = [
 [[package]]
 name = "packr-abi"
 version = "0.25.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07558c04d3fb8fadd1322c6aca6ea79175fd1b42ae49ef4659dfc41936d71449"
+source = "git+https://github.com/colinrozzi/pack.git?rev=28d6a00#28d6a00bd5ed2568c47a02c3db381225e4685673"
 dependencies = [
  "hashbrown 0.14.5",
  "packr-derive",
@@ -2111,8 +2109,7 @@ dependencies = [
 [[package]]
 name = "packr-core"
 version = "0.25.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2d7b3041695ab96b13a450084ed38fd425af1951e9a95bc4a06496d79f27692"
+source = "git+https://github.com/colinrozzi/pack.git?rev=28d6a00#28d6a00bd5ed2568c47a02c3db381225e4685673"
 dependencies = [
  "async-trait",
  "packr-abi 0.25.0",
@@ -2124,8 +2121,7 @@ dependencies = [
 [[package]]
 name = "packr-derive"
 version = "0.25.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "45f701c938c87234ba55a690a2c5daa60ba74bc2402038b57029a3731bb978f3"
+source = "git+https://github.com/colinrozzi/pack.git?rev=28d6a00#28d6a00bd5ed2568c47a02c3db381225e4685673"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2135,8 +2131,7 @@ dependencies = [
 [[package]]
 name = "packr-wasmtime"
 version = "0.25.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eff8f0717f3f9037a9ba764b9f6d18c75ad80969804b45c28f0467cd66f8c59e"
+source = "git+https://github.com/colinrozzi/pack.git?rev=28d6a00#28d6a00bd5ed2568c47a02c3db381225e4685673"
 dependencies = [
  "async-trait",
  "packr-core",
@@ -5146,6 +5141,7 @@ dependencies = [
  "tokio",
  "toml",
  "tracing-subscriber",
+ "wasmparser 0.219.2",
  "wat",
  "x25519-dalek",
 ]

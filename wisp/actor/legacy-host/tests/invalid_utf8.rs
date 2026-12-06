@@ -128,8 +128,6 @@ const REJECTED: &[&str] = &[
     "(key-new bad)",
     "(key-public bad)",
     r#"(sign bad "x")"#,
-    r#"(verify bad "00" "x")"#,
-    r#"(verify "00" bad "x")"#,
     r#"(msg-send bad "x")"#,
     r#"(msg-request bad "x")"#,
     r#"(msg-respond bad "x")"#,
@@ -237,6 +235,22 @@ async fn test_invalid_utf8_host_argument_is_an_error_the_caller_can_match() -> a
         assert_alive(&session).await?;
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+// verify reads its hex in the session (granite-crypto, 0305), not through a host call,
+// so a key or signature that isn't text is bad hex: false, as for any bad hex, and the
+// session lives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_invalid_utf8_verify_hex_is_false() -> anyhow::Result<()> {
+    let session = session().await?;
+    session
+        .evaluate("(define bad (bytes->string (list 255 200)))")
+        .await?;
+    for form in [r#"(verify bad "00" "x")"#, r#"(verify "00" bad "x")"#] {
+        assert_eq!(session.evaluate(form).await?, "false", "{form}");
+        assert_alive(&session).await?;
+    }
     Ok(())
 }
 

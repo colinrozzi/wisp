@@ -384,26 +384,34 @@ fn web_push_sealed_boxes_and_passwords() {
     ));
     assert_eq!(printed_bytes(&back), [255, 0]);
 
-    // Passwords: RFC 7914's second vector, then one of our own.
+    // Passwords. RFC 7914's vector as a line has a 14-byte salt, which granite-crypto
+    // refuses (a line needs 16, as auth-helper and scrypt-hash write; 0305): false even
+    // with the right password. The vectors themselves are granite-crypto's tests.
     let rfc = "scrypt$16384$8$1$536f6469756d43686c6f72696465$7023bdcb3afd7348461c06cd81fd38ebfda8fbba904f8e3ea9b543f6545da1f2";
     assert_eq!(
         eval(&format!("(scrypt-check \"pleaseletmein\" \"{rfc}\")")),
-        "true"
-    );
-    assert_eq!(
-        eval(&format!("(scrypt-check \"pleaseletmeim\" \"{rfc}\")")),
         "false"
-    );
-    assert_eq!(
-        eval(&format!(
-            "(scrypt-check (string->bytes \"pleaseletmein\") \"{rfc}\")"
-        )),
-        "true"
     );
     let line = ok("(scrypt-hash \"hunter2hunter2\")");
     assert!(line.starts_with("scrypt$32768$8$1$"), "{line}");
     assert_eq!(
+        line.split('$').nth(4).map(str::len),
+        Some(32),
+        "a 16-byte salt"
+    );
+    assert_ne!(
+        line,
+        ok("(scrypt-hash \"hunter2hunter2\")"),
+        "a fresh salt each time"
+    );
+    assert_eq!(
         eval(&format!("(scrypt-check \"hunter2hunter2\" \"{line}\")")),
+        "true"
+    );
+    assert_eq!(
+        eval(&format!(
+            "(scrypt-check (string->bytes \"hunter2hunter2\") \"{line}\")"
+        )),
         "true"
     );
     assert_eq!(
@@ -625,4 +633,60 @@ fn hmac_and_random_bytes_need_no_keys() {
     for verb in ["(random-bytes", "(hmac-sha1", "(hmac-sha256"] {
         assert!(help.contains(verb), "{verb} not in (help)");
     }
+}
+
+/// The host's verify (wisp-crypto, before 0305) and the session's (granite-crypto,
+/// composed in) agree on every input: both call ed25519-dalek's verify_strict at the
+/// same locked version (tests/granite_crypto.rs), so the hex parse, which moved from
+/// Rust into Wisp, is what this checks. Odd lengths, either case, non-hex, wrong
+/// lengths, changed bytes.
+#[test]
+fn verify_agrees_with_the_host_verify_it_replaces() {
+    let work = workdir("verify-agrees");
+    let config = work.join("config.toml");
+    std::fs::write(&config, "").unwrap();
+    let daemon = Daemon::start(&work, &config);
+    let eval = daemon.session();
+
+    let upper = |s: &str| s.to_uppercase();
+    let cases: Vec<(String, String, &str)> = vec![
+        (PUBLIC.into(), SIGNATURE.into(), ""),
+        (PUBLIC.into(), SIGNATURE.into(), "x"),
+        (upper(PUBLIC), upper(SIGNATURE), ""),
+        (PUBLIC.into(), upper(SIGNATURE), ""),
+        (flipped(PUBLIC, 3), SIGNATURE.into(), ""),
+        (PUBLIC.into(), flipped(SIGNATURE, 0), ""),
+        (PUBLIC.into(), flipped(SIGNATURE, 127), ""),
+        (PUBLIC[1..].into(), SIGNATURE.into(), ""),
+        (PUBLIC.into(), SIGNATURE[1..].into(), ""),
+        (PUBLIC[2..].into(), SIGNATURE.into(), ""),
+        (PUBLIC.into(), SIGNATURE[2..].into(), ""),
+        (format!("{PUBLIC}00"), SIGNATURE.into(), ""),
+        (PUBLIC.into(), format!("{SIGNATURE}00"), ""),
+        (format!("g{}", &PUBLIC[1..]), SIGNATURE.into(), ""),
+        (PUBLIC.into(), format!("{} ", &SIGNATURE[1..]), ""),
+        (String::new(), String::new(), ""),
+        ("00".repeat(32), "00".repeat(64), ""),
+        // a low-order point (the identity), which the lax check accepts with any message
+        (
+            format!("01{}", "00".repeat(31)),
+            format!("01{}", "00".repeat(63)),
+            "any",
+        ),
+    ];
+    for (public, signature, message) in &cases {
+        let host = wisp_interpreter_actor::crypto::verify(public, signature, message.as_bytes());
+        let session = eval(&format!(
+            "(verify \"{public}\" \"{signature}\" \"{message}\")"
+        ));
+        assert_eq!(
+            session,
+            host.to_string(),
+            "{public} {signature} {message:?}"
+        );
+    }
+    assert_eq!(
+        eval(&format!("(verify \"{PUBLIC}\" \"{SIGNATURE}\" \"\")")),
+        "true"
+    );
 }
