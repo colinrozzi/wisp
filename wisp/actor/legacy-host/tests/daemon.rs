@@ -1164,12 +1164,13 @@ fn a_bundled_package_runs_from_its_own_sources_only() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// 0292 (lux): a child's explicit wisp-crypto keys always win. A child whose
-/// manifest says keys = [] can't sign with its spawner's key, whatever the
-/// manifest's package line says: with one (a path or "built-in") its sign is
-/// refused, and without one the spawn itself is refused, so no child runs on
-/// the spawner's grant. The control, with no wisp-crypto block at all, inherits
-/// the spawner's keys (0156) and signs, so the probe can sign when allowed.
+/// 0292 (lux), and theater:simple/keys (0305): a child's keys are its own block's,
+/// never its spawner's. A child whose manifest says keys = [] can't sign with its
+/// spawner's key, whatever the manifest's package line says: with one (a path or
+/// "built-in") its sign is refused, and without one the spawn itself is refused.
+/// A child with no keys block has no keys either (wisp-crypto let it inherit the
+/// spawner's: the 12-05 hole). The control, granted keys = ["k1"], signs, so the
+/// probe can sign when allowed.
 #[test]
 fn a_childs_explicit_keys_always_win() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1197,16 +1198,19 @@ fn a_childs_explicit_keys_always_win() {
     let package = std::fs::canonicalize(actor.join("actor.wasm")).unwrap();
     let stock = std::fs::read_to_string(actor.join("manifest.toml")).unwrap();
     // a manifest named `name`, its package line replaced by `package` ("" for none),
-    // with or without a wisp-crypto block granting no keys
-    let manifest = |name: &str, package: &str, block: bool| {
+    // with a keys block granting `keys` (a TOML list), or none, in place of the
+    // stock manifest's keys = ["*"]
+    let manifest = |name: &str, package: &str, keys: Option<&str>| {
+        assert!(stock.contains("[[handler]]\ntype = \"keys\"\nkeys = [\"*\"]\n"));
         let mut text = stock
+            .replace("[[handler]]\ntype = \"keys\"\nkeys = [\"*\"]\n", "")
             .replace("package = \"./actor.wasm\"", package)
             .replace(
                 "name = \"wisp-interpreter\"",
                 &format!("name = \"{name}\"\ninitial_state = \"start probe.wisp\""),
             );
-        if block {
-            text.push_str("\n[[handler]]\ntype = \"wisp-crypto\"\nkeys = []\n");
+        if let Some(keys) = keys {
+            text.push_str(&format!("\n[[handler]]\ntype = \"keys\"\nkeys = {keys}\n"));
         }
         let path = root.join(format!("{name}.toml"));
         std::fs::write(&path, text).unwrap();
@@ -1241,7 +1245,7 @@ fn a_childs_explicit_keys_always_win() {
         ("path", with_path.as_str()),
         ("builtin", "package = \"built-in\""),
     ] {
-        let out = spawn(manifest(name, line, true));
+        let out = spawn(manifest(name, line, Some("[]")));
         assert!(!out.contains("error"), "{name}: {out}");
         let r = probe(name);
         assert!(
@@ -1250,17 +1254,25 @@ fn a_childs_explicit_keys_always_win() {
         );
     }
     // no package line: refused at spawn, so nothing runs to sign
-    let out = spawn(manifest("nopackage", "", true));
+    let out = spawn(manifest("nopackage", "", Some("[]")));
     assert!(out.contains("bad-manifest"), "{out}");
     let missing = daemon.cli(&["eval", "nopackage", "r"]);
     assert!(
         !missing.status.success(),
         "a child with no package line runs"
     );
-    // the control: no wisp-crypto block inherits the spawner's keys
-    let out = spawn(manifest("inherits", &with_path, false));
+    // no keys block: no keys, not the spawner's
+    let out = spawn(manifest("noblock", &with_path, None));
     assert!(!out.contains("error"), "{out}");
-    assert_eq!(probe("inherits"), "signed");
+    let r = probe("noblock");
+    assert!(
+        r.starts_with("refused: "),
+        "a child with no keys block signed: {r}"
+    );
+    // the control: granted k1, it signs
+    let out = spawn(manifest("granted", &with_path, Some("[\"k1\"]")));
+    assert!(!out.contains("error"), "{out}");
+    assert_eq!(probe("granted"), "signed");
     let _ = std::fs::remove_dir_all(&root);
 }
 

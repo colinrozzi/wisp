@@ -1,6 +1,5 @@
 pub mod bundle;
 pub mod chain;
-pub mod crypto;
 pub mod deaths;
 pub mod eval_session;
 pub mod events;
@@ -91,7 +90,9 @@ impl Default for HttpAccess {
 pub struct Grants {
     pub fs: FsAccess,
     pub http: HttpAccess,
-    pub keys: crypto::KeyAccess,
+    /// `[keys]`: the directory theater:simple/keys keeps keys in (0305). Which an actor
+    /// may use is its manifest's keys block: none without one.
+    pub keys: theater_handler_keys::KeysHandlerConfig,
     pub tcp: theater_handler_tcp::TcpHandlerConfig,
     /// Whether actors may use podman (config.toml `[podman]`); off by default.
     pub podman: bool,
@@ -164,7 +165,11 @@ impl Runtime {
         let events = events::EventWatch::default();
         handlers.register(events.clone());
         handlers.register(chain::ChainRecorder::new(commands.clone()));
-        handlers.register(keys);
+        handlers.register(theater_handler_keys::KeysHandler::new(keys));
+        // OS randomness (getrandom), recorded on the chain like every host call
+        handlers.register(theater_handler_random::RandomHandler::new(
+            Default::default(),
+        ));
         // No actor may rpc a session, so only this host (the daemon, for the
         // CLI) can run its evaluate. An actor a session spawns inherits the
         // rule, so only that session can call it (theater #251, #252).

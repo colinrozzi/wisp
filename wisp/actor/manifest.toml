@@ -15,6 +15,12 @@ type = "rpc"
 [[handler]]
 type = "lifecycle"
 
+# Every key in the daemon's [keys] dir, as before theater:simple/keys (0305): an
+# actor with no keys block has none. Narrowing sessions' keys is its own ticket.
+[[handler]]
+type = "keys"
+keys = ["*"]
+
 # The evaluator imports the custom wisp-source interface (see source.pact). The
 # embedding host must register it before spawning; stock `theater spawn` does
 # not provide it. Construct the bundle from the adjacent sources.json.

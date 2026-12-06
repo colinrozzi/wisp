@@ -84,7 +84,7 @@ async fn handler_types_lists_the_daemons_handlers_sorted() -> anyhow::Result<()>
         .split_whitespace()
         .map(|name| name.trim_matches('"'))
         .collect();
-    for name in ["process", "tcp", "wisp-crypto", "wisp-sessions"] {
+    for name in ["keys", "process", "random", "tcp", "wisp-sessions"] {
         assert!(names.contains(&name), "{name} missing from {listed}");
     }
     let mut sorted = names.clone();

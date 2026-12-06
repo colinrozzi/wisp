@@ -256,7 +256,9 @@ the built-in list applies (example.com, api.github.com, httpbin.org,
 raw.githubusercontent.com); a section replaces it, and `[http]` with no
 `allowed_hosts` allows none. The daemon reads it at start.
 
-`[keys] dir` is where the daemon keeps private keys, one file per key:
+`[keys] dir` is where the daemon keeps private keys, one file per key. Theater's key
+handler, `theater:simple/keys` (theater#277), holds them: a session names a key and
+never sees it.
 
 | File | Holds | Made by | Used by |
 |------|-------|---------|---------|
@@ -273,11 +275,18 @@ there; the daemon reads the file on each use. A `.p256` file is the format
 `cryptography` (`PrivateFormat.PKCS8`) write, so an existing VAPID key (chat-push's
 `vapid.pem`) can be copied in as `<name>.p256` and current push subscriptions keep
 working. `(key-list)` lists the `.key` names only. No verb returns a private key:
-signing and opening happen in the daemon. **Every session may use every key**;
-per-session grants come with the permissions rework (theater#240). Without a `[keys]`
-section the key verbs return `(err "no key directory configured")`; `sha256`,
-`verify`, `webpush-encrypt`, `seal`, the scrypt verbs, `random-bytes` and the HMAC
-verbs need no keys and still work.
+signing and opening happen in the daemon.
+
+**Which keys an actor may use** is its manifest's keys block: `[[handler]] type = "keys"`
+with `keys = [...]`, each a key name or a prefix ending in `*` (`"*"` alone is every key).
+**No block, no keys**, and a spawned child never inherits its spawner's: its own block,
+covered by its spawner's, is all it gets. REPL sessions (`manifest.toml`) have
+`keys = ["*"]`, so every session may use every key, as before; narrowing that is its own
+ticket. Before 0305 the daemon's `wisp-crypto` handler did this, with a `type =
+"wisp-crypto"` block; a manifest's wisp-crypto block is now ignored, so give it a keys
+block with the same list. Without a `[keys]` section the key verbs return an error;
+`sha256`, `verify`, `webpush-encrypt`, `seal`, the scrypt verbs, `random-bytes` and the
+HMAC verbs need no keys and still work.
 
 **Web Push.** `(p256-public name)` is the key's uncompressed point (65 bytes,
 `04 || x || y`) as unpadded base64url: the `applicationServerKey` a page subscribes
@@ -341,11 +350,14 @@ into the actor (`legacy-host/src/granite_crypto.rs`, pinned by `granite-crypto.t
 So they are internal calls, not host calls, and the actor's chain records none of
 their inputs (passwords, TOTP secrets). Only scrypt-hash's salt is a host call
 (`random-bytes`). Building the daemon, or `theater-repl bundle`, needs `wasm-merge`
-(binaryen) on PATH: `nix develop` has it. The key verbs (keys, signing, sealing, Web
-Push) and `random-bytes` are still the daemon's.
+(binaryen) on PATH: `nix develop` has it. The key verbs are theater:simple/keys, and
+`random-bytes` (scrypt-hash's salt too) theater:simple/random. `vapid-header` is both:
+granite-crypto writes the token's claims (escaped JSON, base64url), and the key handler's
+`p256-sign` signs them.
 
 **Random bytes and HMAC.** `(random-bytes n)` returns `(ok bytes)`: n bytes from the
-operating system's random source (`getrandom`), for salts, tokens and TOTP secrets.
+operating system's random source (`getrandom`, through theater:simple/random), for salts,
+tokens and TOTP secrets.
 n is 1 to 1024; any other count is `(err "random-bytes takes 1 to 1024 bytes, not n")`.
 `(hmac-sha1 key data)` and `(hmac-sha256 key data)` are HMAC (RFC 2104) as lowercase
 hex, the key and the data each a string or bytes, the key of any length. TOTP
@@ -776,6 +788,6 @@ reclaim its heap. Validated against Theater rev
 | `actor.wisp` | The actor: includes the evaluator, declares ABI + inbound callbacks |
 | `actor.wasm` | Compiled actor, generated and not in git (interface-qualified exports + CGRF metadata) |
 | `manifest.toml` | Manifest; grants the `runtime` control capability |
-| `crypto.pact` | The `wisp-crypto` host interface (hashing, HMAC, random bytes, signing, Web Push, sealed boxes, scrypt) |
+| `granite-crypto.wasm`, `granite-crypto.toml` | granite-crypto, composed into the actor (hashing, HMAC, verification, scrypt, VAPID's token), and its pinned release |
 | `source.pact` / `sources.json` | The `wisp-source` host interface + example bundle |
 | `legacy-host/` | The local Theater runtime + socket server that hosts the REPL |

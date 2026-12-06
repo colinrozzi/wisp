@@ -41,8 +41,9 @@ fn the_component_is_the_pinned_release() {
 }
 
 /// granite-crypto's locked crates (the pin's [crates]) are the versions legacy-host locks,
-/// so the host's crypto (wisp-crypto's key verbs, and the reference verify the
-/// differential test in tests/crypto.rs uses) and the composed one can't drift apart.
+/// where both lock one: the key handler (theater:simple/keys, in the host) signs with the
+/// same ed25519, curve25519 and P-256 crates granite-crypto verifies with, so the two can't
+/// drift apart. Those three must be in both.
 #[test]
 fn granite_crypto_locks_the_same_crate_versions_as_legacy_host() {
     let lock: toml::Table = toml::from_str(
@@ -59,10 +60,17 @@ fn granite_crypto_locks_the_same_crate_versions_as_legacy_host() {
             .collect()
     };
     let crates = pin()["crates"].as_table().unwrap().clone();
-    assert!(crates.contains_key("ed25519-dalek") && crates.contains_key("curve25519-dalek"));
+    for name in ["ed25519-dalek", "curve25519-dalek", "p256"] {
+        assert!(crates.contains_key(name), "the pin lists {name}");
+        assert!(!locked(name).is_empty(), "legacy-host locks {name}");
+    }
     for (name, version) in crates {
+        let host = locked(&name);
+        if host.is_empty() {
+            continue; // granite-crypto's alone (scrypt): nothing to drift from
+        }
         assert_eq!(
-            locked(&name),
+            host,
             [version.as_str().unwrap()],
             "{name}: granite-crypto locks {version}, legacy-host's Cargo.lock differs"
         );

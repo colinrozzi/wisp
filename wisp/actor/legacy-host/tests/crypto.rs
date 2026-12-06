@@ -611,7 +611,7 @@ fn hmac_and_random_bytes_need_no_keys() {
     let (one, two) = (printed_bytes(&eval("one")), printed_bytes(&eval("two")));
     assert_eq!(one.len(), 32);
     assert_ne!(one, two, "two calls gave the same bytes");
-    for (n, shown) in [("0", "0"), ("1025", "1025"), ("-1", "4294967295")] {
+    for (n, shown) in [("0", "0"), ("1025", "1025"), ("-1", "-1")] {
         assert_eq!(
             eval(&format!("(random-bytes {n})")),
             format!("(err (list u8) string \"random-bytes takes 1 to 1024 bytes, not {shown}\")")
@@ -635,58 +635,56 @@ fn hmac_and_random_bytes_need_no_keys() {
     }
 }
 
-/// The host's verify (wisp-crypto, before 0305) and the session's (granite-crypto,
-/// composed in) agree on every input: both call ed25519-dalek's verify_strict at the
-/// same locked version (tests/granite_crypto.rs), so the hex parse, which moved from
-/// Rust into Wisp, is what this checks. Odd lengths, either case, non-hex, wrong
-/// lengths, changed bytes.
+/// Every key keeps its identity across the move to theater:simple/keys (0305, tova): key
+/// files in the formats the daemon has always written, each from a published key, give the
+/// published public key, and ed25519 the published signature. `<name>.key` an ed25519
+/// seed as hex (RFC 8032 7.1 test 1), `<name>.p256` a PKCS#8 PEM (RFC 8291's application
+/// server key), `<name>.x25519` an X25519 secret as hex (RFC 7748 6.1, Alice).
 #[test]
-fn verify_agrees_with_the_host_verify_it_replaces() {
-    let work = workdir("verify-agrees");
+fn existing_key_files_keep_their_public_keys() {
+    use p256::pkcs8::{EncodePrivateKey, LineEnding};
+    let work = workdir("identity");
+    let keys = work.join("keys");
+    std::fs::create_dir_all(&keys).unwrap();
+    std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let write = |name: &str, text: &str| {
+        std::fs::write(keys.join(name), text).unwrap();
+        std::fs::set_permissions(keys.join(name), std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    write("ed.key", SEED);
+    let scalar = base64::Engine::decode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw",
+    )
+    .unwrap();
+    let pem = p256::SecretKey::from_slice(&scalar)
+        .unwrap()
+        .to_pkcs8_pem(LineEnding::LF)
+        .unwrap();
+    write("push.p256", &pem);
+    write(
+        "box.x25519",
+        "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+    );
     let config = work.join("config.toml");
-    std::fs::write(&config, "").unwrap();
+    std::fs::write(&config, format!("[keys]\ndir = \"{}\"\n", keys.display())).unwrap();
     let daemon = Daemon::start(&work, &config);
     let eval = daemon.session();
 
-    let upper = |s: &str| s.to_uppercase();
-    let cases: Vec<(String, String, &str)> = vec![
-        (PUBLIC.into(), SIGNATURE.into(), ""),
-        (PUBLIC.into(), SIGNATURE.into(), "x"),
-        (upper(PUBLIC), upper(SIGNATURE), ""),
-        (PUBLIC.into(), upper(SIGNATURE), ""),
-        (flipped(PUBLIC, 3), SIGNATURE.into(), ""),
-        (PUBLIC.into(), flipped(SIGNATURE, 0), ""),
-        (PUBLIC.into(), flipped(SIGNATURE, 127), ""),
-        (PUBLIC[1..].into(), SIGNATURE.into(), ""),
-        (PUBLIC.into(), SIGNATURE[1..].into(), ""),
-        (PUBLIC[2..].into(), SIGNATURE.into(), ""),
-        (PUBLIC.into(), SIGNATURE[2..].into(), ""),
-        (format!("{PUBLIC}00"), SIGNATURE.into(), ""),
-        (PUBLIC.into(), format!("{SIGNATURE}00"), ""),
-        (format!("g{}", &PUBLIC[1..]), SIGNATURE.into(), ""),
-        (PUBLIC.into(), format!("{} ", &SIGNATURE[1..]), ""),
-        (String::new(), String::new(), ""),
-        ("00".repeat(32), "00".repeat(64), ""),
-        // a low-order point (the identity), which the lax check accepts with any message
-        (
-            format!("01{}", "00".repeat(31)),
-            format!("01{}", "00".repeat(63)),
-            "any",
-        ),
-    ];
-    for (public, signature, message) in &cases {
-        let host = wisp_interpreter_actor::crypto::verify(public, signature, message.as_bytes());
-        let session = eval(&format!(
-            "(verify \"{public}\" \"{signature}\" \"{message}\")"
-        ));
-        assert_eq!(
-            session,
-            host.to_string(),
-            "{public} {signature} {message:?}"
-        );
-    }
     assert_eq!(
-        eval(&format!("(verify \"{PUBLIC}\" \"{SIGNATURE}\" \"\")")),
-        "true"
+        eval("(key-public \"ed\")"),
+        format!("(ok string string \"{PUBLIC}\")")
+    );
+    assert_eq!(
+        eval("(sign \"ed\" \"\")"),
+        format!("(ok string string \"{SIGNATURE}\")")
+    );
+    assert_eq!(
+        eval("(p256-public \"push\")"),
+        "(ok string string \"BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8\")"
+    );
+    assert_eq!(
+        eval("(x25519-public \"box\")"),
+        "(ok string string \"8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a\")"
     );
 }
