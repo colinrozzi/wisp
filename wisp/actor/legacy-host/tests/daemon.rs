@@ -1082,8 +1082,12 @@ fn a_bundled_package_runs_from_its_own_sources_only() {
         "(module lib (provide hello) (define hello (lambda () \"from the package\")))\n".into(),
     );
     // as `theater-repl bundle` builds it: against the actor sources in the binary
-    let package =
-        wisp_interpreter_actor::bundle::build_built_in(&sources, &root.join("pkg")).unwrap();
+    let package = wisp_interpreter_actor::bundle::build_built_in(
+        &sources,
+        &root.join("pkg"),
+        &wisp_interpreter_actor::bundle::Shape::whole(),
+    )
+    .unwrap();
     let stock = std::fs::read_to_string(actor.join("manifest.toml"))
         .unwrap()
         .replace(

@@ -17,6 +17,9 @@ pub use theater_host::TheaterHost;
 
 /// The actor's public evaluation export (theater:simple/wisp.evaluate).
 pub const EVALUATE: &str = "theater:simple/wisp.evaluate";
+/// How a start file named by initial_state went (actor-main.wisp): "", "ready" or
+/// "failed REASON". Every interpreter has it, packages without evaluate too (0305).
+pub const START_OUTCOME: &str = "theater:simple/wisp.start-outcome";
 
 use anyhow::{Context, Result};
 use std::sync::Arc;
@@ -567,6 +570,18 @@ pub struct Session {
 }
 
 impl Session {
+    /// How this actor's start file went: "", "ready" or "failed REASON".
+    pub async fn start_outcome(&self) -> Result<String> {
+        match self
+            .handle
+            .call_function(START_OUTCOME.into(), Value::Tuple(vec![]))
+            .await?
+        {
+            Value::String(output) => Ok(output),
+            other => anyhow::bail!("unexpected start-outcome result: {other:?}"),
+        }
+    }
+
     pub async fn evaluate(&self, source: &str) -> Result<String> {
         if source.len() > 65536 {
             return Ok("error: input exceeds 65536 bytes".into());

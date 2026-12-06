@@ -3,3 +3,11 @@
 ; generated embedded-install that loads its sources; see bundle.rs in legacy-host.
 (include "actor-main.wisp")
 (fn embedded-install () s32 0)
+
+; The public evaluation operation, reachable through rpc.call and discoverable
+; through rpc.describe. Source in, printed value (or "error:" diagnostic) out. A
+; session has it; a bundled package only when built with it (0305: a package
+; normally takes no code at runtime).
+(export "theater:simple/wisp.evaluate"
+  (fn actor-evaluate ((source string)) string
+    (evaluate source)))

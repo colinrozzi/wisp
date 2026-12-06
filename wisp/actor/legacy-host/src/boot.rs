@@ -794,8 +794,8 @@ async fn try_launch(
 async fn package_started(session: &wisp_interpreter_actor::Session) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
-        let outcome = session.evaluate("(start-outcome)").await?;
-        let outcome = outcome.trim().trim_matches('"');
+        let outcome = session.start_outcome().await?;
+        let outcome = outcome.as_str();
         if outcome == "ready" {
             return Ok(());
         }
