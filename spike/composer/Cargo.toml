@@ -1,0 +1,10 @@
+[package]
+name = "spike-composer"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+pack = { package = "packr", version = "=0.24.2" }
+anyhow = "1"
