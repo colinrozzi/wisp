@@ -447,6 +447,19 @@ pub(crate) fn analyze(
 }
 
 pub fn compile(source_path: &Path, out_base: &Path, emit: EmitOptions) -> Result<CompileArtifacts> {
+    compile_keeping(source_path, out_base, emit, None)
+}
+
+/// [`compile`], keeping only the imports whose interface is in `keep` (0305): the
+/// others are left out of the module and answered by a 'not granted' stub
+/// (`codegen::generate_wat_pack_denying`). `None` keeps every import. An allow-list,
+/// so an interface nobody named is left out, never kept by default (lux).
+pub fn compile_keeping(
+    source_path: &Path,
+    out_base: &Path,
+    emit: EmitOptions,
+    keep: Option<&std::collections::BTreeSet<String>>,
+) -> Result<CompileArtifacts> {
     let src = fs::read_to_string(source_path)
         .with_context(|| format!("failed to read source file {}", source_path.display()))?;
 
@@ -465,12 +478,23 @@ pub fn compile(source_path: &Path, out_base: &Path, emit: EmitOptions) -> Result
 
     // The shared front + middle (parse -> expand -> lower -> type-check). Both
     // back-ends -- codegen below and the tree-walking `eval` -- consume its output.
-    let (prog, signatures) = analyze(&src, &base_dir, &mut visited, &ctx)?;
+    let (mut prog, signatures) = analyze(&src, &base_dir, &mut visited, &ctx)?;
+    let mut denied = Vec::new();
+    if let Some(keep) = keep {
+        let (kept, left_out): (Vec<Import>, Vec<Import>) = std::mem::take(&mut prog.imports)
+            .into_iter()
+            .partition(|import| keep.contains(&import.module));
+        prog.imports = kept;
+        for import in left_out {
+            let answer = codegen::denied_import_answer(&import).map_err(anyhow::Error::msg)?;
+            denied.push((import, answer));
+        }
+    }
 
     // Generate Pack-compatible WAT (raw module with Pack/Graph ABI). This text is
     // always produced because the wasm is built from it, but it is only *written*
     // when requested — it is a readable disassembly the wasm can regenerate.
-    let wat = generate_wat_pack(&prog, &signatures, &emit);
+    let wat = codegen::generate_wat_pack_denying(&prog, &signatures, &emit, &denied);
 
     // Ensure the output directory (e.g. `compiled/`) exists.
     if let Some(dir) = out_base.parent().filter(|d| !d.as_os_str().is_empty()) {

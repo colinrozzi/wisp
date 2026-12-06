@@ -3256,6 +3256,71 @@ pub(crate) fn generate_wat_pack(
     signatures: &HashMap<String, Signature>,
     emit: &EmitOptions,
 ) -> String {
+    generate_wat_pack_denying(prog, signatures, emit, &[])
+}
+
+/// The answer a denied import's raw stub gives (0305): `()` for a unit return, and
+/// otherwise `err("<iface> is not granted to this package")`. Wisp reaches every host
+/// import a package may lack through raw-invoke, which hands this CGRF to `unmarshal`,
+/// so whatever the declared type, a call is an ordinary `(err ...)` in Wisp. A typed
+/// call is different: its wrapper would decode this as the declared type, so for a
+/// return other than result, any or unit the wrapper traps instead
+/// ([`generate_denied_trap_wrapper`]). A stub never invents a value (lux).
+pub(crate) fn denied_import_answer(import: &Import) -> Result<Vec<u8>, String> {
+    use pack::abi::{Value, ValueType};
+    let value = if is_unit_type(&import.return_type) {
+        Value::Tuple(vec![])
+    } else {
+        Value::Result {
+            ok_type: ValueType::Bool,
+            err_type: ValueType::String,
+            value: Err(Box::new(Value::String(format!(
+                "{} is not granted to this package",
+                import.module
+            )))),
+        }
+    };
+    pack::encode(&value).map_err(|e| {
+        format!(
+            "encoding the stub answer for {}.{}: {e:?}",
+            import.module, import.name
+        )
+    })
+}
+
+/// Can a typed call to a denied import decode its stub's answer? Only for a result,
+/// any or unit return; anything else gets a trapping wrapper.
+fn denied_answer_decodes(import: &Import) -> bool {
+    is_unit_type(&import.return_type)
+        || matches!(import.return_type, Type::Any | Type::Result(_, _))
+}
+
+/// The typed wrapper for a denied import whose return type its stub can't answer: a
+/// call traps, which stops the actor, rather than decode a value of the wrong type.
+fn generate_denied_trap_wrapper(out: &mut String, import: &Import) {
+    out.push_str(&format!("  (func ${} ", import.name));
+    for param in &import.params {
+        out.push_str(&format!("(param ${} {}) ", param.name, wat_type(&param.ty)));
+    }
+    out.push_str(&format!(
+        "{}\n    ;; {}.{} is not granted to this package (0305)\n    unreachable)\n",
+        emit_wat_result(&import.return_type),
+        import.module,
+        import.name
+    ));
+}
+
+/// [`generate_wat_pack`] with `denied` imports left out of the module (0305): no wasm
+/// import and no metadata entry for them, so the package imports only what it is granted.
+/// Each gets a local stub under its raw symbol that answers [`denied_import_answer`], so
+/// a call reaches Wisp as an ordinary `(err ...)`. Their typed wrappers stay, since code
+/// calls some by name.
+pub(crate) fn generate_wat_pack_denying(
+    prog: &Program,
+    signatures: &HashMap<String, Signature>,
+    emit: &EmitOptions,
+    denied: &[(Import, Vec<u8>)],
+) -> String {
     let debug_heap = emit.debug_heap || debug_heap_from_env();
     let rc = rc_from_env().unwrap_or(emit.rc);
     let _rc = rc.then(|| RcModuleScope::enter(debug_heap));
@@ -3295,6 +3360,23 @@ pub(crate) fn generate_wat_pack(
             .expect("static string table")
             .place(&metadata_bytes)
     });
+
+    // Denied imports' stubs (0305): write the static answer's address and length into the
+    // result slots and return status 0 (the host's scratch area: the caller doesn't free it).
+    for (import, answer) in denied {
+        let addr = STATIC_STRINGS.with(|t| {
+            t.borrow_mut()
+                .as_mut()
+                .expect("static string table")
+                .place(answer)
+        });
+        out.push_str(&format!(
+            "  (func ${} (param i32 i32 i32 i32) (result i32)\n    local.get 2\n    i32.const {}\n    i32.store\n    local.get 3\n    i32.const {}\n    i32.store\n    i32.const 0)\n",
+            raw_import_symbol(&import.module, &import.name),
+            addr,
+            answer.len()
+        ));
+    }
 
     // __pack_types function - returns pointer and length of CGRF-encoded metadata
     // This enables the REPL import system to auto-detect function signatures
@@ -3365,6 +3447,15 @@ pub(crate) fn generate_wat_pack(
     for import in &prog.imports {
         if wrapped.insert(import.name.clone()) {
             generate_import_wrapper(&mut out, import);
+        }
+    }
+    for (import, _) in denied {
+        if wrapped.insert(import.name.clone()) {
+            if denied_answer_decodes(import) {
+                generate_import_wrapper(&mut out, import);
+            } else {
+                generate_denied_trap_wrapper(&mut out, import);
+            }
         }
     }
 

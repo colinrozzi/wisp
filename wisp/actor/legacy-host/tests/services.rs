@@ -518,8 +518,12 @@ fn a_bundled_package_runs_as_a_service() {
         "(define booted (string-append \"up as \" (start-arg \"role\")))\n".into(),
     );
     sources.insert("app/bad.wisp".into(), "(no-such-function 1)\n".into());
-    let package =
-        wisp_interpreter_actor::bundle::build_built_in(&sources, &dir.join("pkg")).unwrap();
+    let package = wisp_interpreter_actor::bundle::build_built_in(
+        &sources,
+        &dir.join("pkg"),
+        &wisp_interpreter_actor::bundle::Shape::whole(),
+    )
+    .unwrap();
     let stock = std::fs::read_to_string(actor.join("manifest.toml")).unwrap();
     let manifest = |name: &str, state: &str| {
         let path = dir.join(format!("{name}.toml"));
@@ -553,4 +557,135 @@ fn a_bundled_package_runs_as_a_service() {
     assert!(broken.join(" ").contains("no-such-function"), "{broken:?}");
     let twice = daemon.until("twice", "given up", |row| row[1] == "given-up");
     assert!(twice.join(" ").contains("leave out start"), "{twice:?}");
+}
+
+/// The import and export names of a wasm module's sections 2 (imports, by module)
+/// and 7 (exports), read by hand.
+fn wasm_names(wasm: &[u8]) -> (std::collections::BTreeSet<String>, Vec<String>) {
+    fn leb(b: &[u8], i: &mut usize) -> u32 {
+        let (mut r, mut s) = (0u32, 0);
+        loop {
+            let x = b[*i];
+            *i += 1;
+            r |= ((x & 0x7f) as u32) << s;
+            s += 7;
+            if x < 0x80 {
+                return r;
+            }
+        }
+    }
+    fn name(b: &[u8], i: &mut usize) -> String {
+        let n = leb(b, i) as usize;
+        let s = String::from_utf8_lossy(&b[*i..*i + n]).to_string();
+        *i += n;
+        s
+    }
+    let (mut imports, mut exports) = (std::collections::BTreeSet::new(), Vec::new());
+    let mut i = 8;
+    while i < wasm.len() {
+        let id = wasm[i];
+        i += 1;
+        let size = leb(wasm, &mut i) as usize;
+        let end = i + size;
+        if id == 2 {
+            let mut j = i;
+            for _ in 0..leb(wasm, &mut j) {
+                imports.insert(name(wasm, &mut j));
+                name(wasm, &mut j);
+                match wasm[j] {
+                    0 => {
+                        j += 1;
+                        leb(wasm, &mut j);
+                    }
+                    kind => panic!("an import of kind {kind}"),
+                }
+            }
+        }
+        if id == 7 {
+            let mut j = i;
+            for _ in 0..leb(wasm, &mut j) {
+                exports.push(name(wasm, &mut j));
+                j += 1;
+                leb(wasm, &mut j);
+            }
+        }
+        i = end;
+    }
+    (imports, exports)
+}
+
+/// A package built for a manifest (0305) imports exactly that manifest's
+/// interfaces and no evaluate, still runs as a service (its start outcome comes
+/// from its own export), and a verb for an interface it lacks is an ordinary
+/// Wisp error: 'theater:simple/filesystem is not granted to this package'.
+#[test]
+fn a_package_built_for_a_manifest_imports_only_its_handlers() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/services-test")
+        .join(format!("{}-shaped-files", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut sources = wisp_interpreter_actor::bundle::std_built_in();
+    sources.insert(
+        "app/ok.wisp".into(),
+        "(define tick-name \"t\")\n\
+         (define denied (match (fs-read \"x\") ((ok v) (error \"filesystem answered\")) ((err e) e)))\n"
+            .into(),
+    );
+    sources.insert(
+        "app/show.wisp".into(),
+        "(match (fs-read \"x\") ((ok v) (error \"filesystem answered\")) ((err e) (error e)))\n"
+            .into(),
+    );
+    let types = vec!["self".to_string(), "timer".to_string()];
+    let shape = wisp_interpreter_actor::bundle::Shape::for_handlers(&types, false).unwrap();
+    let package =
+        wisp_interpreter_actor::bundle::build_built_in(&sources, &dir.join("pkg"), &shape).unwrap();
+    let (imports, exports) = wasm_names(&std::fs::read(&package).unwrap());
+    assert_eq!(
+        imports.into_iter().collect::<Vec<_>>(),
+        ["theater:simple/self", "theater:simple/timer"]
+    );
+    assert!(
+        !exports.iter().any(|e| e == "theater:simple/wisp.evaluate"),
+        "{exports:?}"
+    );
+    assert!(
+        exports
+            .iter()
+            .any(|e| e == "theater:simple/wisp.start-outcome"),
+        "{exports:?}"
+    );
+    let manifest = |name: &str, start: &str| {
+        let path = dir.join(format!("{name}.toml"));
+        std::fs::write(
+            &path,
+            format!(
+                "name = \"{name}\"\nversion = \"0.1.0\"\npackage = \"{}\"\n\
+                 initial_state = \"start {start}\"\n\n\
+                 [[handler]]\ntype = \"self\"\n\n[[handler]]\ntype = \"timer\"\n",
+                package.display()
+            ),
+        )
+        .unwrap();
+        path.display().to_string()
+    };
+    let ok = manifest("shaped", "app/ok.wisp");
+    let show = manifest("shows", "app/show.wisp");
+    let daemon = Daemon::start(
+        "shaped",
+        &[("svc/start.wisp", GOOD)],
+        &format!(
+            "[[service]]\nname = \"shaped\"\nmanifest = {ok:?}\n\n\
+             [[service]]\nname = \"shows\"\nmanifest = {show:?}\nmax_restarts = 0\n"
+        ),
+    );
+    daemon.until("shaped", "running", |row| row[1] == "running");
+    let shown = daemon.until("shows", "given up", |row| row[1] == "given-up");
+    assert!(
+        shown
+            .join(" ")
+            .contains("theater:simple/filesystem is not granted to this package"),
+        "{shown:?}"
+    );
 }

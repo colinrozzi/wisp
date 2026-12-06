@@ -223,11 +223,12 @@
       ((typed-list element items) (request-ok answer))
       (else (request-err (string-append "on-request answered " (string-append (show answer) ", not a string or bytes")))))))
 
-; The public evaluation operation, reachable through rpc.call and discoverable
-; through rpc.describe. Source in, printed value (or "error:" diagnostic) out.
-(export "theater:simple/wisp.evaluate"
-  (fn actor-evaluate ((source string)) string
-    (evaluate source)))
+; How the start file named by initial_state went: "" before it has run, "ready", or
+; "failed REASON" (0290, 0305). A daemon that started a package as a service asks this,
+; so a package needs no evaluate export to be one. It runs no code.
+(export "theater:simple/wisp.start-outcome"
+  (fn actor-start-outcome () string
+    (if (string-len (global.get $start-outcome)) (global.get $start-outcome) "")))
 
 ; Inbound triggers: Theater calls these exports when events occur; each dispatches
 ; to a user-defined handler in the live session (define it from the REPL), buffering

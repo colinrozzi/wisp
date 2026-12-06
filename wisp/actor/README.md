@@ -423,7 +423,23 @@ Each file is embedded under the path given (relative to the root), and the
 standard library (`std/list`, `std/result`, `std/str`) is added unless a file
 replaces it. The interpreter in the package is the one built into that
 theater-repl, so a package built by vX runs vX's Wisp. That writes
-`out/field-node.wisp` (the generated source) and `out/field-node.wasm`. Name that
+`out/field-node.wisp` (the generated source) and `out/field-node.wasm`.
+
+With `--manifest M` (0305), the package imports exactly the host interfaces M's
+`[[handler]]` types grant, one table in `bundle.rs` (`interfaces_of`):
+- **Everything else is left out:** the Granite compiler (`compile_keeping`) drops the
+  other imports. A Wisp verb for one of them is an ordinary error,
+  `(err "theater:simple/filesystem is not granted to this package")`.
+- **Plain Theater runs it:** a package whose handlers are all Theater's standard ones
+  runs under `theater spawn`, with no theater-repl.
+- **Refused handler types:** the REPL-only ones (`wisp-source`, `wisp-events`,
+  `wisp-sessions`, `wisp-chain`), and any type the table doesn't know.
+- **No evaluate:** such a package exports no `theater:simple/wisp.evaluate`, so it takes
+  no code at runtime, unless built with `--evaluate`.
+
+Without `--manifest`, a bundle keeps every import and `evaluate`, as before. Either way,
+`theater:simple/wisp.start-outcome` reports how its start file went, which is how the
+daemon runs a package as a service without evaluating anything in it. Name that
 wasm as the manifest's `package`, with `initial_state = "start field/node.wisp\n…"`.
 
 Such an actor reads only its own sources: its start file and every `require` come

@@ -188,11 +188,19 @@ enum Command {
     /// (paths under ROOT, embedded under those same paths) built into its wasm,
     /// plus the standard library unless ROOT has its own std/ files. Writes
     /// OUT.wisp (the generated source) and OUT.wasm. Needs no daemon.
+    ///
+    /// With --manifest M (0305): the package imports exactly the interfaces M's
+    /// [[handler]] types grant, every other verb answers 'not granted', and it
+    /// exports no evaluate unless --evaluate. Without it: every import, and evaluate.
     Bundle {
         out: PathBuf,
         root: PathBuf,
         #[arg(required = true)]
         files: Vec<String>,
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        #[arg(long)]
+        evaluate: bool,
     },
     /// Download the latest release and replace this binary in place.
     Upgrade,
@@ -258,14 +266,35 @@ async fn main() -> Result<()> {
             println!("{VERSION}");
             Ok(())
         }
-        Command::Bundle { out, root, files } => {
+        Command::Bundle {
+            out,
+            root,
+            files,
+            manifest,
+            evaluate,
+        } => {
+            let shape = match &manifest {
+                Some(path) => {
+                    let text = std::fs::read_to_string(path)
+                        .with_context(|| format!("reading {}", path.display()))?;
+                    let parsed = theater::ManifestConfig::from_toml_str(&text)
+                        .with_context(|| format!("parsing {}", path.display()))?;
+                    let types: Vec<String> = parsed
+                        .handlers
+                        .iter()
+                        .map(|h| h.type_name().to_string())
+                        .collect();
+                    wisp_interpreter_actor::bundle::Shape::for_handlers(&types, evaluate)?
+                }
+                None => wisp_interpreter_actor::bundle::Shape::whole(),
+            };
             let mut sources = wisp_interpreter_actor::bundle::std_built_in();
             for file in &files {
                 let text = std::fs::read_to_string(root.join(file))
                     .with_context(|| format!("reading {}", root.join(file).display()))?;
                 sources.insert(file.clone(), text);
             }
-            let wasm = wisp_interpreter_actor::bundle::build_built_in(&sources, &out)?;
+            let wasm = wisp_interpreter_actor::bundle::build_built_in(&sources, &out, &shape)?;
             println!("{} ({} sources, {VERSION})", wasm.display(), sources.len());
             Ok(())
         }
