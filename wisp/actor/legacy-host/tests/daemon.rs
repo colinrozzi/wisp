@@ -1259,3 +1259,66 @@ fn a_childs_explicit_keys_always_win() {
     assert_eq!(probe("inherits"), "signed");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// 0289: out of file descriptors, the daemon's own port backs off and keeps
+/// serving once descriptors free up. Before, an accept error returned from
+/// `serve` and the daemon exited, ending every session. The test lowers the
+/// running daemon's RLIMIT_NOFILE (prlimit) to what it already has open, so its
+/// next accept fails, connects, waits, and then restores the limit.
+#[test]
+fn the_daemon_survives_running_out_of_descriptors() {
+    let root = std::env::temp_dir().join(format!("wisp-fds-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let mut daemon = Daemon::start(&root);
+    daemon.ok(&["new", "a"]);
+    let pid = daemon.child.id() as libc::pid_t;
+    let open = std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .unwrap()
+        .count() as u64;
+    let mut saved = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    let lowered = libc::rlimit {
+        rlim_cur: open,
+        rlim_max: libc::RLIM_INFINITY,
+    };
+    // keep the hard limit as it is: lower only the soft one
+    assert_eq!(
+        unsafe { libc::prlimit(pid, libc::RLIMIT_NOFILE, std::ptr::null(), &mut saved) },
+        0
+    );
+    let lowered = libc::rlimit {
+        rlim_max: saved.rlim_max,
+        ..lowered
+    };
+    assert_eq!(
+        unsafe { libc::prlimit(pid, libc::RLIMIT_NOFILE, &lowered, std::ptr::null_mut()) },
+        0
+    );
+    // a client the daemon can't accept yet: it waits in the backlog
+    let waiting = std::net::TcpStream::connect(("127.0.0.1", daemon.port)).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        daemon.child.try_wait().unwrap().is_none(),
+        "the daemon exited when it ran out of descriptors"
+    );
+    assert_eq!(
+        unsafe { libc::prlimit(pid, libc::RLIMIT_NOFILE, &saved, std::ptr::null_mut()) },
+        0
+    );
+    drop(waiting);
+    // descriptors back: it serves again, and the session is still there
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let out = daemon.cli(&["eval", "a", "(+ 1 2)"]);
+        if out.status.success() {
+            assert_eq!(text(&out.stdout), "3");
+            break;
+        }
+        assert!(Instant::now() < deadline, "{}", text(&out.stderr));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

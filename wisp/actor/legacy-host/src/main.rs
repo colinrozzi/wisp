@@ -632,6 +632,7 @@ async fn serve(loaded: Loaded, config: ReplConfig, port: u16) -> Result<()> {
     // Triggered by the `shutdown` op (the `theater-repl down` client command), so
     // the daemon can be brought down cleanly over the socket — no pid-hunting.
     let mut connections = tokio::task::JoinSet::new();
+    let (mut control, mut inspect) = (AcceptBackoff::default(), AcceptBackoff::default());
     let stop = tokio::signal::ctrl_c();
     tokio::pin!(stop);
     loop {
@@ -641,24 +642,30 @@ async fn serve(loaded: Loaded, config: ReplConfig, port: u16) -> Result<()> {
                 eprintln!("theater-repl daemon going down");
                 break;
             }
-            accepted = listener.accept() => {
-                let (stream, _) = accepted?;
-                let daemon = daemon.clone();
-                connections.spawn(async move {
-                    if let Err(error) = handle(stream, &daemon, false).await {
-                        eprintln!("connection error: {error}");
-                    }
-                });
-            }
-            accepted = accept_on(&reports) => {
-                let (stream, _) = accepted?;
-                let daemon = daemon.clone();
-                connections.spawn(async move {
-                    if let Err(error) = handle(stream, &daemon, true).await {
-                        eprintln!("connection error: {error}");
-                    }
-                });
-            }
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => {
+                    control.accepted("control");
+                    let daemon = daemon.clone();
+                    connections.spawn(async move {
+                        if let Err(error) = handle(stream, &daemon, false).await {
+                            eprintln!("connection error: {error}");
+                        }
+                    });
+                }
+                Err(error) => control.failed("control", &error).await,
+            },
+            accepted = accept_on(&reports) => match accepted {
+                Ok((stream, _)) => {
+                    inspect.accepted("inspect");
+                    let daemon = daemon.clone();
+                    connections.spawn(async move {
+                        if let Err(error) = handle(stream, &daemon, true).await {
+                            eprintln!("connection error: {error}");
+                        }
+                    });
+                }
+                Err(error) => inspect.failed("inspect", &error).await,
+            },
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
         }
     }
@@ -668,6 +675,57 @@ async fn serve(loaded: Loaded, config: ReplConfig, port: u16) -> Result<()> {
         .commands
         .send(TheaterCommand::ShutdownRuntime);
     Ok(())
+}
+
+/// A failed accept on one of the daemon's own ports (0289). Out of file
+/// descriptors (EMFILE/ENFILE), every accept fails at once; the daemon used to
+/// return the error from `serve` and exit, ending every session. Now it waits,
+/// 10 ms doubling to 1 s, and logs an episode's first error and, when an accept
+/// works again, its count, as theater's tcp accept loop does (theater#274). A
+/// failure that belongs to one connection (aborted, reset, interrupted) is
+/// skipped at once.
+#[derive(Default)]
+struct AcceptBackoff {
+    delay: Option<std::time::Duration>,
+    errors: u64,
+    since: Option<Instant>,
+}
+
+impl AcceptBackoff {
+    async fn failed(&mut self, port: &str, error: &std::io::Error) {
+        use std::io::ErrorKind::{ConnectionAborted, ConnectionReset, Interrupted};
+        if matches!(
+            error.kind(),
+            ConnectionAborted | ConnectionReset | Interrupted
+        ) {
+            return;
+        }
+        self.errors += 1;
+        if self.since.is_none() {
+            self.since = Some(Instant::now());
+            eprintln!(
+                "theater-repl: accept on the {port} port failed: {error}; backing off until it works"
+            );
+        }
+        let delay = self
+            .delay
+            .map_or(std::time::Duration::from_millis(10), |d| {
+                (d * 2).min(std::time::Duration::from_secs(1))
+            });
+        self.delay = Some(delay);
+        tokio::time::sleep(delay).await;
+    }
+
+    fn accepted(&mut self, port: &str) {
+        if let Some(since) = self.since {
+            eprintln!(
+                "theater-repl: accept on the {port} port works again after {} errors in {:?}",
+                self.errors,
+                since.elapsed()
+            );
+        }
+        *self = Self::default();
+    }
 }
 
 /// The next connection on `listener`, or never when there is none.

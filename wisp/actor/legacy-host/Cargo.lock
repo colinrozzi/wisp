@@ -5116,6 +5116,7 @@ dependencies = [
  "granite",
  "hkdf",
  "hmac",
+ "libc",
  "p256",
  "packr 0.25.0",
  "rcgen",
