@@ -392,3 +392,55 @@ fn test_cgrf_any_echo_wisp_codec() {
         );
     }
 }
+
+/// An import's arguments when every one is an s32 encode as Pack encodes the tuple: the
+/// tuple node holds its element count before the child indices. Without the count a
+/// validating callee (#184), or Pack itself, refuses the call, as a compiled Wisp
+/// module's exports did when the actor called them (M2).
+#[test]
+fn an_import_with_several_s32_arguments_encodes_as_pack_does() {
+    use wasmtime::{Caller, Linker};
+    let src = r#"
+(import probe f ((a s32) (b s32)) (result s32 string))
+(export (fn go () s32 (match (f 7 9) ((ok x) x) ((err e) -1))))
+"#;
+    let dir = std::env::temp_dir().join(format!("cgrf_s32_args_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("program.wisp");
+    std::fs::write(&file, src).unwrap();
+    let wasm = compiler::compile(&file, &dir.join("program"), EmitOptions::default())
+        .expect("compile")
+        .wasm;
+    let mut config = Config::new();
+    config.wasm_tail_call(true);
+    let engine = Engine::new(&config).unwrap();
+    let module = Module::new(&engine, std::fs::read(wasm).unwrap()).unwrap();
+    let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut store = Store::new(&engine, ());
+    let mut linker = Linker::new(&engine);
+    let keep = sent.clone();
+    linker
+        .func_wrap(
+            "probe",
+            "f",
+            move |mut c: Caller<'_, ()>, p: i32, l: i32, _out: i32, _out_len: i32| -> i32 {
+                let memory = c.get_export("memory").unwrap().into_memory().unwrap();
+                let mut bytes = vec![0; l as usize];
+                memory.read(&c, p as usize, &mut bytes).unwrap();
+                *keep.lock().unwrap() = bytes;
+                -1
+            },
+        )
+        .unwrap();
+    let instance = linker.instantiate(&mut store, &module).unwrap();
+    let go = instance
+        .get_typed_func::<(i32, i32, i32, i32), i32>(&mut store, "go")
+        .unwrap();
+    // the call fails (the probe answers -1); only what it sent matters here
+    let _ = go.call(&mut store, (0, 0, 0, 0));
+    let bytes = sent.lock().unwrap().clone();
+    assert_eq!(
+        bytes,
+        pack::encode(&Value::Tuple(vec![Value::S32(7), Value::S32(9)])).unwrap()
+    );
+}

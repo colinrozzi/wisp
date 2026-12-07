@@ -4433,10 +4433,10 @@ pub(crate) fn generate_import_wrapper(out: &mut String, import: &Import) {
     } else if import.params.iter().all(|p| matches!(p.ty, Type::S32)) {
         // Multiple s32 arguments — encode as CGRF tuple of S32 nodes
         // CGRF layout: children first, tuple root last
-        // header(16) + n * s32_node(12) + tuple_node(8 + 4*n)
+        // header(16) + n * s32_node(12) + tuple_node(8 + 4 + 4*n)
         let n = import.params.len();
         let s32_node_size = 12; // 8 header + 4 payload
-        let tuple_payload_len = 4 * n; // child indices, 4 bytes each
+        let tuple_payload_len = 4 + 4 * n; // element count, then child indices, 4 bytes each
         let tuple_node_total = 8 + tuple_payload_len;
         let total_len = 16 + n * s32_node_size + tuple_node_total;
 
@@ -4527,10 +4527,15 @@ pub(crate) fn generate_import_wrapper(out: &mut String, import: &Import) {
         out.push_str(&format!("    i32.const {}\n", tuple_payload_len));
         out.push_str("    i32.store\n");
 
-        // Write child indices (0, 1, 2, ...)
+        // Write the element count, then the child indices (0, 1, 2, ...)
+        out.push_str("    local.get $in_buf\n");
+        out.push_str(&format!("    i32.const {}\n", tuple_offset + 8));
+        out.push_str("    i32.add\n");
+        out.push_str(&format!("    i32.const {}\n", n));
+        out.push_str("    i32.store\n");
         for i in 0..n {
             out.push_str("    local.get $in_buf\n");
-            out.push_str(&format!("    i32.const {}\n", tuple_offset + 8 + i * 4));
+            out.push_str(&format!("    i32.const {}\n", tuple_offset + 12 + i * 4));
             out.push_str("    i32.add\n");
             out.push_str(&format!("    i32.const {}\n", i)); // child node index
             out.push_str("    i32.store\n");
