@@ -2970,6 +2970,29 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+thread_local! {
+    /// The program's records while `generate_wat_pack` runs, for the CGRF
+    /// encoder (a record's fields and their types).
+    static ENC_RECORDS: std::cell::RefCell<HashMap<String, RecordDef>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+/// Installs the records for the encoder, and clears them when dropped.
+struct EncRecordsScope;
+
+impl EncRecordsScope {
+    fn enter(records: &HashMap<String, RecordDef>) -> Self {
+        ENC_RECORDS.with(|t| *t.borrow_mut() = records.clone());
+        EncRecordsScope
+    }
+}
+
+impl Drop for EncRecordsScope {
+    fn drop(&mut self) {
+        ENC_RECORDS.with(|t| t.borrow_mut().clear());
+    }
+}
+
 /// The static address of literal `s`.
 fn intern_static_string(s: &str) -> u32 {
     STATIC_STRINGS.with(|t| {
@@ -3436,6 +3459,7 @@ pub(crate) fn generate_wat_pack_denying(
         .iter()
         .map(|v| (v.name.clone(), v.clone()))
         .collect();
+    let _enc_records = EncRecordsScope::enter(&records_map);
 
     // Generate import wrapper functions. These have the original wisp signature
     // and are called by bare name (describe/self/...); raw-invoked imports call the
@@ -4937,7 +4961,11 @@ pub(crate) fn generate_enc_reserve_const(out: &mut String, more: usize) {
 
 /// Generate WAT to write type tag bytes at $out_ptr + $buf_cursor, advancing $buf_cursor.
 pub(crate) fn generate_write_type_tag_at_cursor(out: &mut String, ty: &Type) {
-    let bytes = type_tag_bytes(ty);
+    generate_write_bytes_at_cursor(out, &type_tag_bytes(ty));
+}
+
+/// Generate WAT to write constant `bytes` at $out_ptr + $buf_cursor, advancing $buf_cursor.
+pub(crate) fn generate_write_bytes_at_cursor(out: &mut String, bytes: &[u8]) {
     generate_enc_reserve_const(out, bytes.len());
     for (i, byte) in bytes.iter().enumerate() {
         out.push_str("    local.get $out_ptr\n");
@@ -5223,12 +5251,32 @@ pub(crate) fn generate_cgrf_decode_array(out: &mut String, elem_ty: &Type) {
 /// Whether encoding or decoding `ty` reaches a node for which `node` holds:
 /// `ty` itself or anything nested in it (a packed Array has no child nodes).
 pub(crate) fn codec_reaches(ty: &Type, node: &dyn Fn(&Type) -> bool) -> bool {
+    codec_reaches_through(ty, node, &mut Vec::new())
+}
+
+/// `codec_reaches`, through a record's fields too; `seen` keeps a recursive
+/// record from looping.
+fn codec_reaches_through(ty: &Type, node: &dyn Fn(&Type) -> bool, seen: &mut Vec<String>) -> bool {
     node(ty)
         || match ty {
-            Type::List(elem) => cgrf_array_width(elem).is_none() && codec_reaches(elem, node),
-            Type::Option(inner) | Type::Borrow(inner) => codec_reaches(inner, node),
-            Type::Result(ok, err) => codec_reaches(ok, node) || codec_reaches(err, node),
-            Type::Tuple(elems) => elems.iter().any(|e| codec_reaches(e, node)),
+            Type::List(elem) => {
+                cgrf_array_width(elem).is_none() && codec_reaches_through(elem, node, seen)
+            }
+            Type::Option(inner) | Type::Borrow(inner) => codec_reaches_through(inner, node, seen),
+            Type::Result(ok, err) => {
+                codec_reaches_through(ok, node, seen) || codec_reaches_through(err, node, seen)
+            }
+            Type::Tuple(elems) => elems.iter().any(|e| codec_reaches_through(e, node, seen)),
+            Type::Record(name) if !seen.contains(name) => {
+                seen.push(name.clone());
+                let fields: Vec<Type> = ENC_RECORDS.with(|t| {
+                    t.borrow()
+                        .get(name)
+                        .map(|d| d.fields.iter().map(|f| f.ty.clone()).collect())
+                        .unwrap_or_default()
+                });
+                fields.iter().any(|f| codec_reaches_through(f, node, seen))
+            }
             _ => false,
         }
 }
@@ -5849,6 +5897,114 @@ pub(crate) fn generate_cgrf_encode_recursive(out: &mut String, ty: &Type, value_
 
             // Restore $enc_root_idx to the list's node index
             out.push_str("    local.get $enc_list_root_idx\n");
+            out.push_str("    local.set $enc_root_idx\n");
+        }
+        Type::Record(rec_name) => {
+            // Record in memory: its fields contiguous at value_local, as a tuple's.
+            // CGRF payload: [name_len][name][count][count x (field_len, field)]
+            // [count child indices]. Written like a tuple, the node before its
+            // children, on the tuple encoder's stack of saved state.
+            let fields: Vec<(String, Type)> = ENC_RECORDS.with(|t| {
+                t.borrow()
+                    .get(rec_name)
+                    .map(|d| {
+                        d.fields
+                            .iter()
+                            .map(|f| (f.name.clone(), f.ty.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            });
+            let n = fields.len();
+            let mut prefix = Vec::new();
+            prefix.extend((rec_name.len() as u32).to_le_bytes());
+            prefix.extend(rec_name.bytes());
+            prefix.extend((n as u32).to_le_bytes());
+            for (fname, _) in &fields {
+                prefix.extend((fname.len() as u32).to_le_bytes());
+                prefix.extend(fname.bytes());
+            }
+            let payload_len = prefix.len() + 4 * n;
+            out.push_str(&format!("    ;; encode record {}\n", rec_name));
+
+            out.push_str("    local.get $node_idx\n");
+            out.push_str("    local.set $enc_root_idx\n");
+            out.push_str("    local.get $enc_root_idx\n");
+            out.push_str("    local.set $enc_save_root\n");
+            out.push_str("    local.get $node_idx\n");
+            out.push_str("    i32.const 1\n");
+            out.push_str("    i32.add\n");
+            out.push_str("    local.set $node_idx\n");
+
+            generate_write_node_header(out, CGRF_RECORD);
+            out.push_str("    local.get $enc_header_start\n");
+            out.push_str("    local.set $enc_tuple_header\n");
+            generate_write_bytes_at_cursor(out, &prefix);
+            // the child indices, filled in as each field is encoded
+            generate_enc_reserve_const(out, 4 * n);
+            out.push_str("    local.get $buf_cursor\n");
+            out.push_str("    local.set $enc_tuple_ci_pos\n");
+            out.push_str("    local.get $buf_cursor\n");
+            out.push_str(&format!("    i32.const {}\n", 4 * n));
+            out.push_str("    i32.add\n");
+            out.push_str("    local.set $buf_cursor\n");
+
+            // push [header, child indices position, node index, record pointer]
+            out.push_str("    ;; push record encoder state\n");
+            for (k, local) in [
+                "$enc_tuple_header",
+                "$enc_tuple_ci_pos",
+                "$enc_save_root",
+                value_local,
+            ]
+            .iter()
+            .enumerate()
+            {
+                out.push_str("    global.get $enc_tuple_sp\n");
+                if k > 0 {
+                    out.push_str(&format!("    i32.const {}\n    i32.add\n", 4 * k));
+                }
+                out.push_str(&format!("    local.get {}\n    i32.store\n", local));
+            }
+            out.push_str("    global.get $enc_tuple_sp\n    i32.const 16\n    i32.add\n    global.set $enc_tuple_sp\n");
+
+            let mut field_offset = 0;
+            for (i, (fname, fty)) in fields.iter().enumerate() {
+                out.push_str(&format!("    ;; encode field {} '{}'\n", i, fname));
+                generate_load_inner_value(out, fty, value_local, field_offset);
+                generate_cgrf_encode_recursive(out, fty, enc_local_for_type(fty));
+                // peek the saved state back
+                for (k, local) in [
+                    "$enc_tuple_header",
+                    "$enc_tuple_ci_pos",
+                    "$enc_save_root",
+                    value_local,
+                ]
+                .iter()
+                .enumerate()
+                {
+                    out.push_str(&format!("    global.get $enc_tuple_sp\n    i32.const {}\n    i32.sub\n    i32.load\n    local.set {}\n", 16 - 4 * k, local));
+                }
+                out.push_str("    local.get $out_ptr\n");
+                out.push_str("    local.get $enc_tuple_ci_pos\n");
+                out.push_str("    i32.add\n");
+                if i > 0 {
+                    out.push_str(&format!("    i32.const {}\n    i32.add\n", 4 * i));
+                }
+                out.push_str("    local.get $enc_root_idx\n");
+                out.push_str("    i32.store\n");
+                field_offset += type_size(fty);
+            }
+
+            out.push_str("    ;; pop record encoder state\n");
+            out.push_str("    global.get $enc_tuple_sp\n    i32.const 16\n    i32.sub\n    global.set $enc_tuple_sp\n");
+            // the record node's own payload length
+            out.push_str("    local.get $out_ptr\n");
+            out.push_str("    local.get $enc_tuple_header\n");
+            out.push_str("    i32.add\n");
+            out.push_str(&format!("    i32.const {}\n", payload_len));
+            out.push_str("    i32.store offset=4\n");
+            out.push_str("    local.get $enc_save_root\n");
             out.push_str("    local.set $enc_root_idx\n");
         }
         _ => {
