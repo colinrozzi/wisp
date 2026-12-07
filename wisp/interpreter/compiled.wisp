@@ -1,0 +1,15 @@
+; The modules compiled into this build (compiled Wisp, docs/changes/WISP-COMPILER.md M2).
+; This file is the default: none. A bundle built with --compile replaces it with one that
+; names its compiled modules and calls their packages (bundle.rs). require binds a compiled
+; module's provides to (builtin "pkg:MODULE/NAME"), which apply-value routes here.
+
+; The names a compiled module provides, or none: then require reads its source.
+(fn compiled-module-exports ((name string)) (list string) (list-new string))
+
+; The records a compiled module provides, as their (record NAME (field type) ...) forms:
+; require declares them, so the records its package answers have a type here.
+(fn compiled-module-records ((name string)) (list value) (list-new value))
+
+; Call MODULE/NAME in its package with ARGS.
+(fn package-call ((qualified string) (args (list value))) value
+  (failure (string-append "no compiled module provides " qualified)))

@@ -1,0 +1,1154 @@
+//! Compiled Wisp (docs/changes/WISP-COMPILER.md, milestone M2): a Wisp module, and the
+//! modules it requires, emitted as Granite source over the Wisp runtime
+//! (wisp/interpreter/runtime.wisp), which Granite compiles to a Pack package.
+//!
+//! Every Wisp value is the runtime's `value`. A top-level `(define f (lambda ...))` becomes
+//! a Granite fn; any other top-level define becomes a nullary fn evaluated where it is used.
+//! A lambda used as a value becomes the runtime's closure variant with its body an
+//! `(integer id)`, its captured values in its parameter slot and its home `#compiled`; a
+//! generated dispatcher switches on the id (Granite has no indirect calls). A builtin is
+//! called by name through the runtime's `call-builtin`. A failure in any argument is
+//! returned at once, as the interpreter returns it. Every compiled function entry charges
+//! one step from `$wisp-steps`, so compiled code never runs unmetered: a loop is a function
+//! calling itself.
+//!
+//! The subset is what field's eventmodel.wisp and the standard library's list and str
+//! modules use: `module`, `provide`, `require`, `define`, `record`, `lambda`, `let`, `if`,
+//! `begin`, `and`, `or`, `cond`, `quote`, `match`, `(ok e)`, `(err e)`, `(list-new T)`,
+//! literals and calls. Anything else is refused with the form named, never compiled
+//! differently from the interpreter.
+//!
+//! A record is the runtime's own `aggregate`, its type entered in the package's `$types` on
+//! first use, so constructors, accessors, type checks and `match` are the runtime's.
+
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+/// One Wisp module: its name, what it provides (with any contract), what it requires, and
+/// its top-level defines in order.
+#[derive(Debug, Clone)]
+pub(crate) struct WispModule {
+    pub name: String,
+    pub provides: Vec<String>,
+    pub contracts: Vec<(String, SExpr)>,
+    pub requires: Vec<PathBuf>,
+    pub defines: Vec<(String, SExpr)>,
+    /// `(record NAME (field type) ...)`: the name and its fields, in order
+    pub records: Vec<(String, Vec<(String, SExpr)>)>,
+}
+
+/// Read a Wisp source file into its top-level forms.
+fn read_forms(path: &Path) -> Result<Vec<SExpr>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let tokens = tokenize(&text);
+    let mut forms = Vec::new();
+    let mut pos = 0;
+    while pos < tokens.len() {
+        let (form, next) = parse_sexpr(&tokens, pos);
+        if next <= pos {
+            return Err(format!("{}: cannot read past token {pos}", path.display()));
+        }
+        forms.push(form);
+        pos = next;
+    }
+    Ok(forms)
+}
+
+fn sym(e: &SExpr) -> Option<&str> {
+    match e {
+        SExpr::Sym(s, _) => Some(s),
+        _ => None,
+    }
+}
+
+fn items(e: &SExpr) -> Option<&[SExpr]> {
+    match e {
+        SExpr::List(v, _) => Some(v),
+        _ => None,
+    }
+}
+
+/// Parse a module file: exactly one `(module NAME form ...)`.
+pub(crate) fn read_module(path: &Path, roots: &[PathBuf]) -> Result<WispModule, String> {
+    let forms = read_forms(path)?;
+    let [module] = forms.as_slice() else {
+        return Err(format!(
+            "{}: a compiled file holds one (module ...)",
+            path.display()
+        ));
+    };
+    let parts = items(module).unwrap_or(&[]);
+    if parts.len() < 2 || sym(&parts[0]) != Some("module") {
+        return Err(format!("{}: expected (module NAME ...)", path.display()));
+    }
+    let name = sym(&parts[1])
+        .ok_or("module name must be a symbol")?
+        .to_string();
+    let mut m = WispModule {
+        name,
+        provides: vec![],
+        contracts: vec![],
+        requires: vec![],
+        defines: vec![],
+        records: vec![],
+    };
+    for form in &parts[2..] {
+        let f = items(form).ok_or_else(|| format!("{}: a bare atom at top level", m.name))?;
+        match f.first().and_then(sym) {
+            Some("provide") => {
+                for p in &f[1..] {
+                    if let Some(s) = sym(p) {
+                        m.provides.push(s.to_string());
+                    } else if let Some(c) =
+                        items(p).filter(|c| c.first().and_then(sym) == Some("contract-out"))
+                    {
+                        for entry in &c[1..] {
+                            let e =
+                                items(entry).ok_or("contract-out entries are (name contract)")?;
+                            let n = e
+                                .first()
+                                .and_then(sym)
+                                .ok_or("contract-out entry needs a name")?;
+                            m.provides.push(n.to_string());
+                            if let Some(contract) = e.get(1) {
+                                m.contracts.push((n.to_string(), contract.clone()));
+                            }
+                        }
+                    } else {
+                        return Err(format!(
+                            "{}: provide takes names or (contract-out ...)",
+                            m.name
+                        ));
+                    }
+                }
+            }
+            Some("require") => {
+                let rel = match f.get(2) {
+                    Some(SExpr::Str(s, _)) => s.clone(),
+                    _ => {
+                        return Err(format!(
+                            "{}: require needs (require alias \"path\")",
+                            m.name
+                        ));
+                    }
+                };
+                m.requires.push(resolve(path, &rel, roots)?);
+            }
+            Some("define") => {
+                let n = f.get(1).and_then(sym).ok_or("define needs a name")?;
+                let v = f.get(2).ok_or("define needs a value")?;
+                if f.len() != 3 {
+                    return Err(format!("{}: define expects name and expression", m.name));
+                }
+                m.defines.push((n.to_string(), v.clone()));
+            }
+            Some("record") => {
+                let n = f.get(1).and_then(sym).ok_or("record needs a name")?;
+                let mut fields: Vec<(String, SExpr)> = Vec::new();
+                for field in &f[2..] {
+                    let (fname, ty) = match items(field) {
+                        Some([fname, ty]) => (fname, ty),
+                        Some([fname, colon, ty]) if sym(colon) == Some(":") => (fname, ty),
+                        _ => {
+                            return Err(format!("{}: record {n}: fields are (name type)", m.name));
+                        }
+                    };
+                    let fname = sym(fname).ok_or("a record field's name is a symbol")?;
+                    if fields.iter().any(|(x, _)| x == fname) {
+                        return Err(format!("{}: record {n}: duplicate field {fname}", m.name));
+                    }
+                    fields.push((fname.to_string(), ty.clone()));
+                }
+                m.records.push((n.to_string(), fields));
+            }
+            other => {
+                return Err(format!(
+                    "{}: top-level form {other:?} isn't in the compiled subset",
+                    m.name
+                ));
+            }
+        }
+    }
+    Ok(m)
+}
+
+/// A required path: "./x.wisp" beside the requiring file, otherwise under one of the
+/// roots (the standard library's "std/list.wisp").
+fn resolve(from: &Path, rel: &str, roots: &[PathBuf]) -> Result<PathBuf, String> {
+    if let Some(local) = rel.strip_prefix("./") {
+        let p = from.parent().unwrap_or(Path::new(".")).join(local);
+        return Ok(p);
+    }
+    for root in roots {
+        let p = root.join(rel);
+        if p.exists() {
+            return Ok(p);
+        }
+    }
+    Err(format!("require \"{rel}\": not found under {roots:?}"))
+}
+
+/// A module and everything it requires, dependencies first, each once.
+pub(crate) fn load_modules(entry: &Path, roots: &[PathBuf]) -> Result<Vec<WispModule>, String> {
+    fn visit(
+        p: &Path,
+        roots: &[PathBuf],
+        seen: &mut BTreeSet<PathBuf>,
+        out: &mut Vec<WispModule>,
+    ) -> Result<(), String> {
+        let key = std::fs::canonicalize(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        if !seen.insert(key) {
+            return Ok(());
+        }
+        let m = read_module(p, roots)?;
+        for r in m.requires.clone() {
+            visit(&r, roots, seen, out)?;
+        }
+        out.push(m);
+        Ok(())
+    }
+    let mut out = Vec::new();
+    visit(entry, roots, &mut BTreeSet::new(), &mut out)?;
+    Ok(out)
+}
+
+/// A Wisp name as part of a Granite identifier.
+fn mangle(name: &str) -> String {
+    let mut s = String::new();
+    for c in name.chars() {
+        match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '-' => s.push(c),
+            '?' => s.push_str("_p"),
+            '!' => s.push_str("_x"),
+            '>' => s.push_str("_gt"),
+            '<' => s.push_str("_lt"),
+            '=' => s.push_str("_eq"),
+            '*' => s.push_str("_st"),
+            '/' => s.push_str("_sl"),
+            '+' => s.push_str("_pl"),
+            '.' => s.push_str("_d"),
+            _ => s.push_str(&format!("_{:x}", c as u32)),
+        }
+    }
+    s
+}
+
+/// A form as the runtime value the reader gives for it (what `quote` emits).
+pub(crate) fn quote_value(e: &SExpr) -> Result<String, String> {
+    Emitter::quote(e)
+}
+
+/// The Granite fn giving a module's record its type id in the package's `$types`.
+pub(crate) fn record_id_fn(module: &str, name: &str) -> String {
+    format!("wisp-rec--{}--{}", mangle(module), mangle(name))
+}
+
+/// A Granite string literal holding `s`.
+fn granite_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\0' => out.push_str("\\0"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The runtime function a builtin has of its own (runtime.wisp), when it has one.
+fn direct_builtin(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "string-len" => "rt-string-len",
+        "string=?" => "rt-string-eq",
+        "string-ref" => "rt-string-ref",
+        "substring" => "rt-substring",
+        "string-append" => "rt-string-append",
+        _ => return None,
+    })
+}
+
+/// What a name at top level is.
+#[derive(Clone)]
+enum Global {
+    /// `(define f (lambda (params) body))`: the Granite fn and its arity.
+    Fn {
+        granite: String,
+        arity: usize,
+        adapter: usize,
+    },
+    /// Any other define: a nullary Granite fn giving its value.
+    Value { granite: String },
+    /// A record's constructor: the record's name, its type-id fn and its field types (as a
+    /// runtime list of type values).
+    Ctor {
+        name: String,
+        id: String,
+        types: String,
+    },
+    /// A record's field accessor `NAME.field`.
+    Field {
+        name: String,
+        id: String,
+        index: usize,
+    },
+}
+
+/// How a local name is reached in the emitted code.
+#[derive(Clone)]
+struct Local {
+    name: String,
+    expr: String,
+}
+
+const SPECIAL: &[&str] = &[
+    "quote", "if", "define", "lambda", "let", "begin", "and", "or", "cond", "match", "ok", "err",
+    "list-new",
+];
+
+/// The types a record field or `(list-new T)` may name: the interpreter's known-type?,
+/// with `records` the record names in scope.
+fn check_type(t: &SExpr, records: &BTreeSet<String>) -> Result<(), String> {
+    match t {
+        SExpr::Sym(s, _) => {
+            let base = [
+                "s32", "s64", "f32", "f64", "u8", "u16", "u32", "u64", "bool", "string", "unit",
+            ];
+            if base.contains(&s.as_str()) || records.contains(s) {
+                Ok(())
+            } else {
+                Err(format!("type {s} isn't in the compiled subset"))
+            }
+        }
+        SExpr::List(v, _) => match (v.first().and_then(sym), v.len()) {
+            (Some("list" | "option"), 2) => check_type(&v[1], records),
+            (Some("result"), 3) => {
+                check_type(&v[1], records)?;
+                check_type(&v[2], records)
+            }
+            _ => Err(format!("type {t:?} isn't in the compiled subset")),
+        },
+        _ => Err(format!("type {t:?} isn't in the compiled subset")),
+    }
+}
+
+struct Emitter {
+    /// per module name: its top-level names
+    globals: BTreeMap<String, BTreeMap<String, Global>>,
+    /// per module name: the names visible unqualified from the modules it requires
+    imports: BTreeMap<String, BTreeMap<String, Global>>,
+    /// lifted lambdas and adapters: (id, Granite fn source)
+    lifted: Vec<String>,
+    /// per module name: the record names it can use (its own and its requires' provided)
+    records: BTreeMap<String, BTreeSet<String>>,
+    next_id: usize,
+    next_var: usize,
+    module: String,
+}
+
+impl Emitter {
+    fn fresh(&mut self, base: &str) -> String {
+        self.next_var += 1;
+        format!("v{}-{}", self.next_var, mangle(base))
+    }
+
+    fn lookup_global(&self, name: &str) -> Option<Global> {
+        self.globals
+            .get(&self.module)
+            .and_then(|g| g.get(name))
+            .or_else(|| self.imports.get(&self.module).and_then(|g| g.get(name)))
+            .cloned()
+    }
+
+    /// A list<value> of already-emitted value expressions.
+    fn list_of(exprs: &[String]) -> String {
+        let mut s = String::from("(list-new value)");
+        for e in exprs {
+            s = format!("(list-push {s} {e})");
+        }
+        s
+    }
+
+    /// Evaluate `args` left to right, returning the first failure, then `k` with the
+    /// names they were bound to.
+    fn with_args(
+        &mut self,
+        args: &[SExpr],
+        locals: &[Local],
+        k: impl FnOnce(&mut Self, Vec<String>) -> String,
+    ) -> Result<String, String> {
+        let mut names = Vec::new();
+        let mut binds = Vec::new();
+        for a in args {
+            let n = self.fresh("arg");
+            binds.push((n.clone(), self.expr(a, locals)?));
+            names.push(n);
+        }
+        let mut body = k(self, names);
+        for (n, e) in binds.into_iter().rev() {
+            body = format!("(let ({n} {e}) (if (failed? {n}) {n} {body}))");
+        }
+        Ok(body)
+    }
+
+    fn body(&mut self, forms: &[SExpr], locals: &[Local]) -> Result<String, String> {
+        // the interpreter's implicit begin: each form in turn, the last one's value; a
+        // failure in an earlier form stops there
+        match forms {
+            [] => Ok("(nil)".into()),
+            [last] => self.expr(last, locals),
+            [first, rest @ ..] => {
+                let n = self.fresh("seq");
+                let f = self.expr(first, locals)?;
+                let r = self.body(rest, locals)?;
+                Ok(format!("(let ({n} {f}) (if (failed? {n}) {n} {r}))"))
+            }
+        }
+    }
+
+    fn quote(e: &SExpr) -> Result<String, String> {
+        Ok(match e {
+            SExpr::Sym(s, _) => match s.as_str() {
+                "true" => "(boolean 1)".into(),
+                "false" => "(boolean 0)".into(),
+                _ => format!("(symbol {})", granite_string(s)),
+            },
+            SExpr::Int { value, .. } => format!("(integer {value})"),
+            SExpr::Str(s, _) => format!("(text {})", granite_string(s)),
+            SExpr::List(v, _) => {
+                let parts: Result<Vec<_>, _> = v.iter().map(Self::quote).collect();
+                format!("(sequence {})", Self::list_of(&parts?))
+            }
+            other => return Err(format!("quote: {other:?} isn't in the compiled subset")),
+        })
+    }
+
+    fn expr(&mut self, e: &SExpr, locals: &[Local]) -> Result<String, String> {
+        match e {
+            SExpr::Int { value, .. } => {
+                if *value < i32::MIN as i64 || *value > i32::MAX as i64 {
+                    return Err(format!(
+                        "integer {value} needs s64, not in the compiled subset yet"
+                    ));
+                }
+                Ok(format!("(integer {value})"))
+            }
+            SExpr::Str(s, _) => Ok(format!("(text {})", granite_string(s))),
+            SExpr::Sym(s, _) => self.var(s, locals),
+            SExpr::List(v, _) if v.is_empty() => Err("() can't be evaluated".into()),
+            SExpr::List(v, _) => self.form(v, locals),
+            other => Err(format!("{other:?} isn't in the compiled subset")),
+        }
+    }
+
+    fn var(&mut self, s: &str, locals: &[Local]) -> Result<String, String> {
+        if let Some(l) = locals.iter().rev().find(|l| l.name == s) {
+            return Ok(l.expr.clone());
+        }
+        match s {
+            "true" => return Ok("(boolean 1)".into()),
+            "false" => return Ok("(boolean 0)".into()),
+            _ => {}
+        }
+        Ok(match self.lookup_global(s) {
+            Some(Global::Value { granite }) => format!("({granite})"),
+            Some(Global::Fn { adapter, .. }) => {
+                format!(
+                    "(closure (list-new value) (integer {adapter}) (list-new binding) \"#compiled\")"
+                )
+            }
+            Some(Global::Ctor { name, id, types }) => {
+                let n = granite_string(&name);
+                format!("(constructor {n} ({id}) {n} {types})")
+            }
+            Some(Global::Field { name, id, index }) => {
+                format!("(field-reader {} ({id}) {index})", granite_string(&name))
+            }
+            None => format!("(builtin {})", granite_string(s)),
+        })
+    }
+
+    fn form(&mut self, v: &[SExpr], locals: &[Local]) -> Result<String, String> {
+        let head = sym(&v[0]);
+        let shadowed = head.is_some_and(|h| locals.iter().any(|l| l.name == h));
+        if let (Some(h), false) = (head, shadowed) {
+            if SPECIAL.contains(&h) {
+                return self.special(h, v, locals);
+            }
+            if let Some(g) = self.lookup_global(h) {
+                match g {
+                    Global::Fn { granite, arity, .. } => {
+                        if v.len() - 1 != arity {
+                            return Ok("(failure \"wrong number of arguments\")".into());
+                        }
+                        return self.with_args(&v[1..], locals, |_, names| {
+                            format!("({granite} {})", names.join(" "))
+                        });
+                    }
+                    Global::Ctor { name, id, types } => {
+                        let n = granite_string(&name);
+                        return self.with_args(&v[1..], locals, |_, names| {
+                            format!(
+                                "(apply-constructor {n} ({id}) {n} {types} {})",
+                                Self::list_of(&names)
+                            )
+                        });
+                    }
+                    Global::Field { name, id, index } => {
+                        let n = granite_string(&name);
+                        return self.with_args(&v[1..], locals, |_, names| {
+                            format!("(apply-field {n} ({id}) {index} {})", Self::list_of(&names))
+                        });
+                    }
+                    Global::Value { .. } => {}
+                }
+            } else {
+                // not a local, not a define: a builtin. One with its own runtime function
+                // is called directly (the interpreter routes its name there too, so the
+                // code and messages are the same); any other goes by name.
+                if let Some(direct) = direct_builtin(h) {
+                    return self.with_args(&v[1..], locals, |_, names| {
+                        format!("({direct} {})", Self::list_of(&names))
+                    });
+                }
+                let name = granite_string(h);
+                return self.with_args(&v[1..], locals, |_, names| {
+                    format!("(call-builtin {name} {})", Self::list_of(&names))
+                });
+            }
+        }
+        // a value in call position (a local, a define's value, a computed callee)
+        let callee = self.fresh("callee");
+        let callee_expr = self.expr(&v[0], locals)?;
+        let call = self.with_args(&v[1..], locals, |_, names| {
+            format!("(wisp-call {callee} {})", Self::list_of(&names))
+        })?;
+        Ok(format!(
+            "(let ({callee} {callee_expr}) (if (failed? {callee}) {callee} {call}))"
+        ))
+    }
+
+    fn special(&mut self, h: &str, v: &[SExpr], locals: &[Local]) -> Result<String, String> {
+        match h {
+            "quote" => match v {
+                [_, q] => Self::quote(q),
+                _ => Err("quote takes one form".into()),
+            },
+            "if" => {
+                if v.len() != 4 {
+                    return Ok("(failure \"if expects condition, then, else\")".into());
+                }
+                let c = self.fresh("cond");
+                let ce = self.expr(&v[1], locals)?;
+                let t = self.expr(&v[2], locals)?;
+                let f = self.expr(&v[3], locals)?;
+                Ok(format!(
+                    "(let ({c} {ce}) (if (failed? {c}) {c} (if (truthy? {c}) {t} {f})))"
+                ))
+            }
+            "begin" => self.body(&v[1..], locals),
+            "let" => {
+                let pair = v.get(1).and_then(items).ok_or("let expects (name value)")?;
+                let [name, value] = pair else {
+                    return Err("let in the compiled subset takes (name value)".into());
+                };
+                let name = sym(name).ok_or("let binds a symbol")?;
+                let n = self.fresh(name);
+                let ve = self.expr(value, locals)?;
+                let mut inner = locals.to_vec();
+                inner.push(Local {
+                    name: name.into(),
+                    expr: n.clone(),
+                });
+                let body = self.body(&v[2..], &inner)?;
+                Ok(format!("(let ({n} {ve}) (if (failed? {n}) {n} {body}))"))
+            }
+            "and" | "or" => {
+                if v.len() == 1 {
+                    return Ok(format!("(boolean {})", if h == "and" { 1 } else { 0 }));
+                }
+                self.and_or(h == "and", &v[1..], locals)
+            }
+            "cond" => self.cond(&v[1..], locals),
+            "lambda" => self.lambda(v, locals),
+            "define" => Err("define is only supported at top level".into()),
+            "ok" | "err" => {
+                // (ok e) / (err e): the payload's type inferred, the other side (tuple), as
+                // the interpreter's eval-inferred-result
+                if v.len() != 2 {
+                    return Err(format!(
+                        "({h} T E e) isn't in the compiled subset; ({h} e) is"
+                    ));
+                }
+                let n = granite_string(h);
+                let ok = h == "ok";
+                self.with_args(&v[1..], locals, |_, names| {
+                    let p = &names[0];
+                    let other = "(sequence (list-push (list-new value) (symbol \"tuple\")))";
+                    let ty = if ok {
+                        format!("(result-type (inferred-type {p}) {other})")
+                    } else {
+                        format!("(result-type {other} (inferred-type {p}))")
+                    };
+                    format!("(compound {ty} {n} (list-push (list-new value) {p}))")
+                })
+            }
+            "list-new" => {
+                if v.len() != 2 {
+                    return Ok("(failure \"wrong number of constructor arguments\")".into());
+                }
+                let records = self.records.get(&self.module).cloned().unwrap_or_default();
+                check_type(&v[1], &records)?;
+                let t = Self::quote(&v[1])?;
+                Ok(format!(
+                    "(if (i32.eq (known-type? {t} \"\") 0) (failure \"unsupported element or payload type\") (typed-list {t} (list-new value)))"
+                ))
+            }
+            "match" => self.matching(v, locals),
+            _ => unreachable!(),
+        }
+    }
+
+    /// `(match e ((case binding ...) body) ...)` over a result, option, variant or record,
+    /// as the interpreter's eval-match: the arms checked against the value's cases first,
+    /// then the first arm naming its case.
+    fn matching(&mut self, v: &[SExpr], locals: &[Local]) -> Result<String, String> {
+        if v.len() < 3 {
+            return Ok("(failure \"match expects a value and arms\")".into());
+        }
+        let mut arms = Vec::new();
+        for arm in &v[2..] {
+            let (pattern, body) = match items(arm) {
+                Some([p, b]) => (p, b),
+                _ => return Err("match arms are ((case binding ...) body)".into()),
+            };
+            let names = items(pattern)
+                .filter(|p| !p.is_empty())
+                .ok_or("match expects a case pattern")?
+                .iter()
+                .map(|p| sym(p).map(String::from).ok_or("match patterns are symbols"))
+                .collect::<Result<Vec<_>, _>>()?;
+            for (i, b) in names.iter().enumerate().skip(1) {
+                if names[i + 1..].contains(b) {
+                    return Err(format!("match: binding {b} twice in one pattern"));
+                }
+            }
+            arms.push((names, body));
+        }
+        let m = self.fresh("match");
+        let cases = self.fresh("cases");
+        let problem = self.fresh("arms");
+        let fields = self.fresh("fields");
+        let case = self.fresh("case");
+        let scrutinee = self.expr(&v[1], locals)?;
+        let patterns: Vec<String> = arms
+            .iter()
+            .map(|(names, _)| {
+                let syms: Vec<String> = names
+                    .iter()
+                    .map(|n| format!("(symbol {})", granite_string(n)))
+                    .collect();
+                format!("(sequence {})", Self::list_of(&syms))
+            })
+            .collect();
+        let mut chosen = String::from("(failure \"no matching variant case\")");
+        for (names, body) in arms.iter().rev() {
+            let mut inner = locals.to_vec();
+            for (i, b) in names[1..].iter().enumerate() {
+                inner.push(Local {
+                    name: b.clone(),
+                    expr: format!("(list-get {fields} {i})"),
+                });
+            }
+            let b = self.expr(body, &inner)?;
+            chosen = format!(
+                "(if (string=? {case} {}) {b} {chosen})",
+                granite_string(&names[0])
+            );
+        }
+        Ok(format!(
+            "(let ({m} {scrutinee}) (if (failed? {m}) {m}\n  (let ({cases} (wisp-match-cases {m})) (if (failed? {cases}) {cases}\n    (let ({problem} (wisp-match-problem (items-of {cases}) {pats} 0)) (if (failed? {problem}) {problem}\n      (let ({case} (wisp-case-name {m})) (let ({fields} (wisp-case-fields {m}))\n        {chosen}))))))))",
+            pats = Self::list_of(&patterns)
+        ))
+    }
+
+    fn and_or(&mut self, conj: bool, ops: &[SExpr], locals: &[Local]) -> Result<String, String> {
+        let [first, rest @ ..] = ops else {
+            unreachable!()
+        };
+        if rest.is_empty() {
+            return self.expr(first, locals);
+        }
+        let n = self.fresh("logic");
+        let fe = self.expr(first, locals)?;
+        let more = self.and_or(conj, rest, locals)?;
+        let (on_true, on_false) = if conj {
+            (more, n.clone())
+        } else {
+            (n.clone(), more)
+        };
+        Ok(format!(
+            "(let ({n} {fe}) (if (failed? {n}) {n} (if (truthy? {n}) {on_true} {on_false})))"
+        ))
+    }
+
+    fn cond(&mut self, clauses: &[SExpr], locals: &[Local]) -> Result<String, String> {
+        let Some((clause, rest)) = clauses.split_first() else {
+            return Ok("(nil)".into());
+        };
+        let parts = items(clause)
+            .filter(|p| !p.is_empty())
+            .ok_or("cond expects clauses like (test body ...)")?;
+        if sym(&parts[0]) == Some("else") {
+            if !rest.is_empty() {
+                return Ok("(failure \"cond else must be the last clause\")".into());
+            }
+            return self.body(&parts[1..], locals);
+        }
+        let n = self.fresh("test");
+        let te = self.expr(&parts[0], locals)?;
+        let then = if parts.len() == 1 {
+            n.clone()
+        } else {
+            self.body(&parts[1..], locals)?
+        };
+        let otherwise = self.cond(rest, locals)?;
+        Ok(format!(
+            "(let ({n} {te}) (if (failed? {n}) {n} (if (truthy? {n}) {then} {otherwise})))"
+        ))
+    }
+
+    /// The names a form refers to that `bound` doesn't cover (its free variables), in
+    /// first-use order, for what a lambda captures.
+    fn free(e: &SExpr, bound: &mut Vec<String>, out: &mut Vec<String>) {
+        match e {
+            SExpr::Sym(s, _) => {
+                if !bound.contains(s) && !out.contains(s) {
+                    out.push(s.clone());
+                }
+            }
+            SExpr::List(v, _) => match v.first().and_then(sym) {
+                Some("quote") => {}
+                Some("lambda") => {
+                    let params: Vec<String> = v
+                        .get(1)
+                        .and_then(items)
+                        .map(|p| p.iter().filter_map(sym).map(String::from).collect())
+                        .unwrap_or_default();
+                    let mark = bound.len();
+                    bound.extend(params);
+                    for f in &v[2..] {
+                        Self::free(f, bound, out);
+                    }
+                    bound.truncate(mark);
+                }
+                Some("match") => {
+                    if let Some(e) = v.get(1) {
+                        Self::free(e, bound, out);
+                    }
+                    for arm in v.iter().skip(2) {
+                        if let Some([pattern, body]) = items(arm) {
+                            let mark = bound.len();
+                            for b in items(pattern).unwrap_or(&[]).iter().skip(1) {
+                                if let Some(n) = sym(b) {
+                                    bound.push(n.into());
+                                }
+                            }
+                            Self::free(body, bound, out);
+                            bound.truncate(mark);
+                        }
+                    }
+                }
+                Some("let") => {
+                    if let Some([name, value]) = v.get(1).and_then(items) {
+                        Self::free(value, bound, out);
+                        let mark = bound.len();
+                        if let Some(n) = sym(name) {
+                            bound.push(n.into());
+                        }
+                        for f in &v[2..] {
+                            Self::free(f, bound, out);
+                        }
+                        bound.truncate(mark);
+                    }
+                }
+                _ => {
+                    for f in v {
+                        Self::free(f, bound, out);
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+
+    /// A lambda as a value: lift its body into `(fn wisp-lambda-ID ((cap) (args)) value)`,
+    /// capturing the locals it uses.
+    fn lambda(&mut self, v: &[SExpr], locals: &[Local]) -> Result<String, String> {
+        let params: Vec<String> = v
+            .get(1)
+            .and_then(items)
+            .ok_or("lambda expects a parameter list")?
+            .iter()
+            .map(|p| {
+                sym(p)
+                    .map(String::from)
+                    .ok_or("lambda parameters are symbols")
+            })
+            .collect::<Result<_, _>>()?;
+        let mut free = Vec::new();
+        let mut bound = params.clone();
+        for f in &v[2..] {
+            Self::free(f, &mut bound, &mut free);
+        }
+        let captured: Vec<Local> = free
+            .iter()
+            .filter_map(|n| locals.iter().rev().find(|l| &l.name == n).cloned())
+            .collect();
+        let id = self.lift(&params, &captured, &v[2..])?;
+        let caps: Vec<String> = captured.iter().map(|l| l.expr.clone()).collect();
+        Ok(format!(
+            "(closure {} (integer {id}) (list-new binding) \"#compiled\")",
+            Self::list_of(&caps)
+        ))
+    }
+
+    /// Lift a function body: its captures are `cap`'s items in order, its parameters
+    /// `args`'s. Returns its dispatch id.
+    fn lift(
+        &mut self,
+        params: &[String],
+        captured: &[Local],
+        body: &[SExpr],
+    ) -> Result<usize, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut inner: Vec<Local> = captured
+            .iter()
+            .enumerate()
+            .map(|(i, l)| Local {
+                name: l.name.clone(),
+                expr: format!("(list-get cap {i})"),
+            })
+            .collect();
+        for (i, p) in params.iter().enumerate() {
+            inner.push(Local {
+                name: p.clone(),
+                expr: format!("(list-get args {i})"),
+            });
+        }
+        let b = self.body(body, &inner)?;
+        let n = params.len();
+        self.lifted.push(format!(
+            "(fn wisp-lambda-{id} ((cap (list value)) (args (list value))) value\n  (if (i32.ne (list-len args) {n}) (failure \"wrong number of arguments\")\n    (if (wisp-out-of-steps) (failure \"evaluation step limit\")\n      {b})))"
+        ));
+        Ok(id)
+    }
+}
+
+/// What compiled `match` calls: the interpreter's eval-match checks (matching.wisp, which
+/// is the evaluator's, so not in the runtime), over the value's cases.
+const MATCH_SUPPORT: &str = r#"; match (the evaluator's matching.wisp, for compiled code)
+(fn wisp-record-field-types ((schema (list value)) (index s32) (acc (list value))) (list value)
+  (if (i32.ge_s index (list-len schema)) acc
+    (wisp-record-field-types schema (i32.add index 1) (list-push acc (field-type (list-get schema index))))))
+(fn wisp-match-cases ((v value)) value
+  (value-case v
+    ((compound ty case-name fields)
+      (let (cases (compound-cases ty))
+        (if (i32.eq (list-len cases) 0) (failure "match expects an option, result, or variant") (sequence cases))))
+    ((aggregate name id case-name fields)
+      (let (ty (list-get (global.get $types) id))
+        (sequence (if (named-type.variant? ty) (named-type.schema ty)
+          (list-push (list-new value)
+            (sequence (wisp-record-field-types (named-type.schema ty) 0 (list-push (list-new value) (symbol name)))))))))
+    (else (failure "match expects an option, result, variant, or record"))))
+(fn wisp-find-case ((cases (list value)) (name string) (index s32)) (list value)
+  (if (i32.ge_s index (list-len cases)) (list-new value)
+    (let (parts (items-of (list-get cases index)))
+      (if (string=? name (symbol-name (list-get parts 0))) parts
+        (wisp-find-case cases name (i32.add index 1))))))
+(fn wisp-match-problem ((cases (list value)) (patterns (list value)) (index s32)) value
+  (if (i32.ge_s index (list-len patterns)) (nil)
+    (let (pattern (items-of (list-get patterns index)))
+      (let (case (wisp-find-case cases (symbol-name (list-get pattern 0)) 0))
+        (if (i32.eq (list-len case) 0) (failure "unknown variant case in match")
+          (if (i32.ne (list-len case) (list-len pattern)) (failure "wrong number of pattern bindings")
+            (wisp-match-problem cases patterns (i32.add index 1))))))))
+(fn wisp-case-name ((v value)) string
+  (value-case v ((compound ty case-name fields) case-name) ((aggregate name id case-name fields) case-name) (else "")))
+(fn wisp-case-fields ((v value)) (list value)
+  (value-case v ((compound ty case-name fields) fields) ((aggregate name id case-name fields) fields) (else (list-new value))))
+
+"#;
+
+/// The emitted Granite program for `entry` and the modules it requires: the runtime, a
+/// step budget, every module's functions, and the closure dispatcher. Exports are added by
+/// the caller (contract-out's, or a test's).
+pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Result<String, String> {
+    let modules = load_modules(entry, roots)?;
+    let mut em = Emitter {
+        globals: BTreeMap::new(),
+        imports: BTreeMap::new(),
+        lifted: vec![],
+        records: BTreeMap::new(),
+        next_id: 0,
+        next_var: 0,
+        module: String::new(),
+    };
+    // every module's top-level names first, so order of defines doesn't matter
+    let mut by_path: Vec<(String, Vec<String>, BTreeMap<String, Global>)> = vec![];
+    for m in &modules {
+        let mut g = BTreeMap::new();
+        for (name, value) in &m.defines {
+            let granite = format!("w--{}--{}", mangle(&m.name), mangle(name));
+            let lambda = items(value).filter(|v| v.first().and_then(sym) == Some("lambda"));
+            match lambda.and_then(|v| v.get(1)).and_then(items) {
+                Some(params) => {
+                    let arity = params.len();
+                    g.insert(
+                        name.clone(),
+                        Global::Fn {
+                            granite,
+                            arity,
+                            adapter: usize::MAX,
+                        },
+                    );
+                }
+                None => {
+                    g.insert(name.clone(), Global::Value { granite });
+                }
+            }
+        }
+        for (rname, fields) in &m.records {
+            let id = record_id_fn(&m.name, rname);
+            let types: Result<Vec<String>, String> =
+                fields.iter().map(|(_, t)| Emitter::quote(t)).collect();
+            g.insert(
+                rname.clone(),
+                Global::Ctor {
+                    name: rname.clone(),
+                    id: id.clone(),
+                    types: Emitter::list_of(&types?),
+                },
+            );
+            for (index, (fname, _)) in fields.iter().enumerate() {
+                g.insert(
+                    format!("{rname}.{fname}"),
+                    Global::Field {
+                        name: rname.clone(),
+                        id: id.clone(),
+                        index,
+                    },
+                );
+            }
+        }
+        by_path.push((m.name.clone(), m.provides.clone(), g));
+    }
+    for (name, _, g) in &by_path {
+        em.globals.insert(name.clone(), g.clone());
+    }
+    // what each module sees from the modules it requires: their provides, unqualified
+    for m in &modules {
+        let mut seen = BTreeMap::new();
+        for r in &m.requires {
+            let dep = read_module(r, roots)?;
+            if let Some(g) = em.globals.get(&dep.name) {
+                for p in &dep.provides {
+                    if let Some(x) = g.get(p) {
+                        seen.insert(p.clone(), x.clone());
+                    }
+                }
+            }
+        }
+        em.imports.insert(m.name.clone(), seen);
+    }
+    for m in &modules {
+        let mut scope: BTreeSet<String> = m.records.iter().map(|(n, _)| n.clone()).collect();
+        for (n, g) in &em.imports[&m.name] {
+            if matches!(g, Global::Ctor { .. }) {
+                scope.insert(n.clone());
+            }
+        }
+        for (rname, fields) in &m.records {
+            for (fname, t) in fields {
+                check_type(t, &scope)
+                    .map_err(|e| format!("{}: record {rname}, field {fname}: {e}", m.name))?;
+            }
+        }
+        em.records.insert(m.name.clone(), scope);
+    }
+    // an adapter per top-level function, so it can be passed as a value
+    let mut adapters = vec![];
+    for m in &modules {
+        let names: Vec<(String, Global)> = em.globals[&m.name].clone().into_iter().collect();
+        for (name, g) in names {
+            if let Global::Fn { granite, arity, .. } = g {
+                let id = em.next_id;
+                em.next_id += 1;
+                let args: Vec<String> =
+                    (0..arity).map(|i| format!("(list-get args {i})")).collect();
+                adapters.push(format!(
+                    "(fn wisp-lambda-{id} ((cap (list value)) (args (list value))) value\n  (if (i32.ne (list-len args) {arity}) (failure \"wrong number of arguments\") ({granite} {})))",
+                    args.join(" ")
+                ));
+                let entry = em.globals.get_mut(&m.name).unwrap().get_mut(&name).unwrap();
+                *entry = Global::Fn {
+                    granite,
+                    arity,
+                    adapter: id,
+                };
+            }
+        }
+    }
+    // imports were copied before the adapter ids were set: refresh them
+    for m in &modules {
+        let mut seen = em.imports[&m.name].clone();
+        for (_, v) in seen.iter_mut() {
+            if let Global::Fn { granite, .. } = v.clone() {
+                for g in em.globals.values() {
+                    for x in g.values() {
+                        if let Global::Fn { granite: gg, .. } = x
+                            && *gg == granite
+                        {
+                            *v = x.clone();
+                        }
+                    }
+                }
+            }
+        }
+        em.imports.insert(m.name.clone(), seen);
+    }
+
+    let mut out = format!(
+        ";; Generated by granite's wisp_emit from {} (compiled Wisp, M2): do not edit.\n(include {})\n\n",
+        entry.display(),
+        granite_string(&runtime.display().to_string())
+    );
+    out.push_str(
+        "; the runtime's tables, set up once by every export before it runs (the interpreter's\n; ensure-started)\n(global $wisp-started s32 mut 0)\n(fn wisp-start () s32\n  (if (global.get $wisp-started) 0\n    (begin\n      (global.set $types (list-new named-type))\n      (global.set $instances (list-new trait-implementation))\n      (global.set $wisp-started 1)\n      0)))\n\n; the step budget: an export sets it, every compiled function entry spends one\n(global $wisp-steps s32 mut 0)\n(fn wisp-out-of-steps () s32\n  (if (i32.le_s (global.get $wisp-steps) 0) 1\n    (begin (global.set $wisp-steps (i32.sub (global.get $wisp-steps) 1)) 0)))\n\n",
+    );
+    out.push_str(MATCH_SUPPORT);
+    for m in &modules {
+        for (rname, fields) in &m.records {
+            let id = record_id_fn(&m.name, rname);
+            let mut schema = Vec::new();
+            for (fname, t) in fields {
+                schema.push(format!(
+                    "(sequence (list-push (list-push (list-new value) (symbol {})) {}))",
+                    granite_string(fname),
+                    Emitter::quote(t)?
+                ));
+            }
+            out.push_str(&format!(
+                "; record {rname}: its id in $types, entered on first use\n(global ${id} s32 mut -1)\n(fn {id} () s32\n  (if (i32.ge_s (global.get ${id}) 0) (global.get ${id})\n    (let (id (list-len (global.get $types)))\n      (begin\n        (global.set $types (list-push (global.get $types) (named-type {n} id 0 {schema})))\n        (global.set ${id} id)\n        id))))\n\n",
+                n = granite_string(rname),
+                schema = Emitter::list_of(&schema)
+            ));
+        }
+    }
+    for m in &modules {
+        em.module = m.name.clone();
+        for (name, value) in &m.defines {
+            let g = em.globals[&m.name][name].clone();
+            match g {
+                Global::Fn { granite, .. } => {
+                    let v = items(value).unwrap();
+                    let params: Vec<String> = items(&v[1])
+                        .unwrap()
+                        .iter()
+                        .map(|p| {
+                            sym(p)
+                                .map(String::from)
+                                .ok_or("lambda parameters are symbols")
+                        })
+                        .collect::<Result<_, _>>()?;
+                    let locals: Vec<Local> = params
+                        .iter()
+                        .map(|p| Local {
+                            name: p.clone(),
+                            expr: format!("p-{}", mangle(p)),
+                        })
+                        .collect();
+                    let body = em
+                        .body(&v[2..], &locals)
+                        .map_err(|e| format!("{}.{}: {e}", m.name, name))?;
+                    let ps: Vec<String> = params
+                        .iter()
+                        .map(|p| format!("(p-{} value)", mangle(p)))
+                        .collect();
+                    out.push_str(&format!(
+                        "(fn {granite} ({}) value\n  (if (wisp-out-of-steps) (failure \"evaluation step limit\")\n    {body}))\n\n",
+                        ps.join(" ")
+                    ));
+                }
+                Global::Value { granite } => {
+                    let e = em
+                        .expr(value, &[])
+                        .map_err(|e| format!("{}.{}: {e}", m.name, name))?;
+                    out.push_str(&format!("(fn {granite} () value {e})\n\n"));
+                }
+                Global::Ctor { .. } | Global::Field { .. } => {
+                    return Err(format!(
+                        "{}: {name} names both a define and a record",
+                        m.name
+                    ));
+                }
+            }
+        }
+    }
+    let mut all = adapters;
+    all.append(&mut em.lifted);
+    for f in &all {
+        out.push_str(f);
+        out.push_str("\n\n");
+    }
+    // the dispatcher, and calling any value
+    let mut dispatch = String::from("(failure \"unknown compiled function\")");
+    for id in (0..em.next_id).rev() {
+        dispatch = format!("(if (i32.eq id {id}) (wisp-lambda-{id} cap args) {dispatch})");
+    }
+    out.push_str(&format!(
+        "(fn wisp-dispatch ((id s32) (cap (list value)) (args (list value))) value\n  {dispatch})\n\n"
+    ));
+    out.push_str(
+        "(fn wisp-call ((f value) (args (list value))) value\n  (value-case f\n    ((closure cap body ignored-env home)\n      (value-case body\n        ((integer id) (wisp-dispatch id cap args))\n        (else (failure \"value is not callable\"))))\n    ((builtin name) (call-builtin name args))\n    ((constructor name id case-name types) (apply-constructor name id case-name types args))\n    ((field-reader name id index) (apply-field name id index args))\n    (else (failure \"value is not callable\"))))\n",
+    );
+    // the package's interface: the entry module's contracted provides, as typed exports
+    if let Some(entry_module) = modules.last().filter(|m| !m.contracts.is_empty()) {
+        out.push('\n');
+        out.push_str(&super::wisp_contract::steps_export(&entry_module.name));
+        out.push_str(&super::wisp_contract::records_decl(
+            &entry_module.name,
+            &entry_module.records,
+            &entry_module.contracts,
+        )?);
+        for (name, contract) in &entry_module.contracts {
+            let target = match em.globals[&entry_module.name].get(name) {
+                Some(Global::Fn { granite, .. }) => granite.clone(),
+                _ => {
+                    return Err(format!(
+                        "{}/{name}: a contracted provide must be a (define {name} (lambda ...))",
+                        entry_module.name
+                    ));
+                }
+            };
+            out.push('\n');
+            out.push_str(&super::wisp_contract::contract_export(
+                &entry_module.name,
+                &entry_module.records,
+                name,
+                contract,
+                &target,
+            )?);
+        }
+    }
+    Ok(out)
+}

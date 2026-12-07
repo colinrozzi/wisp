@@ -1,0 +1,60 @@
+valid	ok author=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa scope=x/a kind=x.note time=1700000000000 parents= links= body=2
+valid-parents-links	ok author=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa scope=x/a kind=x.note time=1700000000000 parents=1111111111111111111111111111111111111111111111111111111111111111,2222222222222222222222222222222222222222222222222222222222222222 links=3333333333333333333333333333333333333333333333333333333333333333 body=2
+valid-empty-body	ok author=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa scope=x/a kind=x.note time=1700000000000 parents= links= body=0
+valid-multiline-body	ok author=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa scope=x/a kind=x.note time=1700000000000 parents= links= body=31
+valid-seen	ok author=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa scope=field/seen/server3 kind=field.seen time=1700000000000 parents= links= body=2
+valid-deep-scope	ok author=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa scope=actors/desktop/heartbeat kind=x.note time=1700000000000 parents= links= body=2
+parents-unsorted	error: not canonical
+parents-duplicate	error: not canonical
+links-unsorted	error: not canonical
+no-field-line	error: not a field 1 event
+field-2	error: not a field 1 event
+missing-author	error: missing header line
+headers-out-of-order	error: missing header line
+duplicate-scope	error: missing header line
+extra-header	error: missing body line
+missing-body-line	error: missing body line
+body-too-short	error: wrong body length
+body-too-long-claim	error: wrong body length
+body-over-max	error: body too long
+time-not-digits	error: bad time
+time-empty	error: bad time
+time-17-digits	error: time too long
+time-leading-plus	error: bad time
+cr-in-scope	error: bad scope
+cr-in-kind	error: bad kind
+cr-in-author	error: bad author
+crlf-headers	error: not a field 1 event
+space-in-scope	error: bad scope
+space-in-kind	error: bad kind
+author-short	error: bad author
+author-upper	error: bad author
+author-not-hex	error: bad author
+scope-empty	error: bad scope
+scope-leading-slash	error: bad scope
+scope-trailing-slash	error: bad scope
+scope-empty-segment	error: bad scope
+scope-dot	error: bad scope
+scope-dotdot	error: bad scope
+scope-upper	error: bad scope
+scope-unicode	error: bad scope
+scope-long	error: bad scope
+kind-empty	error: bad kind
+kind-long	error: bad kind
+kind-slash	error: bad kind
+parent-not-id	error: bad parent
+sig-line-first	error: not a field 1 event
+trailing-after-body	error: wrong body length
+valid-blob-link	ok author=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa scope=x/a kind=x.note time=1700000000000 parents= links=blob bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 40960 application/x-tar body=2
+link-tab	error: bad link
+link-513	error: bad link
+scope-200	ok author=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa scope=x/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa kind=x.note time=1700000000000 parents= links= body=2
+scope-201	error: bad scope
+kind-64	ok author=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa scope=x/a kind=kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk time=1700000000000 parents= links= body=2
+time-16-digits	ok author=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa scope=x/a kind=x.note time=1111111111111111 parents= links= body=2
+scope-covers? seen/abc seen/abc	true
+scope-covers? seen/abc seen/abc/x	true
+scope-covers? seen/abc seen/abcd	false
+scope-covers? seen/abc seen	false
+scope-covers? seen/ seen/x	false
+scope-covers? '' seen	false

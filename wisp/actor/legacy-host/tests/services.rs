@@ -690,3 +690,192 @@ fn a_package_built_for_a_manifest_imports_only_its_handlers() {
         "{shown:?}"
     );
 }
+
+/// Compiled Wisp M2: a module compiled into a bundle (Shape::compile). Interpreted code
+/// requires it and calls it as usual; the calls go to its package, composed into the actor.
+/// The package's exports stay inside the actor (lux): the actor exports only its own.
+#[test]
+fn a_compiled_module_runs_inside_its_bundle() {
+    let actor = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/services-test")
+        .join(format!("{}-compiled-files", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut sources = wisp_interpreter_actor::bundle::std_built_in();
+    sources.insert(
+        "app/contracted.wisp".into(),
+        std::fs::read_to_string(actor.join("../../tests/fixtures/wisp-m2/contracted.wisp"))
+            .unwrap(),
+    );
+    sources.insert(
+        "app/main.wisp".into(),
+        "(require contracted \"./contracted.wisp\")\n(define booted (classify -3))\n".into(),
+    );
+    let mut shape = wisp_interpreter_actor::bundle::Shape::whole();
+    shape.compile = vec!["app/contracted.wisp".into()];
+    let package =
+        wisp_interpreter_actor::bundle::build_built_in(&sources, &dir.join("pkg"), &shape).unwrap();
+    let (imports, exports) = wasm_names(&std::fs::read(&package).unwrap());
+    assert!(
+        !imports.iter().any(|i| i.starts_with("wisp:module/")),
+        "the package's interface is linked, not imported: {imports:?}"
+    );
+    assert!(
+        !exports.iter().any(|e| e.contains("wisp:module/")),
+        "a compiled module's exports must stay inside the actor: {exports:?}"
+    );
+    // exactly the actor's own exports (lux): the same bundle interpreted exports the same
+    // names, so no outside caller can reach a compiled export (or give it its own budget)
+    let plain = wisp_interpreter_actor::bundle::build_built_in(
+        &sources,
+        &dir.join("plain"),
+        &wisp_interpreter_actor::bundle::Shape::whole(),
+    )
+    .unwrap();
+    let (_, plain_exports) = wasm_names(&std::fs::read(&plain).unwrap());
+    let (mut got, mut want) = (exports.clone(), plain_exports);
+    got.sort();
+    want.sort();
+    assert_eq!(
+        got, want,
+        "the compiled bundle's exports are the actor's own"
+    );
+    let stock = std::fs::read_to_string(actor.join("manifest.toml")).unwrap();
+    let manifest = dir.join("compiled.toml");
+    std::fs::write(
+        &manifest,
+        stock
+            .replace(
+                "package = \"./actor.wasm\"",
+                &format!("package = \"{}\"", package.display()),
+            )
+            .replace(
+                "name = \"wisp-interpreter\"",
+                "name = \"compiled\"\ninitial_state = \"start app/main.wisp\"",
+            ),
+    )
+    .unwrap();
+    let daemon = Daemon::start(
+        "compiled",
+        &[],
+        &format!(
+            "[[service]]\nname = \"cm\"\nmanifest = {:?}\n",
+            manifest.display().to_string()
+        ),
+    );
+    daemon.until("cm", "running", |row| row[1] == "running");
+    // interpreted code calling the compiled module
+    assert_eq!(daemon.ok(&["eval", "cm", "booted"]), "neg");
+    assert_eq!(daemon.ok(&["eval", "cm", "(classify 5)"]), "pos");
+    let both = |args: &[&str]| {
+        let out = daemon.cli(args);
+        format!("{}{}", text(&out.stdout), text(&out.stderr))
+    };
+    // a wrong-typed argument is refused before the call, blaming the caller
+    let wrong = both(&["eval", "cm", "(classify \"x\")"]);
+    assert!(
+        wrong.contains("contracted/classify: argument 1 must be s32"),
+        "{wrong}"
+    );
+    // the package's work counts against the evaluation's step limit
+    let spun = both(&["eval", "cm", "(spin 1)"]);
+    assert!(spun.contains("evaluation step limit"), "{spun}");
+    // a result outside its contract is refused, blaming the module
+    let lied = both(&["eval", "cm", "(liar 7)"]);
+    assert!(
+        lied.contains("contracted/liar returned a value its contract string doesn't admit"),
+        "{lied}"
+    );
+}
+
+/// Compiled Wisp M2 with records and results: field PR 104's eventmodel compiled into a
+/// bundle. Interpreted code requires it and reads what its package answers as it reads the
+/// interpreted module's: (ok event) or (err "error: why"), matched, and the event's fields
+/// read with the record's own accessors, which require declared from the compiled module.
+#[test]
+fn a_compiled_module_answers_records_its_requirer_reads() {
+    let actor = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let fixture = actor.join("../../tests/fixtures/wisp-m2/field-104");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/services-test")
+        .join(format!("{}-compiled-records", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut sources = wisp_interpreter_actor::bundle::std_built_in();
+    for f in ["eventmodel.wisp", "summary.wisp"] {
+        sources.insert(
+            format!("app/{f}"),
+            std::fs::read_to_string(fixture.join(f)).unwrap(),
+        );
+    }
+    let valid = std::fs::read_to_string(fixture.join("corpus/valid-parents-links.txt")).unwrap();
+    let short = std::fs::read_to_string(fixture.join("corpus/author-short.txt")).unwrap();
+    let quoted = |t: &str| format!("\"{}\"", t.replace('\\', "\\\\").replace('\n', "\\n"));
+    sources.insert(
+        "app/main.wisp".into(),
+        format!(
+            "(require summary \"./summary.wisp\")\n(require eventmodel \"./eventmodel.wisp\")\n(define valid {})\n(define short {})\n",
+            quoted(&valid),
+            quoted(&short)
+        ),
+    );
+    let mut shape = wisp_interpreter_actor::bundle::Shape::whole();
+    shape.compile = vec!["app/eventmodel.wisp".into()];
+    let package =
+        wisp_interpreter_actor::bundle::build_built_in(&sources, &dir.join("pkg"), &shape).unwrap();
+    let stock = std::fs::read_to_string(actor.join("manifest.toml")).unwrap();
+    let manifest = dir.join("records.toml");
+    std::fs::write(
+        &manifest,
+        stock
+            .replace(
+                "package = \"./actor.wasm\"",
+                &format!("package = \"{}\"", package.display()),
+            )
+            .replace(
+                "name = \"wisp-interpreter\"",
+                "name = \"records\"\ninitial_state = \"start app/main.wisp\"",
+            ),
+    )
+    .unwrap();
+    let daemon = Daemon::start(
+        "records",
+        &[],
+        &format!(
+            "[[service]]\nname = \"cr\"\nmanifest = {:?}\n",
+            manifest.display().to_string()
+        ),
+    );
+    daemon.until("cr", "running", |row| row[1] == "running");
+    // the interpreted summary over the compiled parser: the line field's test-eventmodel gives
+    let want = std::fs::read_to_string(fixture.join("corpus/expected")).unwrap();
+    let line = |case: &str| {
+        want.lines()
+            .find_map(|l| l.strip_prefix(&format!("{case}\t")))
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(
+        daemon.ok(&["eval", "cr", "(summary valid)"]),
+        line("valid-parents-links")
+    );
+    assert_eq!(
+        daemon.ok(&["eval", "cr", "(summary short)"]),
+        line("author-short")
+    );
+    // the record is the interpreter's own: its accessors, its type, and match on it
+    let e = "(match (event-parse \"id\" \"sig\" valid) ((ok e) e) ((err w) w))";
+    assert_eq!(
+        daemon.ok(&["eval", "cr", &format!("(event.scope {e})")]),
+        "x/a"
+    );
+    assert_eq!(
+        daemon.ok(&["eval", "cr", &format!("(length (event.parents {e}))")]),
+        "2"
+    );
+    assert_eq!(
+        daemon.ok(&["eval", "cr", "(scope-covers? \"seen/abc\" \"seen/abc/x\")"]),
+        "true"
+    );
+}

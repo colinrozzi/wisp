@@ -1182,3 +1182,238 @@ async fn rc_session_memory() {
         assert_eq!(fired, 0, "{firings} trigger firings: {fired} bytes");
     }
 }
+
+/// Compiled Wisp M2 (lux): the compiled and the interpreted event-parse must agree on
+/// every input, not only field's corpus, since a difference would make two nodes disagree
+/// about which events are valid. Seeded mutations of every corpus case (lines swapped,
+/// duplicated or dropped; CR inserted; hex broken; length digits changed; scope segments
+/// edited; truncation) go through both, and their printed results must be identical.
+#[test]
+fn compiled_eventmodel_agrees_with_the_interpreter_on_mutated_events() {
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(differential_session())
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// A small seeded generator (xorshift64*), so a failure names a seed that replays it.
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545F4914F6CDD1D)
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+}
+
+fn mutate(text: &str, rng: &mut Rng) -> String {
+    let mut lines: Vec<String> = text.split('\n').map(String::from).collect();
+    for _ in 0..1 + rng.below(3) {
+        let n = lines.len();
+        match rng.below(9) {
+            0 if n > 1 => lines.swap(rng.below(n), rng.below(n)),
+            1 => {
+                let i = rng.below(n);
+                lines.insert(i, lines[i].clone())
+            }
+            2 if n > 1 => {
+                lines.remove(rng.below(n));
+            }
+            3 => {
+                let i = rng.below(n);
+                lines[i].push('\r')
+            }
+            4 => {
+                // break a hex digit, or change a digit
+                let i = rng.below(n);
+                let l: Vec<char> = lines[i].chars().collect();
+                if !l.is_empty() {
+                    let at = rng.below(l.len());
+                    let repl = ['A', 'g', '0', '9', 'f', ' ', '/', '.'][rng.below(8)];
+                    let mut l2 = l.clone();
+                    l2[at] = repl;
+                    lines[i] = l2.into_iter().collect();
+                }
+            }
+            5 => {
+                let i = rng.below(n);
+                let seg = ["/x", "/", "//", "/..", "/.", "/A", "/a-b_c.d"][rng.below(7)];
+                lines[i].push_str(seg)
+            }
+            6 => {
+                let i = rng.below(n);
+                let cut = rng.below(lines[i].len() + 1);
+                lines[i].truncate(cut)
+            }
+            7 => {
+                let i = rng.below(n);
+                lines[i] = format!("{}{}", lines[i], rng.below(100))
+            }
+            _ => {
+                let i = rng.below(n);
+                lines.insert(
+                    i,
+                    ["body 0", "parent ", "link x", "kind a", "time 1"][rng.below(5)].into(),
+                )
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+async fn differential_session() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dir = root.join("tests/fixtures/wisp-m2/field-104");
+    // the interpreter, with the module and its requires served by the filesystem mock
+    let interp = std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn_scoped(s, || {
+                granite::compiler::compile(
+                    &root.join("wisp/interpreter/evaluator.wisp"),
+                    &root.join(format!(
+                        "target/differential/{}/evaluator",
+                        std::process::id()
+                    )),
+                    granite::compiler::EmitOptions::default(),
+                )
+                .unwrap()
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    });
+    let wasm = std::fs::read(interp.wasm).unwrap();
+    let engine = WasmtimeEngine::new();
+    let module = engine.compile(&wasm).await.unwrap();
+    let files = Files::default();
+    for (path, file) in [
+        ("em/summary.wisp", dir.join("summary.wisp")),
+        ("em/eventmodel.wisp", dir.join("eventmodel.wisp")),
+        ("std/list.wisp", root.join("wisp/std/list.wisp")),
+        ("std/str.wisp", root.join("wisp/std/str.wisp")),
+    ] {
+        files
+            .lock()
+            .unwrap()
+            .insert(path.to_string(), std::fs::read_to_string(file).unwrap());
+    }
+    let mut session = engine
+        .instantiate(
+            &module,
+            imports(&wasm, Arc::new(Mutex::new(vec![])), files.clone()),
+        )
+        .await
+        .unwrap();
+    let loaded = evaluate(
+        &mut session,
+        "(step-limit 20000000) (require summary \"em/summary.wisp\") 1",
+    )
+    .await;
+    assert_eq!(loaded, "1", "loading the interpreted modules");
+
+    // the same module compiled, printing its result with the interpreter's printer
+    let source = granite::compiler::emit_wisp_module(
+        &dir.join("summary.wisp"),
+        &[root.join("wisp")],
+        &root.join("wisp/interpreter/runtime.wisp"),
+    )
+    .unwrap();
+    let exports = r#"
+(export (fn t-show ((t string)) string
+  (begin (wisp-start) (global.set $wisp-steps 20000000) (utf8-safe (show (w--summary--summary (text t)))))))
+"#;
+    let out = root.join(format!(
+        "target/differential/{}/compiled",
+        std::process::id()
+    ));
+    let program = out.with_extension("wisp");
+    std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+    std::fs::write(&program, format!("{source}\n{exports}")).unwrap();
+    let compiled = std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn_scoped(s, || {
+                granite::compiler::compile(
+                    &program,
+                    &out,
+                    granite::compiler::EmitOptions::default(),
+                )
+                .unwrap()
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    });
+    let cwasm = std::fs::read(compiled.wasm).unwrap();
+    let cmodule = engine.compile(&cwasm).await.unwrap();
+    let mut pkg = engine
+        .instantiate(&cmodule, stub_the_rest(HostImports::new(), &cwasm))
+        .await
+        .unwrap();
+
+    let corpus = dir.join("corpus");
+    let cases: Vec<String> = std::fs::read_to_string(corpus.join("cases"))
+        .unwrap()
+        .lines()
+        .map(|n| std::fs::read_to_string(corpus.join(format!("{n}.txt"))).unwrap())
+        .collect();
+    let seed = std::env::var("WISP_DIFF_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0x5eed_0305u64);
+    let rounds: usize = std::env::var("WISP_DIFF_ROUNDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(6);
+    let mut rng = Rng(seed);
+    let mut checked = 0;
+    for round in 0..rounds {
+        for (i, case) in cases.iter().enumerate() {
+            let text = if round == 0 {
+                case.clone()
+            } else {
+                mutate(case, &mut rng)
+            };
+            // the text goes in through the filesystem mock, as a file a node reads would
+            files
+                .lock()
+                .unwrap()
+                .insert("em/in.txt".to_string(), text.clone());
+            let interpreted = evaluate(
+                &mut session,
+                "(summary (match (fs-read-text \"em/in.txt\") ((ok t) t) ((err e) e)))",
+            )
+            .await;
+            let Value::String(compiled) = call_with_value(
+                &mut pkg,
+                "t-show",
+                &Value::Tuple(vec![Value::String(text.clone())]),
+            )
+            .await
+            .unwrap() else {
+                panic!("t-show output")
+            };
+            assert_eq!(
+                compiled,
+                interpreted,
+                "seed {seed:#x} round {round} case {i}: the two parsers disagree on a {}-byte text starting {:?}",
+                text.len(),
+                text.chars().take(200).collect::<String>()
+            );
+            checked += 1;
+        }
+    }
+    println!("differential: {checked} texts, compiled == interpreted");
+}

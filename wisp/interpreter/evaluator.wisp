@@ -4,6 +4,7 @@
 (include "runtime.wisp")
 (include "matching.wisp")
 (include "forms.wisp")
+(include "compiled.wisp")
 (include "declarations.wisp")
 (include "inference.wisp")
 (include "globals.wisp")
@@ -35,15 +36,6 @@
     (global.set $steps 0)
     (global.set $step-limit (global.get $next-step-limit))
     0))
-
-(fn builtin? ((name string)) s32
-  (i32.or
-    (i32.or (i32.or (string=? name "+") (string=? name "-"))
-      (i32.or (string=? name "*") (string=? name "/")))
-    (i32.or (i32.or (string=? name "=") (comparison? name))
-      (i32.or (string=? name "list")
-        (i32.or (i32.or (string=? name "car") (i32.or (string=? name "cdr") (string=? name "cons")))
-          (i32.or (list-query? name) (i32.or (string=? name "error") (string=? name "not"))))))))
 
 (fn lookup ((name string) (env (list binding))) value
   (let (local (lookup-local name env (i32.sub (list-len env) 1)))
@@ -327,11 +319,12 @@
                 (let (result (eval-expected body call-env depth 0 expected))
                   (begin (switch-module previous) result))))))))
     ((builtin name)
+      (if (string-prefix? name "pkg:") (package-call (substring name 4 (string-len name)) args)
       (if (host-builtin? name) (apply-host-builtin name args)
         (if (collection-builtin? name) (apply-collection name args)
         (if (container-builtin? name) (apply-container name args)
           (if (numeric-primitive? name) (apply-numeric-primitive name args)
-            (if (string-primitive? name) (apply-string name args) (apply-builtin name args)))))))
+            (if (string-primitive? name) (apply-string name args) (apply-builtin name args))))))))
     ((typed-function params result body) (apply-typed params result body args depth))
     ((generic-function params result body vars constraints) (apply-generic params result body vars constraints args depth expected))
     ((trait-method trait method)
