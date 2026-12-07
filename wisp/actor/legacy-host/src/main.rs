@@ -798,6 +798,16 @@ async fn handle(
             false,
             format!("error: this port only answers {}", READ_ONLY_OPS.join(", ")),
         )
+    } else if op == "wait" {
+        // A parked wait ends when its client goes away (0323): the client sends
+        // nothing after its one request, so a read that returns is the close.
+        // Dropping the wait drops its parked count; nothing was acknowledged
+        // that wasn't printed, so a later wait gets the same firings.
+        let mut probe = [0u8; 1];
+        tokio::select! {
+            answer = dispatch(&request, daemon) => answer,
+            _ = reader.read(&mut probe) => return Ok(()),
+        }
     } else {
         dispatch(&request, daemon).await
     };
