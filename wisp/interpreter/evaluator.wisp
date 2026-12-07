@@ -1,15 +1,10 @@
 ; A persistent Lisp interpreter written in Wisp. Compile this module once and
 ; call evaluate for each input. No code generation happens during evaluation.
 (include "reader.wisp")
-(include "printer.wisp")
+(include "runtime.wisp")
 (include "types.wisp")
 (include "matching.wisp")
-(include "primitives.wisp")
-(include "integers.wisp")
-(include "decimal.wisp")
-(include "floats.wisp")
-(include "collections.wisp")
-(include "containers.wisp")
+(include "forms.wisp")
 (include "globals.wisp")
 (include "modules.wisp")
 (include "loading.wisp")
