@@ -55,6 +55,15 @@ The step limit bounds a package as it bounds the interpreter: compiled code char
 
 Compiled code does more per step than interpreted code (one step per call, not per form), so a module that ran out interpreted (12-06: a 64-event pull page in eventmodel) fits easily compiled, with the limit still meaningful.
 
+### What a package may do inside an actor (lux, 12-06)
+
+A composed package runs inside the actor, with the actor's grants and the actor's step budget. So:
+
+1. **Its bound can't depend on its cooperation.** The per-call charge holds only for code our compiler emits; a Rust or Granite package charges nothing, and one call into it could loop unbounded. **Until the host bounds the whole actor** (wasmtime fuel or epoch interruption, enforced by Theater: a theater change, for colin), a bundle imports **only Wisp-compiled packages**, plus packages it names explicitly as reviewed: granite-crypto, whose every function's cost is bounded by its input and whose scrypt is bounded by its own limits. Once host fuel exists it is the real bound for all compiled code, and the per-call charge becomes accounting.
+2. **It imports only what the bundle names for it.** A package's own host imports would be satisfied by the actor's grants, so a third-party package importing tcp or keys would get them silently. The bundle lists each package's allowed imports (default none: pure computation, like granite-crypto), and the bundler refuses a package that imports more. Same rule as #176's packages: an import nobody granted is refused, not answered.
+3. **Its exports stay inside the bundle.** A compiled module's `wisp:<module>/<name>` exports are for the actor's own code. The composite exports only what the actor exports, never a package's: no contract boundary becomes an entry point Theater offers to rpc callers. (compose already scopes a non-entry component's exports; a test checks the built actor's export list.)
+4. **Contracts are checks, not trust.** The compiled boundary converts by the declared type and still validates: a malformed or wrong-typed value from a foreign package is an error, never undefined behaviour in the codec. A test feeds the codec wrong-typed CGRF for each contract type.
+
 ### Core Wisp work first
 
 Core Wisp work first, each useful on its own:
@@ -75,7 +84,7 @@ Core Wisp work first, each useful on its own:
 - **Contract checks cost** O(data) per cross-module call, interpreted. Only at module boundaries; small next to parsing.
 - **The boundary copies.** A package call copies its arguments and result. Fine for an event; a module passing large data back and forth should stay in one package.
 - **No callbacks across packages.** A module that takes a function from its caller (a fold over the caller's lambda) can't be compiled as written; it needs a data interface instead.
-- **0213 still applies:** a package runs with the actor's grants, nothing more or less.
+- **0213 still applies:** a package runs within the actor's grants: never more, and only the imports its bundle names (above).
 
 ---
 
