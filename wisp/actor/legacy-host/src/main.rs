@@ -192,6 +192,10 @@ enum Command {
     /// With --manifest M (0305): the package imports exactly the interfaces M's
     /// [[handler]] types grant, every other verb answers 'not granted', and it
     /// exports no evaluate unless --evaluate. Without it: every import, and evaluate.
+    ///
+    /// With --compile F (one of FILE..., repeatable): the module F is compiled to a package
+    /// and composed in (compiled Wisp, docs/changes/WISP-COMPILER.md): require of it binds
+    /// its contracted provides to the package. F must provide with (contract-out ...).
     Bundle {
         out: PathBuf,
         root: PathBuf,
@@ -201,6 +205,8 @@ enum Command {
         manifest: Option<PathBuf>,
         #[arg(long)]
         evaluate: bool,
+        #[arg(long)]
+        compile: Vec<String>,
     },
     /// Download the latest release and replace this binary in place.
     Upgrade,
@@ -272,7 +278,11 @@ async fn main() -> Result<()> {
             files,
             manifest,
             evaluate,
+            compile,
         } => {
+            if let Some(missing) = compile.iter().find(|c| !files.contains(c)) {
+                anyhow::bail!("--compile {missing}: not one of the bundle's files");
+            }
             let shape = match &manifest {
                 Some(path) => {
                     let text = std::fs::read_to_string(path)
@@ -288,6 +298,7 @@ async fn main() -> Result<()> {
                 }
                 None => wisp_interpreter_actor::bundle::Shape::whole(),
             };
+            let shape = wisp_interpreter_actor::bundle::Shape { compile, ..shape };
             let mut sources = wisp_interpreter_actor::bundle::std_built_in();
             for file in &files {
                 let text = std::fs::read_to_string(root.join(file))
