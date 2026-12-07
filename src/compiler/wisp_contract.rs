@@ -3,11 +3,13 @@
 //! sees an ordinary interface, and Granite's validating decoder (#184) refuses wrong-typed
 //! input before any of this runs.
 //!
-//! The export `wisp:module/<module>.<name>` takes the caller's step budget first, then the
+//! The export `wisp:module/<module>.wisp-pkg--<module>--<name>` (the actor imports it under
+//! that same unique name, so no Granite import wrapper can collide) takes the caller's step
+//! budget first, then the
 //! contract's arguments, and answers `(result R string)`: the result in the contract's type,
 //! or the error the interpreter would have given ("evaluation step limit", a failure value,
 //! or a broken contract naming who broke it). The steps it used are then
-//! `wisp:module/<module>.steps-used` (calls in an actor are one at a time), so the caller
+//! `wisp:module/<module>.wisp-pkg-steps--<module>` (calls in an actor are one at a time), so the caller
 //! adds exactly them to its own count.
 //! Every value is converted by its declared type, never by inspecting it, and a result
 //! that doesn't fit its contract is refused, blaming the module, as interpreted
@@ -154,7 +156,7 @@ pub(crate) fn contract_export(
         contract_text(result)
     );
     let export = format!(
-        "(export \"wisp:module/{module}.{name}\" (fn wisp-export-{m}--{n} ({params}) (result {rt} string)\n  (begin\n    (global.set $wisp-steps wisp-budget)\n    (let (r ({target_fn} {values}))\n      (begin\n        (global.set $wisp-used (i32.sub wisp-budget (global.get $wisp-steps)))\n        (value-case r\n          ((failure why) (err {rt} string why))\n          (else (match ({check} r)\n            ((ok x) (ok {rt} string x))\n            ((err expected) (err {rt} string \"{blame}\"))))))))))",
+        "(export \"wisp:module/{module}.wisp-pkg--{m}--{n}\" (fn wisp-export-{m}--{n} ({params}) (result {rt} string)\n  (begin\n    (global.set $wisp-steps wisp-budget)\n    (let (r ({target_fn} {values}))\n      (begin\n        (global.set $wisp-used (i32.sub wisp-budget (global.get $wisp-steps)))\n        (value-case r\n          ((failure why) (err {rt} string why))\n          (else (match ({check} r)\n            ((ok x) (ok {rt} string x))\n            ((err expected) (err {rt} string \"{blame}\"))))))))))",
         m = module_ident(module),
         n = module_ident(name),
         params = params.join(" "),
@@ -201,7 +203,75 @@ fn split_helpers(conv: &str) -> (String, Vec<String>) {
 /// The package's step report: the steps the last export call used.
 pub(crate) fn steps_export(module: &str) -> String {
     format!(
-        "(global $wisp-used s32 mut 0)\n(export \"wisp:module/{module}.steps-used\" (fn wisp-steps-used--{m} () s32 (global.get $wisp-used)))\n",
+        "(global $wisp-used s32 mut 0)\n(export \"wisp:module/{module}.wisp-pkg-steps--{m}\" (fn wisp-steps-used--{m} () s32 (global.get $wisp-used)))\n",
+        m = module_ident(module)
+    )
+}
+
+/// The actor's side of one contracted provide: the typed import of the package's export
+/// (under a unique name, `wisp-pkg--<m>--<f>`, which composition links to
+/// `wisp:module/<m>.<f>`) and a caller taking Wisp values. The caller checks each argument
+/// against its contract (blaming the caller), passes the interpreter's remaining steps as
+/// the budget, adds the steps the package used to the interpreter's own count, and turns
+/// the result back into a value, or the package's error into a failure.
+pub(crate) fn contract_caller(
+    module: &str,
+    name: &str,
+    contract: &SExpr,
+) -> Result<String, String> {
+    let parts = match contract {
+        SExpr::List(v, _) if matches!(v.first(), Some(SExpr::Sym(h, _)) if h == "->") => &v[1..],
+        _ => {
+            return Err(format!(
+                "{module}/{name}: a provide's contract is (-> arg ... result)"
+            ));
+        }
+    };
+    let (result, args) = parts.split_last().ok_or("(->) needs a result")?;
+    let tag = format!("{}--{}", module_ident(module), module_ident(name));
+    let import = format!("wisp-pkg--{tag}");
+    let mut fresh = 0usize;
+    let mut helpers = Vec::new();
+    let mut params = vec!["(wisp-budget s32)".to_string()];
+    let mut checks = Vec::new();
+    for (i, a) in args.iter().enumerate() {
+        params.push(format!("(a{i} {})", contract_type(a)?));
+        checks.push(from_value(a, &mut fresh, &mut helpers)?);
+    }
+    let rt = contract_type(result)?;
+    let back = to_value(result, "x", &mut fresh)?;
+    let (back, more) = split_helpers(&back);
+    helpers.extend(more);
+    let names: Vec<String> = (0..args.len()).map(|i| format!("a{i}")).collect();
+    let mut body = format!(
+        "(let (r ({import} (i32.sub (global.get $step-limit) (global.get $steps)) {args}))\n        (begin\n          (global.set $steps (i32.add (global.get $steps) (wisp-pkg-steps--{m})))\n          (match r\n            ((ok x) {back})\n            ((err why) (failure why)))))",
+        args = names.join(" "),
+        m = module_ident(module),
+    );
+    for (i, (a, check)) in args.iter().zip(&checks).enumerate().rev() {
+        body = format!(
+            "(match ({check} (list-get args {i}))\n      ((ok a{i}) {body})\n      ((err expected) (failure \"{module}/{name}: argument {} must be {}\")))",
+            i + 1,
+            contract_text(a)
+        );
+    }
+    let caller = format!(
+        "(import wisp:module/{module} {import} ({params}) (result {rt} string))\n(fn wisp-call--{tag} ((args (list value))) value\n  (if (i32.ne (list-len args) {n}) (failure \"wrong number of arguments\")\n    {body}))",
+        params = params.join(" "),
+        n = args.len()
+    );
+    let text = format!("{}\n\n{caller}\n", helpers.join("\n\n"));
+    let ctag = format!("caller-{tag}");
+    Ok(text
+        .replace("wisp-map-", &format!("wisp-map-{ctag}-"))
+        .replace("wisp-check-", &format!("wisp-check-{ctag}-"))
+        .replace("wisp-walk-", &format!("wisp-walk-{ctag}-")))
+}
+
+/// The steps-used import for one compiled module, once per module.
+pub(crate) fn steps_import(module: &str) -> String {
+    format!(
+        "(import wisp:module/{module} wisp-pkg-steps--{m} () s32)\n",
         m = module_ident(module)
     )
 }

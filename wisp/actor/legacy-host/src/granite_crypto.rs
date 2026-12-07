@@ -21,23 +21,36 @@ pub const COMPONENT: &[u8] = include_bytes!("../../granite-crypto.wasm");
 /// `component`'s exports, as one wasm with no such import left. An actor that imports none
 /// comes back as it is.
 pub fn compose(actor: Vec<u8>, component: &[u8]) -> Result<Vec<u8>> {
+    compose_all(actor, component, &[])
+}
+
+/// A compiled Wisp module's package for a bundle (compiled Wisp M2): its name, its wasm,
+/// and the links from the actor's imports to its exports, (import module, import name,
+/// export name).
+pub struct CompiledPackage {
+    pub name: String,
+    pub wasm: Vec<u8>,
+    pub links: Vec<(String, String, String)>,
+}
+
+/// [`compose`], with compiled Wisp packages composed in too, in one pass. Every package
+/// is a non-entry component, so none of its exports is exported from the composite: they
+/// are the actor's own code's to call, never an entry point (lux, #180 point 3).
+pub fn compose_all(
+    actor: Vec<u8>,
+    component: &[u8],
+    packages: &[CompiledPackage],
+) -> Result<Vec<u8>> {
     let names = crypto_imports(&actor)?;
-    if names.is_empty() {
+    if names.is_empty() && packages.is_empty() {
         return Ok(actor);
     }
-    let components = vec![
-        pack::compose::Component {
-            name: "wisp".into(),
-            wasm: actor,
-            entry: true,
-        },
-        pack::compose::Component {
-            name: "granite-crypto".into(),
-            wasm: component.to_vec(),
-            entry: false,
-        },
-    ];
-    let links: Vec<_> = names
+    let mut components = vec![pack::compose::Component {
+        name: "wisp".into(),
+        wasm: actor,
+        entry: true,
+    }];
+    let mut links: Vec<_> = names
         .iter()
         .map(|name| pack::compose::GraphLink {
             consumer: "wisp".into(),
@@ -47,8 +60,31 @@ pub fn compose(actor: Vec<u8>, component: &[u8]) -> Result<Vec<u8>> {
             export_name: format!("{INTERFACE}.{name}"),
         })
         .collect();
+    if !names.is_empty() {
+        components.push(pack::compose::Component {
+            name: "granite-crypto".into(),
+            wasm: component.to_vec(),
+            entry: false,
+        });
+    }
+    for p in packages {
+        components.push(pack::compose::Component {
+            name: p.name.clone(),
+            wasm: p.wasm.clone(),
+            entry: false,
+        });
+        for (module, import, export) in &p.links {
+            links.push(pack::compose::GraphLink {
+                consumer: "wisp".into(),
+                import_module: module.clone(),
+                import_name: import.clone(),
+                provider: p.name.clone(),
+                export_name: export.clone(),
+            });
+        }
+    }
     let composed = pack::compose::compose(components, &links)
-        .context("composing the actor with granite-crypto")?;
+        .context("composing the actor with granite-crypto and its compiled modules")?;
     let left = crypto_imports(&composed)?;
     if !left.is_empty() {
         bail!("the composed actor still imports {INTERFACE}: {left:?}");

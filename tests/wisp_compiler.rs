@@ -353,7 +353,10 @@ fn m2_contracted_provides_are_typed_exports() {
     .expect("emit");
     let mut pkg = Package::compile(&source, "contracted");
     let call = |pkg: &mut Package, f: &str, args: Vec<Value>| {
-        pkg.call(&format!("wisp:module/contracted.{f}"), Value::Tuple(args))
+        pkg.call(
+            &format!("wisp:module/contracted.wisp-pkg--contracted--{f}"),
+            Value::Tuple(args),
+        )
     };
     let ok = |v: Value| match v {
         Value::Result {
@@ -388,7 +391,10 @@ fn m2_contracted_provides_are_typed_exports() {
         Value::String("neg".into())
     );
     // the steps that call used: classify's entry at least
-    let used = pkg.call("wisp:module/contracted.steps-used", Value::Tuple(vec![]));
+    let used = pkg.call(
+        "wisp:module/contracted.wisp-pkg-steps--contracted",
+        Value::Tuple(vec![]),
+    );
     assert!(matches!(used, Value::S32(n) if n >= 1), "{used:?}");
     // the budget bounds the call: an infinite loop answers the step limit, never traps
     assert_eq!(

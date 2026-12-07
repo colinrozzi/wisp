@@ -68,6 +68,17 @@ pub fn build(
     out_stem: &Path,
     shape: &Shape,
 ) -> Result<std::path::PathBuf> {
+    build_with(actor_main, sources, out_stem, shape, &[])
+}
+
+/// [`build`], composing compiled Wisp packages in as well.
+pub fn build_with(
+    actor_main: &Path,
+    sources: &BTreeMap<String, String>,
+    out_stem: &Path,
+    shape: &Shape,
+    packages: &[crate::granite_crypto::CompiledPackage],
+) -> Result<std::path::PathBuf> {
     let actor_main = std::fs::canonicalize(actor_main)?;
     let top = out_stem.with_extension("wisp");
     std::fs::write(&top, top_file(&actor_main, sources, shape.evaluate)?)?;
@@ -80,8 +91,11 @@ pub fn build(
         .join()
         .map_err(|_| anyhow::anyhow!("compiling {} panicked", top.display()))??;
     let wasm = out_stem.with_extension("wasm");
-    let composed =
-        crate::granite_crypto::compose(std::fs::read(&wasm)?, crate::granite_crypto::COMPONENT)?;
+    let composed = crate::granite_crypto::compose_all(
+        std::fs::read(&wasm)?,
+        crate::granite_crypto::COMPONENT,
+        packages,
+    )?;
     std::fs::write(&wasm, composed)?;
     Ok(wasm)
 }
@@ -97,6 +111,9 @@ pub struct Shape {
     pub keep: Option<std::collections::BTreeSet<String>>,
     /// Whether it exports theater:simple/wisp.evaluate, so it takes code at runtime.
     pub evaluate: bool,
+    /// Modules (paths among the bundle's sources) compiled to packages and composed in
+    /// (compiled Wisp, M2): require binds their provides to the package, not the source.
+    pub compile: Vec<String>,
 }
 
 impl Shape {
@@ -106,6 +123,7 @@ impl Shape {
         Shape {
             keep: None,
             evaluate: true,
+            compile: vec![],
         }
     }
 
@@ -121,6 +139,7 @@ impl Shape {
         Ok(Shape {
             keep: Some(keep),
             evaluate,
+            compile: vec![],
         })
     }
 }
@@ -184,14 +203,101 @@ pub fn build_built_in(
         std::fs::create_dir_all(file.parent().unwrap())?;
         std::fs::write(file, text)?;
     }
-    let built = build(
-        &scratch.join("actor/actor-main.wisp"),
-        sources,
-        out_stem,
-        shape,
-    );
+    let built = compile_modules(&scratch, sources, shape).and_then(|(shape, packages)| {
+        build_with(
+            &scratch.join("actor/actor-main.wisp"),
+            sources,
+            out_stem,
+            &shape,
+            &packages,
+        )
+    });
     let _ = std::fs::remove_dir_all(&scratch);
     built
+}
+
+/// The modules `shape.compile` names, compiled to packages (compiled Wisp, M2): each emitted
+/// with its requires (resolved among the bundle's sources and the standard library), its
+/// actor-side callers written into the scratch interpreter's compiled.wisp, and the shape's
+/// kept interfaces extended with theirs, so the build links them instead of answering
+/// 'not granted'.
+fn compile_modules(
+    scratch: &Path,
+    sources: &BTreeMap<String, String>,
+    shape: &Shape,
+) -> Result<(Shape, Vec<crate::granite_crypto::CompiledPackage>)> {
+    if shape.compile.is_empty() {
+        return Ok((shape.clone(), vec![]));
+    }
+    let src = scratch.join("compile-src");
+    for (path, text) in sources {
+        let file = src.join(path);
+        std::fs::create_dir_all(file.parent().unwrap())?;
+        std::fs::write(file, text)?;
+    }
+    for (path, text) in ACTOR_SOURCES.iter().filter(|(p, _)| p.starts_with("std/")) {
+        let file = scratch.join(path);
+        std::fs::create_dir_all(file.parent().unwrap())?;
+        std::fs::write(file, text)?;
+    }
+    let runtime = scratch.join("interpreter/runtime.wisp");
+    let roots = [src.clone(), scratch.to_path_buf()];
+    let mut emitted = vec![];
+    for module in &shape.compile {
+        emitted.push(
+            granite::compiler::wisp_package(&src.join(module), &roots, &runtime)
+                .map_err(|e| anyhow::anyhow!("compiling {module}: {e}"))?,
+        );
+    }
+    std::fs::write(
+        scratch.join("interpreter/compiled.wisp"),
+        granite::compiler::compiled_wisp_file(&emitted),
+    )?;
+    let ident = |s: &str| -> String {
+        s.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    };
+    let mut shape = shape.clone();
+    let mut packages = vec![];
+    for wp in &emitted {
+        let iface = format!("wisp:module/{}", wp.module);
+        let stem = scratch.join(format!("package-{}", ident(&wp.module)));
+        let file = stem.with_extension("wisp");
+        std::fs::write(&file, &wp.source)?;
+        let (f, st) = (file.clone(), stem.clone());
+        let wasm = std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn(move || granite::compiler::compile(&f, &st, Default::default()))?
+            .join()
+            .map_err(|_| anyhow::anyhow!("compiling {} panicked", file.display()))??
+            .wasm;
+        let mut links: Vec<(String, String, String)> = wp
+            .provides
+            .iter()
+            .map(|f| {
+                let import = format!("wisp-pkg--{}--{}", ident(&wp.module), ident(f));
+                (iface.clone(), import.clone(), format!("{iface}.{import}"))
+            })
+            .collect();
+        let steps = format!("wisp-pkg-steps--{}", ident(&wp.module));
+        links.push((iface.clone(), steps.clone(), format!("{iface}.{steps}")));
+        if let Some(keep) = shape.keep.as_mut() {
+            keep.insert(iface.clone());
+        }
+        packages.push(crate::granite_crypto::CompiledPackage {
+            name: format!("wisp-module-{}", ident(&wp.module)),
+            wasm: std::fs::read(wasm)?,
+            links,
+        });
+    }
+    Ok((shape, packages))
 }
 
 /// Relative, each /-separated part non-empty and neither "." nor "..", as

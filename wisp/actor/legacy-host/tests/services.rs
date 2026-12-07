@@ -690,3 +690,85 @@ fn a_package_built_for_a_manifest_imports_only_its_handlers() {
         "{shown:?}"
     );
 }
+
+/// Compiled Wisp M2: a module compiled into a bundle (Shape::compile). Interpreted code
+/// requires it and calls it as usual; the calls go to its package, composed into the actor.
+/// The package's exports stay inside the actor (lux): the actor exports only its own.
+#[test]
+fn a_compiled_module_runs_inside_its_bundle() {
+    let actor = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/services-test")
+        .join(format!("{}-compiled-files", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut sources = wisp_interpreter_actor::bundle::std_built_in();
+    sources.insert(
+        "app/contracted.wisp".into(),
+        std::fs::read_to_string(actor.join("../../tests/fixtures/wisp-m2/contracted.wisp"))
+            .unwrap(),
+    );
+    sources.insert(
+        "app/main.wisp".into(),
+        "(require contracted \"./contracted.wisp\")\n(define booted (classify -3))\n".into(),
+    );
+    let mut shape = wisp_interpreter_actor::bundle::Shape::whole();
+    shape.compile = vec!["app/contracted.wisp".into()];
+    let package =
+        wisp_interpreter_actor::bundle::build_built_in(&sources, &dir.join("pkg"), &shape).unwrap();
+    let (imports, exports) = wasm_names(&std::fs::read(&package).unwrap());
+    assert!(
+        !imports.iter().any(|i| i.starts_with("wisp:module/")),
+        "the package's interface is linked, not imported: {imports:?}"
+    );
+    assert!(
+        !exports.iter().any(|e| e.contains("wisp:module/")),
+        "a compiled module's exports must stay inside the actor: {exports:?}"
+    );
+    let stock = std::fs::read_to_string(actor.join("manifest.toml")).unwrap();
+    let manifest = dir.join("compiled.toml");
+    std::fs::write(
+        &manifest,
+        stock
+            .replace(
+                "package = \"./actor.wasm\"",
+                &format!("package = \"{}\"", package.display()),
+            )
+            .replace(
+                "name = \"wisp-interpreter\"",
+                "name = \"compiled\"\ninitial_state = \"start app/main.wisp\"",
+            ),
+    )
+    .unwrap();
+    let daemon = Daemon::start(
+        "compiled",
+        &[],
+        &format!(
+            "[[service]]\nname = \"cm\"\nmanifest = {:?}\n",
+            manifest.display().to_string()
+        ),
+    );
+    daemon.until("cm", "running", |row| row[1] == "running");
+    // interpreted code calling the compiled module
+    assert_eq!(daemon.ok(&["eval", "cm", "booted"]), "neg");
+    assert_eq!(daemon.ok(&["eval", "cm", "(classify 5)"]), "pos");
+    let both = |args: &[&str]| {
+        let out = daemon.cli(args);
+        format!("{}{}", text(&out.stdout), text(&out.stderr))
+    };
+    // a wrong-typed argument is refused before the call, blaming the caller
+    let wrong = both(&["eval", "cm", "(classify \"x\")"]);
+    assert!(
+        wrong.contains("contracted/classify: argument 1 must be s32"),
+        "{wrong}"
+    );
+    // the package's work counts against the evaluation's step limit
+    let spun = both(&["eval", "cm", "(spin 1)"]);
+    assert!(spun.contains("evaluation step limit"), "{spun}");
+    // a result outside its contract is refused, blaming the module
+    let lied = both(&["eval", "cm", "(liar 7)"]);
+    assert!(
+        lied.contains("contracted/liar returned a value its contract string doesn't admit"),
+        "{lied}"
+    );
+}
