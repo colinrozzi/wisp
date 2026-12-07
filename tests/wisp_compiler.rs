@@ -597,7 +597,7 @@ fn m2_compiled_export_refuses_malformed_input() {
         let mut bad = good.clone();
         bad[i] ^= 0xff;
         let status = pkg.call_bytes(export, &bad);
-        assert!(status == 0 || status < 0, "byte {i}: status {status}");
+        assert!(status <= 0, "byte {i}: status {status}");
     }
     // well-formed values of the wrong types or arity
     for wrong in [
