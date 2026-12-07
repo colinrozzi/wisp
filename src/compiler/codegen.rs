@@ -3510,6 +3510,20 @@ pub(crate) fn generate_wat_pack_denying(
         out.push_str("  )\n");
     }
 
+    // Validators for the exports' inputs (cgrf_validate.rs), then the wrappers
+    let mut validators = super::cgrf_validate::Validators::new(&records_map, &variants_map);
+    for export in &prog.exports {
+        let func = find_function(prog, &export.func_name);
+        if !func.params.is_empty() {
+            let types: Vec<Type> = func.params.iter().map(|p| p.ty.clone()).collect();
+            validators.add(&super::cgrf_validate::params_type(&types));
+        }
+    }
+    // import wrappers use its checked reads
+    if !prog.exports.is_empty() || !prog.imports.is_empty() {
+        validators.emit(&mut out);
+    }
+
     // Generate Pack wrappers for exported functions
     for export in &prog.exports {
         let func = find_function(prog, &export.func_name);
@@ -3728,7 +3742,15 @@ pub(crate) fn generate_pack_wrapper(
         out.push_str("    (local $any_len i32)\n");
     }
 
-    // Decode input parameters from CGRF
+    // Refuse input that isn't a valid value of the parameters' types
+    // (cgrf_validate.rs) before any decoder reads it.
+    if !func.params.is_empty() {
+        let types: Vec<Type> = func.params.iter().map(|p| p.ty.clone()).collect();
+        super::cgrf_validate::emit_check(out, &super::cgrf_validate::params_type(&types));
+    }
+
+    // Decode input parameters from CGRF, every read checked against the input
+    let decode_start = out.len();
     if !func.params.is_empty() {
         out.push_str("    ;; Decode input parameters from CGRF\n");
 
@@ -3736,9 +3758,18 @@ pub(crate) fn generate_pack_wrapper(
             // Single parameter: use recursive decoder for compound types,
             // fall back to old decoder for simple types
             let param = &func.params[0];
+            // The small scalars have no arm in generate_cgrf_decode_param (they
+            // decoded as 0); the recursive decoder reads them.
             let use_recursive = matches!(
                 param.ty,
-                Type::Option(_) | Type::List(_) | Type::Tuple(_) | Type::Result(_, _)
+                Type::Option(_)
+                    | Type::List(_)
+                    | Type::Tuple(_)
+                    | Type::Result(_, _)
+                    | Type::Bool
+                    | Type::U8
+                    | Type::U16
+                    | Type::U32
             );
             if use_recursive {
                 // Read root_index from CGRF header
@@ -3818,6 +3849,12 @@ pub(crate) fn generate_pack_wrapper(
                 );
             }
         }
+    }
+
+    if !func.params.is_empty() {
+        let section = out.split_off(decode_start);
+        out.push_str(&super::cgrf_validate::checked_reads(&section));
+        out.push_str("    global.get $__cgrf_bad\n    if\n      i32.const 0\n      global.set $__cgrf_bad\n      i32.const -1\n      return\n    end\n");
     }
 
     // Push parameters and call the internal function
@@ -4626,6 +4663,9 @@ pub(crate) fn generate_import_wrapper(out: &mut String, import: &Import) {
     // Unit type (empty tuple) has no return value
     if !is_unit_type(&import.return_type) {
         generate_import_failed(out, &import.return_type);
+        // Every read of the result is checked against its buffer (cgrf_validate.rs).
+        out.push_str("    local.get $out_ptr\n    global.set $__cgrf_in\n    local.get $out_len\n    global.set $__cgrf_len\n    i32.const 0\n    global.set $__cgrf_bad\n");
+        let decode_start = out.len();
         out.push_str("    ;; Decode result from CGRF\n");
         match &import.return_type {
             Type::S32 => {
@@ -4710,6 +4750,11 @@ pub(crate) fn generate_import_wrapper(out: &mut String, import: &Import) {
             }
             _ => out.push_str("    i32.const 0\n"),
         }
+        let section = out.split_off(decode_start);
+        out.push_str(&super::cgrf_validate::checked_reads(&section));
+        out.push_str(
+            "    global.get $__cgrf_bad\n    if\n      call $__granite_bad_host_value\n    end\n",
+        );
     }
 
     // Status 1: the host put the result in a buffer from our `__pack_alloc`, so
