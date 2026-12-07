@@ -444,3 +444,126 @@ fn an_import_with_several_s32_arguments_encodes_as_pack_does() {
         pack::encode(&Value::Tuple(vec![Value::S32(7), Value::S32(9)])).unwrap()
     );
 }
+
+/// An import answering a record decodes its fields: alone, inside a result, and inside a
+/// result inside a result (what a compiled Wisp module's (result event string) export
+/// answers its actor, M2). The record carries a list and an s32 beside its strings.
+#[test]
+fn an_import_answering_a_record_decodes_its_fields() {
+    use wasmtime::{Caller, Linker};
+    let src = r#"
+(record r0 (a string) (xs (list string)) (n s32) (b string))
+(import probe bare () r0)
+(import probe one () (result r0 string))
+(import probe two () (result (result r0 string) string))
+(fn show ((x r0)) string
+  (string-append (r0.a x) (string-append (list-get (r0.xs x) 1) (r0.b x))))
+(export (fn t-bare () string (show (bare))))
+(export (fn t-one () string (match (one) ((ok x) (show x)) ((err e) e))))
+(export (fn t-two () string
+  (match (two) ((ok r) (match r ((ok x) (show x)) ((err e) e))) ((err e) e))))
+(export (fn t-n () s32 (r0.n (bare))))
+"#;
+    let dir = std::env::temp_dir().join(format!("cgrf_record_import_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("program.wisp");
+    std::fs::write(&file, src).unwrap();
+    let wasm = compiler::compile(&file, &dir.join("program"), EmitOptions::default())
+        .expect("compile")
+        .wasm;
+    let mut config = Config::new();
+    config.wasm_tail_call(true);
+    let engine = Engine::new(&config).unwrap();
+    let module = Module::new(&engine, std::fs::read(wasm).unwrap()).unwrap();
+    let rec = Value::Record {
+        type_name: "r0".into(),
+        fields: vec![
+            ("a".into(), Value::String("A".into())),
+            (
+                "xs".into(),
+                Value::List {
+                    elem_type: ValueType::String,
+                    items: vec![Value::String("x".into()), Value::String("-".into())],
+                },
+            ),
+            ("n".into(), Value::S32(-7)),
+            ("b".into(), Value::String("B".into())),
+        ],
+    };
+    let rt = ValueType::Record("r0".into());
+    let one = Value::Result {
+        ok_type: rt.clone(),
+        err_type: ValueType::String,
+        value: Ok(Box::new(rec.clone())),
+    };
+    let two = Value::Result {
+        ok_type: ValueType::Result {
+            ok: Box::new(rt),
+            err: Box::new(ValueType::String),
+        },
+        err_type: ValueType::String,
+        value: Ok(Box::new(one.clone())),
+    };
+    let mut linker = Linker::new(&engine);
+    for (name, v) in [("bare", rec), ("one", one), ("two", two)] {
+        let bytes = pack::encode(&v).unwrap();
+        linker
+            .func_wrap(
+                "probe",
+                name,
+                move |mut c: Caller<'_, ()>, _p: i32, _l: i32, out: i32, out_len: i32| -> i32 {
+                    let alloc = c
+                        .get_export("__pack_alloc")
+                        .unwrap()
+                        .into_func()
+                        .unwrap()
+                        .typed::<i32, i32>(&c)
+                        .unwrap();
+                    let at = alloc.call(&mut c, bytes.len() as i32).unwrap();
+                    let memory = c.get_export("memory").unwrap().into_memory().unwrap();
+                    memory.write(&mut c, at as usize, &bytes).unwrap();
+                    memory
+                        .write(&mut c, out as usize, &at.to_le_bytes())
+                        .unwrap();
+                    memory
+                        .write(
+                            &mut c,
+                            out_len as usize,
+                            &(bytes.len() as i32).to_le_bytes(),
+                        )
+                        .unwrap();
+                    1
+                },
+            )
+            .unwrap();
+    }
+    let mut store = Store::new(&engine, ());
+    let instance = linker.instantiate(&mut store, &module).unwrap();
+    let memory = instance.get_memory(&mut store, "memory").unwrap();
+    let mut call = |f: &str| {
+        let alloc = instance
+            .get_typed_func::<i32, i32>(&mut store, "__pack_alloc")
+            .unwrap();
+        let input = pack::encode(&Value::Tuple(vec![])).unwrap();
+        let ptr = alloc.call(&mut store, input.len() as i32).unwrap();
+        let slots = alloc.call(&mut store, 8).unwrap();
+        memory.write(&mut store, ptr as usize, &input).unwrap();
+        let status = instance
+            .get_typed_func::<(i32, i32, i32, i32), i32>(&mut store, f)
+            .unwrap()
+            .call(&mut store, (ptr, input.len() as i32, slots, slots + 4))
+            .unwrap();
+        assert_eq!(status, 0, "{f}");
+        let mut pl = [0u8; 8];
+        memory.read(&store, slots as usize, &mut pl).unwrap();
+        let p = u32::from_le_bytes(pl[..4].try_into().unwrap()) as usize;
+        let l = u32::from_le_bytes(pl[4..].try_into().unwrap()) as usize;
+        let mut out = vec![0; l];
+        memory.read(&store, p, &mut out).unwrap();
+        pack::decode(&out).unwrap()
+    };
+    for f in ["t-bare", "t-one", "t-two"] {
+        assert_eq!(call(f), Value::String("A-B".into()), "{f}");
+    }
+    assert_eq!(call("t-n"), Value::S32(-7));
+}

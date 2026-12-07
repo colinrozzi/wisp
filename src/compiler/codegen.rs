@@ -4123,7 +4123,12 @@ pub(crate) fn generate_import_wrapper(out: &mut String, import: &Import) {
     // Check if we need decoder locals for complex return types
     let needs_complex_decode = matches!(
         &import.return_type,
-        Type::Tuple(_) | Type::Option(_) | Type::List(_) | Type::Result(_, _) | Type::Str
+        Type::Tuple(_)
+            | Type::Option(_)
+            | Type::List(_)
+            | Type::Result(_, _)
+            | Type::Record(_)
+            | Type::Str
     );
     if needs_complex_decode {
         out.push_str("    (local $in_ptr i32)\n"); // for decoder - points to output buffer
@@ -4780,7 +4785,12 @@ pub(crate) fn generate_import_wrapper(out: &mut String, import: &Import) {
                 out.push_str("    i32.add\n");
                 out.push_str("    f64.load\n");
             }
-            Type::Tuple(_) | Type::Option(_) | Type::List(_) | Type::Result(_, _) | Type::Str => {
+            Type::Tuple(_)
+            | Type::Option(_)
+            | Type::List(_)
+            | Type::Result(_, _)
+            | Type::Record(_)
+            | Type::Str => {
                 // Use recursive decoder for complex types
                 // Set up $in_ptr to point to the output buffer (becomes input for decoding)
                 out.push_str("    local.get $out_ptr\n");
@@ -6499,7 +6509,7 @@ pub(crate) fn generate_cgrf_decode_recursive(out: &mut String, ty: &Type) {
                 generate_dec_find_node_by_index(out);
 
                 // Decode child
-                let save = codec_reaches(elem_ty, &|t| matches!(t, Type::Tuple(_)));
+                let save = codec_reaches(elem_ty, &uses_dec_tuple_locals);
                 if save {
                     emit_codec_push(out, &DEC_TUPLE_LOCALS);
                 }
@@ -6620,12 +6630,111 @@ pub(crate) fn generate_cgrf_decode_recursive(out: &mut String, ty: &Type) {
             out.push_str("    local.get $dec_opt_ptr\n");
             out.push_str("    local.set $dec_result\n");
         }
+        Type::Record(rec_name) => {
+            // Record in memory: its fields contiguous, as a tuple's (the encoder's
+            // layout). CGRF payload: [name_len][name][count][count x (field_len, field)]
+            // [count child indices]; the names' lengths are read to find the indices.
+            let fields: Vec<Type> = ENC_RECORDS.with(|t| {
+                t.borrow()
+                    .get(rec_name)
+                    .map(|d| d.fields.iter().map(|f| f.ty.clone()).collect())
+                    .unwrap_or_default()
+            });
+            out.push_str(&format!("    ;; decode record {rec_name}\n"));
+            // $dec_tuple_node_offset walks the payload: past the name, then the count
+            out.push_str("    local.get $dec_node_offset\n");
+            out.push_str("    i32.const 8\n");
+            out.push_str("    i32.add\n");
+            out.push_str("    local.set $dec_tuple_node_offset\n");
+            for skip in ["name", "count"] {
+                out.push_str(&format!("    ;; past the record's {skip}\n"));
+                out.push_str("    local.get $dec_tuple_node_offset\n");
+                if skip == "name" {
+                    out.push_str("    local.get $in_ptr\n");
+                    out.push_str("    local.get $dec_tuple_node_offset\n");
+                    out.push_str("    i32.add\n");
+                    out.push_str("    i32.load\n");
+                    out.push_str("    i32.add\n");
+                } else {
+                    out.push_str("    local.get $in_ptr\n");
+                    out.push_str("    local.get $dec_tuple_node_offset\n");
+                    out.push_str("    i32.add\n");
+                    out.push_str("    i32.load\n");
+                    out.push_str("    local.set $dec_child_idx\n");
+                }
+                out.push_str("    i32.const 4\n");
+                out.push_str("    i32.add\n");
+                out.push_str("    local.set $dec_tuple_node_offset\n");
+            }
+            // past each field name ($dec_child_idx counts them down)
+            out.push_str("    (block $rec_names_done\n");
+            out.push_str("      (loop $rec_names\n");
+            out.push_str("        local.get $dec_child_idx\n");
+            out.push_str("        i32.eqz\n");
+            out.push_str("        br_if $rec_names_done\n");
+            out.push_str("        local.get $dec_tuple_node_offset\n");
+            out.push_str("        local.get $in_ptr\n");
+            out.push_str("        local.get $dec_tuple_node_offset\n");
+            out.push_str("        i32.add\n");
+            out.push_str("        i32.load\n");
+            out.push_str("        i32.add\n");
+            out.push_str("        i32.const 4\n");
+            out.push_str("        i32.add\n");
+            out.push_str("        local.set $dec_tuple_node_offset\n");
+            out.push_str("        local.get $dec_child_idx\n");
+            out.push_str("        i32.const 1\n");
+            out.push_str("        i32.sub\n");
+            out.push_str("        local.set $dec_child_idx\n");
+            out.push_str("        br $rec_names\n");
+            out.push_str("      )\n");
+            out.push_str("    )\n");
+            // now at the child indices: decode each field into place, as a tuple's
+            let size: usize = fields.iter().map(type_size).sum();
+            emit_alloc_const(out, "    ", size);
+            out.push_str("    local.set $dec_tuple_ptr\n");
+            let mut field_offset = 0;
+            for (i, fty) in fields.iter().enumerate() {
+                out.push_str(&format!("    ;; decode record field {i}\n"));
+                out.push_str("    local.get $in_ptr\n");
+                out.push_str("    local.get $dec_tuple_node_offset\n");
+                out.push_str("    i32.add\n");
+                out.push_str(&format!("    i32.const {}\n", i * 4));
+                out.push_str("    i32.add\n");
+                out.push_str("    i32.load\n");
+                out.push_str("    local.set $dec_child_idx\n");
+                generate_dec_find_node_by_index(out);
+                let save = codec_reaches(fty, &uses_dec_tuple_locals);
+                if save {
+                    emit_codec_push(out, &DEC_TUPLE_LOCALS);
+                }
+                generate_cgrf_decode_recursive(out, fty);
+                if save {
+                    emit_codec_pop(out, &DEC_TUPLE_LOCALS);
+                }
+                out.push_str("    local.get $dec_tuple_ptr\n");
+                if field_offset > 0 {
+                    out.push_str(&format!("    i32.const {field_offset}\n"));
+                    out.push_str("    i32.add\n");
+                }
+                out.push_str("    local.get $dec_result\n");
+                // as the tuple arm stores (an s64 is decoded to i32 here today)
+                out.push_str("    i32.store\n");
+                field_offset += type_size(fty);
+            }
+            out.push_str("    local.get $dec_tuple_ptr\n");
+            out.push_str("    local.set $dec_result\n");
+        }
         _ => {
             out.push_str(&format!("    ;; TODO: recursive decode for {:?}\n", ty));
             out.push_str("    i32.const 0\n");
             out.push_str("    local.set $dec_result\n");
         }
     }
+}
+
+/// Whether decoding `t` itself uses the tuple decoder's locals (a tuple or a record).
+fn uses_dec_tuple_locals(t: &Type) -> bool {
+    matches!(t, Type::Tuple(_) | Type::Record(_))
 }
 
 // =============================================================================
