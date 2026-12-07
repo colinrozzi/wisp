@@ -688,3 +688,56 @@ fn existing_key_files_keep_their_public_keys() {
         "(ok string string \"8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a\")"
     );
 }
+
+/// (totp-check name code) through theater:simple/keys (#282): the code for the secret in
+/// `<name>.totp` (base32, RFC 6238's SHA-1 seed "12345678901234567890"), computed here
+/// independently, answers the step it matched; a wrong code, a missing secret and a bad
+/// call don't.
+#[test]
+fn totp_check_answers_the_step_of_a_right_code() {
+    use hmac::{Hmac, Mac};
+    let work = workdir("totp");
+    let keys = work.join("keys");
+    std::fs::create_dir_all(&keys).unwrap();
+    std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(keys.join("site.totp"), "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").unwrap();
+    std::fs::set_permissions(
+        keys.join("site.totp"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    let config = work.join("config.toml");
+    std::fs::write(&config, format!("[keys]\ndir = \"{}\"\n", keys.display())).unwrap();
+    let daemon = Daemon::start(&work, &config);
+    let eval = daemon.session();
+
+    let code_at = |step: u64| {
+        let mut mac = Hmac::<sha1::Sha1>::new_from_slice(b"12345678901234567890").unwrap();
+        mac.update(&step.to_be_bytes());
+        let mac = mac.finalize().into_bytes();
+        let at = (mac[19] & 15) as usize;
+        let n = u32::from_be_bytes([mac[at] & 0x7f, mac[at + 1], mac[at + 2], mac[at + 3]]);
+        format!("{:06}", n % 1_000_000)
+    };
+    let step = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        / 30;
+    let answer = eval(&format!("(totp-check \"site\" \"{}\")", code_at(step)));
+    // the step it matched: this one, or one either side if a step boundary passed
+    let matched = (step - 1..=step + 1)
+        .map(|s| format!("(ok u64 string {s}u64)"))
+        .any(|want| want == answer);
+    assert!(matched, "{answer} (step {step})");
+    let far = code_at(step + 10);
+    if (step - 1..=step + 1).all(|s| code_at(s) != far) {
+        assert_eq!(
+            eval(&format!("(totp-check \"site\" \"{far}\")")),
+            "(err u64 string \"wrong code\")"
+        );
+    }
+    assert!(eval("(totp-check \"none\" \"123456\")").starts_with("(err u64 string"));
+    let out = daemon.cli(&["eval", "crypto", "(totp-check \"site\")"]);
+    assert!(text(&out.stderr).contains("totp-check expects"), "{out:?}");
+}
