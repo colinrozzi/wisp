@@ -743,10 +743,6 @@
               (i32.eq (string-prefix? (binding.name entry) "instance ") 0))
           (list-push out (binding.name entry)) out)))))
 
-(fn string-prefix? ((s string) (prefix string)) s32
-  (if (i32.lt_s (string-len s) (string-len prefix)) 0
-    (string=? (substring s 0 (string-len prefix)) prefix)))
-
 (fn other-instances ((items (list trait-implementation)) (index s32) (module string) (out (list trait-implementation))) (list trait-implementation)
   (if (i32.ge_s index (list-len items)) out
     (let (entry (list-get items index))

@@ -2,9 +2,10 @@
 ; call evaluate for each input. No code generation happens during evaluation.
 (include "reader.wisp")
 (include "runtime.wisp")
-(include "types.wisp")
 (include "matching.wisp")
 (include "forms.wisp")
+(include "declarations.wisp")
+(include "inference.wisp")
 (include "globals.wisp")
 (include "modules.wisp")
 (include "loading.wisp")
@@ -14,7 +15,6 @@
 (include "generics.wisp")
 (include "traits.wisp")
 (include "deriving.wisp")
-(include "call-types.wisp")
 (include "marshal.wisp")
 (include "rpc.wisp")
 
@@ -34,14 +34,6 @@
     (global.set $steps 0)
     (global.set $step-limit (global.get $next-step-limit))
     0))
-
-(fn nil () value (sequence (list-new value)))
-
-(fn lookup-local ((name string) (env (list binding)) (index s32)) value
-  (if (i32.lt_s index 0) (failure (string-append "unbound symbol: " name))
-    (let (entry (list-get env index))
-      (if (string=? name (binding.name entry)) (binding.item entry)
-        (lookup-local name env (i32.sub index 1))))))
 
 (fn builtin? ((name string)) s32
   (i32.or
@@ -87,9 +79,6 @@
   (let (at (binding-index env (i32.sub (list-len env) 1) name))
     (if (i32.lt_s at 0) (list-push env (binding name v))
       (replace-binding env 0 at (binding name v) (list-new binding)))))
-
-(fn extend-env ((env (list binding)) (entry binding)) (list binding)
-  (list-push env entry))
 
 ; Locals are captured by value in immutable environment lists. Top-level names
 ; are looked up in the current session globals, supporting recursion/redefinition.
@@ -144,18 +133,6 @@
                   (if (logic-form? name env) (eval-logic-form name items env depth expected)
                     (eval-declaration-or-call name items env depth top expected)))))))))
     (eval-call items env depth expected)))
-
-(fn truthy? ((v value)) s32
-  (value-case v
-    ((integer n) (i32.ne n 0))
-    ((byte-value n) (i32.ne n 0))
-    ((wide-integer n) (i64.ne n 0))
-    ((single n) (f32.ne n 0f32))
-    ((double n) (f64.ne n 0.0))
-    ((boolean b) b)
-    ((u64-value n) (i64.ne n 0))
-    ((sequence items) (i32.ne (list-len items) 0))
-    (else 1)))
 
 (fn eval-declaration-or-call ((name string) (items (list value)) (env (list binding)) (depth s32) (top s32) (expected string)) value
   (if (global-form? name)
@@ -366,77 +343,6 @@
     ((constructor name id case-name types) (apply-constructor name id case-name types args))
     ((field-reader name id index) (apply-field name id index args))
     (else (failure "value is not callable"))))
-
-(fn numeric-op ((name string) (a s32) (b s32)) value
-  (if (string=? name "+") (integer (i32.add a b))
-    (if (string=? name "-") (integer (i32.sub a b))
-      (if (string=? name "*") (integer (i32.mul a b))
-        (if (string=? name "=") (integer (i32.eq a b))
-          (if (comparison? name) (apply-i32-pair (integer-comparison-name name "i32") a b)
-            (if (i32.eq b 0) (failure "division by zero")
-              (if (i32.and (i32.eq a -2147483648) (i32.eq b -1))
-                (failure "division overflow")
-                (integer (i32.div_s a b))))))))))
-
-(fn copy-list ((items (list value)) (index s32) (out (list value))) (list value)
-  (if (i32.ge_s index (list-len items)) out
-    (copy-list items (i32.add index 1) (list-push out (list-get items index)))))
-
-; length/null? accept both quoted lists and typed lists, so dynamic code can
-; walk either without first checking which kind of list it has.
-(fn list-query? ((name string)) s32
-  (i32.or (string=? name "length") (string=? name "null?")))
-
-(fn list-count ((v value)) s32
-  (value-case v
-    ((sequence items) (list-len items))
-    ((typed-list element items) (list-len items))
-    ((bytes b) (bytes-len b))
-    (else -1)))
-
-(fn apply-list-query ((name string) (args (list value))) value
-  (if (i32.ne (list-len args) 1) (failure (string-append name " expects one argument"))
-    (let (count (list-count (list-get args 0)))
-      (if (i32.lt_s count 0) (failure (string-append name " expects a list"))
-        (if (string=? name "length") (integer count) (boolean (i32.eq count 0)))))))
-
-; (error message) produces a failure, which aborts evaluation like any other error.
-(fn apply-error ((args (list value))) value
-  (if (i32.ne (list-len args) 1) (failure "error expects one argument")
-    (value-case (list-get args 0)
-      ((text message) (failure message))
-      (else (failure (show (list-get args 0)))))))
-
-(fn apply-builtin ((name string) (args (list value))) value
-  (if (string=? name "list") (sequence args)
-    (if (list-query? name) (apply-list-query name args)
-    (if (string=? name "error") (apply-error args)
-    (if (string=? name "not")
-      (if (i32.ne (list-len args) 1) (failure "not expects one argument")
-        (boolean (i32.eq (truthy? (list-get args 0)) 0)))
-    (if (i32.or (string=? name "car") (string=? name "cdr"))
-      (if (i32.ne (list-len args) 1) (failure "car/cdr expects one argument")
-        (value-case (list-get args 0)
-          ((sequence items)
-            (if (i32.eq (list-len items) 0) (failure "car/cdr expects a nonempty list")
-              (if (string=? name "car") (list-get items 0)
-                (sequence (copy-list items 1 (list-new value))))))
-          ; A typed list's cdr keeps its element type, so a walk over (list u8)
-          ; bytes stays a byte list all the way down.
-          ((typed-list element items)
-            (if (i32.eq (list-len items) 0) (failure "car/cdr expects a nonempty list")
-              (if (string=? name "car") (list-get items 0)
-                (typed-list element (copy-list items 1 (list-new value))))))
-          ((bytes b)
-            (if (i32.eq (bytes-len b) 0) (failure "car/cdr expects a nonempty list")
-              (if (string=? name "car") (bytes-ref b 0) (bytes (bytes-from b 1)))))
-          (else (failure "car/cdr expects a list"))))
-      (if (i32.ne (list-len args) 2) (failure "expected two arguments")
-        (if (string=? name "cons")
-          (value-case (list-get args 1)
-            ((sequence items) (sequence (copy-list items 0 (list-push (list-new value) (list-get args 0)))))
-            (else (failure "cons expects a list as its second argument")))
-          (apply-numeric-builtin name (list-get args 0) (list-get args 1))))))))))
 
 ; A minimal local REPL boundary: source in, printed value (or diagnostic) out.
 ; Actual values and closures stay in the session heap. A Theater adapter can

@@ -58,25 +58,6 @@
 (fn field-name ((field value)) string (symbol-name (list-get (items-of field) 0)))
 (fn field-type ((field value)) value (list-get (items-of field) 1))
 
-(fn field-present? ((fields (list value)) (name string) (index s32) (keyed s32)) s32
-  (if (i32.ge_s index (list-len fields)) 0
-    (if (string=? (declaration-key (list-get fields index) keyed) name) 1
-      (field-present? fields name (i32.add index 1) keyed))))
-
-(fn normalize-fields ((fields (list value)) (index s32) (out (list value)) (self string) (keyed s32)) value
-  (if (i32.ge_s index (list-len fields)) (sequence out)
-    (let (field (normalize-field (list-get fields index) self))
-      (if (failed? field) field
-        (if (field-present? out (declaration-key field keyed) 0 keyed) (failure "duplicate field or parameter")
-          (normalize-fields fields (i32.add index 1) (list-push out field) self keyed))))))
-
-; Redefinition replaces the old binding, so $bindings is bounded by distinct names.
-(fn publish ((name string) (v value)) value
-  (begin (global.set $bindings (upsert-binding (global.get $bindings) name v)) v))
-
-(fn eval-fn ((items (list value)) (top s32)) value
-  (declare-function items top))
-
 (fn check-arguments ((types (list value)) (args (list value)) (index s32)) value
   (if (i32.ne (list-len types) (list-len args)) (failure "wrong number of arguments")
     (if (i32.ge_s index (list-len args)) (nil)
@@ -98,34 +79,8 @@
     (typed-bindings params args (i32.add index 1)
       (list-push env (binding (binding-key (list-get (items-of (list-get params index)) 0)) (checked-argument (list-get args index) (field-type (list-get params index))))))))
 
-(fn apply-typed ((params (list value)) (result value) (body value) (args (list value)) (depth s32)) value
-  (let (checked (check-arguments (schema-types params 0 (list-new value)) args 0))
-    (if (failed? checked) checked
-      (require-type (eval-expected body (typed-bindings params args 0 (list-new binding)) (i32.add depth 1) 0 (symbol-name result)) result))))
-
-(fn add-accessors ((name string) (id s32) (fields (list value)) (index s32)) value
-  (if (i32.ge_s index (list-len fields)) (nil)
-    (begin
-      (publish (string-append name (string-append "." (field-name (list-get fields index))))
-        (field-reader name id index))
-      (add-accessors name id fields (i32.add index 1)))))
-
 (fn declaration-tail ((items (list value))) (list value)
   (copy-list items 2 (list-new value)))
-
-(fn eval-record ((items (list value)) (top s32)) value
-  (if (i32.eq top 0) (failure "record is only supported at top level")
-    (if (i32.lt_s (list-len items) 2) (failure "record expects a name")
-      (let (name (symbol-name (list-get items 1)))
-        (if (i32.or (string=? name "") (type-name-taken? name))
-          (failure "invalid or already defined type name")
-          (let (checked (normalize-fields (declaration-tail items) 0 (list-new value) name 0))
-            (if (failed? checked) checked
-              (let (fields (items-of checked))
-                (let (id (declare-type name 0 fields))
-                  (begin
-                    (publish name (constructor name id name (schema-types fields 0 (list-new value))))
-                    (add-accessors name id fields 0)))))))))))
 
 (fn validate-case-types ((items (list value)) (index s32) (self string)) s32
   (if (i32.ge_s index (list-len items)) 1
@@ -147,27 +102,6 @@
             (if (validate-case-types parts 1 self) (validate-cases cases (i32.add index 1) self)
               (failure "unsupported variant payload type"))))))))
 
-(fn add-constructors ((name string) (id s32) (cases (list value)) (index s32)) value
-  (if (i32.ge_s index (list-len cases)) (nil)
-    (let (parts (items-of (list-get cases index)))
-      (let (case-name (symbol-name (list-get parts 0)))
-        (begin
-          (publish case-name (constructor name id case-name (copy-list parts 1 (list-new value))))
-          (add-constructors name id cases (i32.add index 1)))))))
-
-(fn eval-variant ((items (list value)) (top s32)) value
-  (if (i32.eq top 0) (failure "variant is only supported at top level")
-    (if (i32.lt_s (list-len items) 3) (failure "variant expects a name and cases")
-      (let (name (symbol-name (list-get items 1)))
-        (if (i32.or (string=? name "") (type-name-taken? name))
-          (failure "invalid or already defined type name")
-          (let (cases (declaration-tail items))
-            (let (checked (validate-cases cases 0 name))
-              (if (failed? checked) checked
-                (let (id (declare-type name 1 cases))
-                  (begin
-                    (add-constructors name id cases 0)))))))))))
-
 (fn apply-constructor ((name string) (id s32) (case-name string) (types (list value)) (args (list value))) value
   (let (checked (check-arguments types args 0))
     (if (failed? checked) checked (aggregate name id case-name (wrap-arguments types args 0 (list-new value))))))
@@ -180,24 +114,3 @@
           (failure (string-append "expected record " name))))
       (else (failure (string-append "expected record " name))))))
 
-(fn eval-export ((items (list value)) (env (list binding)) (depth s32) (top s32)) value
-  (if (i32.eq top 0) (failure "export is only supported at top level")
-    (if (i32.eq (list-len items) 2)
-      (let (item (list-get items 1))
-        (if (symbol? item) (nil)
-          (let (parts (items-of item))
-            (if (i32.eq (list-len parts) 0) (failure "export expects a function")
-              (if (string=? (symbol-name (list-get parts 0)) "fn")
-                (eval-fn parts top) (failure "export expects a function"))))))
-      (if (i32.eq (list-len items) 3)
-        (value-case (list-get items 1)
-          ((text alias)
-            (let (parts (items-of (list-get items 2)))
-              (if (i32.eq (list-len parts) 0) (failure "export expects a function")
-                (if (string=? (symbol-name (list-get parts 0)) "fn")
-                  (eval-fn parts top) (failure "export expects a function")))))
-          (else (failure "export alias must be a string")))
-        (failure "invalid export")))))
-
-(fn declaration-key ((field value) (keyed s32)) string
-  (if keyed (binding-key (list-get (items-of field) 0)) (field-name field)))

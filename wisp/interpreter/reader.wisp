@@ -7,9 +7,6 @@
   (i32.or (i32.or (i32.eq c 32) (i32.eq c 9))
           (i32.or (i32.eq c 10) (i32.eq c 13))))
 
-(fn digit? ((c s32)) s32
-  (i32.and (i32.ge_s c 48) (i32.le_s c 57)))
-
 (fn delimiter? ((c s32)) s32
   (i32.or (whitespace? c)
     (i32.or (i32.or (i32.eq c 40) (i32.eq c 41))
@@ -31,35 +28,6 @@
   (if (i32.ge_s pos (string-len src)) pos
     (if (i32.or (delimiter? (string-ref src pos)) (syntax-reader-prefix? src pos)) pos
       (atom-end src (i32.add pos 1)))))
-
-; Retain unsuffixed literals until evaluation knows their expected type.
-; Accumulate negatively so the minimum signed 64-bit value never overflows.
-(fn read-integer ((s string) (pos s32) (acc s64) (negative s32)) value
-  (if (i32.ge_s pos (string-len s))
-    (integer-literal (if negative acc (i64.sub 0 acc)))
-    (let (c (string-ref s pos))
-      (if (digit? c)
-        (let (d (i32.sub c 48))
-          (if (i32.or (i64.lt_s acc -922337203685477580)
-                (i32.and (i64.eq acc -922337203685477580)
-                  (i32.gt_s d (if negative 8 7))))
-            (failure "integer out of s64 range")
-            (read-integer s (i32.add pos 1) (i64.sub (i64.mul acc 10) (i64.extend_i32_s d)) negative)))
-        (failure "unsupported number literal")))))
-
-(fn read-integer-token ((s string)) value
-  (let (size (string-len s))
-    (let (suffix (if (i32.gt_s size 3) (substring s (i32.sub size 3) size) ""))
-      (let (wide (string=? suffix "s64"))
-        (let (uwide (string=? suffix "u64"))
-          (let (base (if (i32.or wide uwide) (substring s 0 (i32.sub size 3)) s))
-            (let (negative (i32.eq (string-ref base 0) 45))
-              (let (v (read-integer base (if (i32.or negative (i32.eq (string-ref base 0) 43)) 1 0) 0s64 negative))
-                (value-case v
-                  ; Note: u64 literals above s64 range are not yet readable (the
-                  ; accumulator is s64-range-checked); covers the common cases.
-                  ((integer-literal n) (if wide (wide-integer n) (if uwide (u64-value n) v)))
-                  (else v))))))))))
 
 (fn read-atom ((s string)) value
   (if (string=? s "...") (symbol s)

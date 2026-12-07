@@ -9,3 +9,6 @@
 (include "floats.wisp")
 (include "collections.wisp")
 (include "containers.wisp")
+(include "types.wisp")
+(include "call-types.wisp")
+(include "runtime-support.wisp")

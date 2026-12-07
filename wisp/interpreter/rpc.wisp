@@ -728,23 +728,6 @@
     (if (string-arg? (list-get args i)) (all-strings? args (i32.add i (i32.const 1))) 0)))
 (fn arg-tuple ((args (list value))) any (marshal (sequence args)))
 
-; Convert a REPL string value into a list<u8> value (typed-list of byte-value),
-; so string payloads can cross as list<u8> (store content, message bodies). The
-; element template is (symbol "u8") — the same descriptor unmarshal-array uses —
-; so marshal routes it to the packed Array node (tag-of-type reads symbol-name,
-; which is "" for a bare byte-value, so the template must be the symbol). The
-; string is byte-indexed; length is the u32 at the head of its [len][bytes] buffer.
-(fn str-to-bytes ((v value)) value
-  (value-case v
-    ; packed: a string already has the [len][data] layout (0157)
-    ((text s) (bytes s))
-    ; An existing byte list passes through, so the very bytes an on-data event
-    ; delivered can be relayed without a lossy round-trip through a string.
-    ((typed-list element items) (typed-list (symbol "u8") items))
-    ((bytes b) v)
-    (else (typed-list (symbol "u8") (list-new value)))))
-
-
 (fn apply-store-new ((args (list value))) value
   (if (i32.ne (list-len args) 0) (failure "store-new expects no arguments")
     (unmarshal (raw-invoke "theater:simple/store" "new" (arg-tuple (list-new value))))))

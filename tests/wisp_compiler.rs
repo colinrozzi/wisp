@@ -78,3 +78,14 @@ fn b0_first_order_compiled_function_over_value_runs() {
         42
     );
 }
+
+/// M1 (docs/changes/WISP-COMPILER.md): the runtime alone, the value type and the builtins,
+/// compiles and runs with no reader and no evaluator. Compiled Wisp calls these functions
+/// directly, so runtime.wisp must never come to depend on the evaluator again.
+#[test]
+fn the_runtime_compiles_and_runs_without_the_evaluator() {
+    let fixture = "tests/fixtures/wisp-runtime-only.wisp";
+    assert_eq!(compile_and_call_i32(fixture, "runtime-strings"), 5);
+    assert_eq!(compile_and_call_i32(fixture, "runtime-containers"), 3);
+    assert_eq!(compile_and_call_i32(fixture, "runtime-numbers"), 42);
+}

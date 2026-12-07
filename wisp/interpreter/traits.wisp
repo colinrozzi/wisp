@@ -1,9 +1,7 @@
 ; Traits and instances are session declarations. Validate whole declarations
 ; before publishing methods or implementations; instances have concrete types.
 (record trait-definition (name string) (vars (list value)) (methods (list value)))
-(record trait-implementation (name string) (types (list value)) (methods (list binding)))
 (global $traits (list trait-definition) mut 0)
-(global $instances (list trait-implementation) mut 0)
 (fn trait-index ((name string)) s32 (find-trait name 0))
 (fn find-trait ((name string) (index s32)) s32
   (if (i32.ge_s index (list-len (global.get $traits))) -1
@@ -128,21 +126,3 @@
             (dictionary-methods trait methods (i32.add index 1)
               (list-push (list-push out (binding name method)) (binding (string-append " trait:" name) method)))))))))
 
-; Resolve direct method calls from known arguments and the expected scalar return.
-(fn trait-candidates ((trait string) (method string) (actuals (list value)) (expected string) (index s32) (out (list value))) (list value)
-  (if (i32.ge_s index (list-len (global.get $instances))) out
-    (let (entry (list-get (global.get $instances) index))
-      (let (implementation (if (string=? trait (trait-implementation.name entry))
-                             (lookup-local method (trait-implementation.methods entry) (i32.sub (list-len (trait-implementation.methods entry)) 1))
-                             (failure "different trait")))
-        (trait-candidates trait method actuals expected (i32.add index 1)
-          (if (failed? implementation) out
-            (value-case implementation
-              ((typed-function params result body)
-                (let (state (infer-generic params result (list-new value) actuals expected))
-                  (if (string-len (type-solution.error state)) out (list-push out implementation))))
-              (else out))))))))
-(fn resolve-method ((trait string) (method string) (actuals (list value)) (expected string)) value
-  (let (candidates (trait-candidates trait method actuals expected 0 (list-new value)))
-    (if (i32.eq (list-len candidates) 1) (list-get candidates 0)
-      (failure (if (list-len candidates) "ambiguous trait method" "no matching trait instance")))))

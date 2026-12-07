@@ -6,10 +6,6 @@
 
 (fn sr-pair ((a value) (b value)) value
   (sequence (list-push (list-push (list-new value) a) b)))
-(fn sr-symbol-in? ((name string) (items (list value)) (index s32)) s32
-  (if (i32.ge_s index (list-len items)) 0
-    (if (string=? name (symbol-name (list-get items index))) 1
-      (sr-symbol-in? name items (i32.add index 1)))))
 (fn sr-literal? ((name string) (literals (list value)) (macro-name string)) s32
   (i32.or (string=? name macro-name) (sr-symbol-in? name literals 0)))
 (fn sr-rank ((name string) (vars (list value)) (index s32)) s32
