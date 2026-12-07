@@ -385,10 +385,27 @@ fn m2_contracted_provides_are_typed_exports() {
         items: xs.iter().map(|x| Value::String(x.to_string())).collect(),
     };
     let b = Value::S32(1_000_000);
-    // total and join-all take a list after the budget: Granite's export glue decodes a list
-    // inside a multi-parameter tuple as empty today (reported to ivo, 12-06), so their
-    // checks come back with that fix
-    let _ = (list_s32(&[1, 2, 39]), list_str(&["a", "b", "c"]));
+    // lists after the budget (each parameter decoded by its child index, #187)
+    assert_eq!(
+        ok(call(
+            &mut pkg,
+            "total",
+            vec![b.clone(), list_s32(&[1, 2, 39])]
+        )),
+        Value::S32(42)
+    );
+    assert_eq!(
+        ok(call(
+            &mut pkg,
+            "join-all",
+            vec![
+                b.clone(),
+                Value::String(", ".into()),
+                list_str(&["a", "b", "c"])
+            ]
+        )),
+        Value::String("a, b, c".into())
+    );
     assert_eq!(
         ok(call(&mut pkg, "classify", vec![b.clone(), Value::S32(-3)])),
         Value::String("neg".into())

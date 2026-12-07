@@ -1,5 +1,5 @@
 ; Compiled Wisp M2: contracted provides become typed exports (wisp_contract.rs). Each export
-; takes a step budget and the contract's arguments, and answers (result (tuple R s32) string).
+; takes a step budget and the contract's arguments, and answers (result R string).
 (module contracted
   (provide (contract-out
     (total (-> (list s32) s32))
