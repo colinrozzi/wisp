@@ -15,5 +15,8 @@
           (else (let (big (> n 100)) (if (and big (< n 1000)) "big" "small"))))))
   ; never ends: the step budget must stop it
   (define spin (lambda (n) (spin n)))
+  ; mutual recursion that never ends: every function entry charges a step (lux)
+  (define ping (lambda (n) (pong (+ n 1))))
+  (define pong (lambda (n) (ping (+ n 1))))
   ; a name neither defined, imported nor a builtin: the interpreter's error, when evaluated
   (define broken (lambda () (no-such-fn 1))))

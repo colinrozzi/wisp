@@ -128,6 +128,9 @@ const DEMO_EXPORTS: &str = r#"
     (value-case (w--demo--broken)
       ((failure why) (if (string=? why "unbound symbol: no-such-fn") 1 2))
       (else 0)))))
+(fn step-limited ((v value)) s32
+  (value-case v ((failure why) (if (string=? why "evaluation step limit") 1 2)) (else 0)))
+(export (fn t-mutual () s32 (begin (budget) (step-limited (w--demo--ping (integer 0))))))
 (export (fn t-spin () s32
   (begin (budget)
     (value-case (w--demo--spin (integer 1))
@@ -146,6 +149,8 @@ fn m2_compiled_wisp_module_runs_with_the_interpreters_answers() {
     assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-classify"), 3435);
     // an infinite loop ends with the step limit, as a failure, never a trap
     assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-spin"), 1);
+    // mutual recursion ends at the limit too: every compiled function entry charges
+    assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-mutual"), 1);
     // an unbound name is the interpreter's error, not a builtin call
     assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-unbound"), 1);
 }
