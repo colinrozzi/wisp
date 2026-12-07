@@ -234,6 +234,11 @@ fn mangle(name: &str) -> String {
     s
 }
 
+/// A form as the runtime value the reader gives for it (what `quote` emits).
+pub(crate) fn quote_value(e: &SExpr) -> Result<String, String> {
+    Emitter::quote(e)
+}
+
 /// The Granite fn giving a module's record its type id in the package's `$types`.
 pub(crate) fn record_id_fn(module: &str, name: &str) -> String {
     format!("wisp-rec--{}--{}", mangle(module), mangle(name))

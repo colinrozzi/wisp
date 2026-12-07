@@ -333,7 +333,32 @@
     (global.set $modules
       (list-push (global.get $modules)
         (module name (compiled-binds name fns 0 (list-new binding)) fns (list-new binding) path)))
-    (nil)))
+    (compiled-records name (compiled-module-records name))))
+
+; A compiled module's records (compiled.wisp), declared in its env as its source declares
+; them, and provided with their accessors: a record its package answers is then a value
+; of a type this interpreter knows (the caller builds it with this declaration's id).
+(fn compiled-records ((name string) (forms (list value))) value
+  (if (i32.eq (list-len forms) 0) (nil)
+    (let (previous (global.get $current-module))
+      (begin
+        (switch-module name)
+        (let (r (declare-compiled-records forms 0))
+          (begin (switch-module previous) r))))))
+(fn declare-compiled-records ((forms (list value)) (i s32)) value
+  (if (i32.ge_s i (list-len forms)) (nil)
+    (let (items (items-of (list-get forms i)))
+      (let (r (eval-record items 1))
+        (if (failed? r) r
+          (let (rname (symbol-name (list-get items 1)))
+            (begin
+              (global.set $current-exports
+                (record-export-names rname items 2 (list-push (global.get $current-exports) rname)))
+              (declare-compiled-records forms (i32.add i 1)))))))))
+(fn record-export-names ((rname string) (items (list value)) (i s32) (out (list string))) (list string)
+  (if (i32.ge_s i (list-len items)) out
+    (record-export-names rname items (i32.add i 1)
+      (list-push out (string-append rname (string-append "." (field-name (list-get items i))))))))
 
 (fn ensure-module-loaded ((name string) (path string)) value
   (if (string=? name (global.get $current-module)) (failure (string-append "module cannot require itself: " name))

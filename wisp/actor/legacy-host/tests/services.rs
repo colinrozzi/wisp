@@ -772,3 +772,94 @@ fn a_compiled_module_runs_inside_its_bundle() {
         "{lied}"
     );
 }
+
+/// Compiled Wisp M2 with records and results: field PR 104's eventmodel compiled into a
+/// bundle. Interpreted code requires it and reads what its package answers as it reads the
+/// interpreted module's: (ok event) or (err "error: why"), matched, and the event's fields
+/// read with the record's own accessors, which require declared from the compiled module.
+#[test]
+fn a_compiled_module_answers_records_its_requirer_reads() {
+    let actor = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let fixture = actor.join("../../tests/fixtures/wisp-m2/field-104");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/services-test")
+        .join(format!("{}-compiled-records", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut sources = wisp_interpreter_actor::bundle::std_built_in();
+    for f in ["eventmodel.wisp", "summary.wisp"] {
+        sources.insert(
+            format!("app/{f}"),
+            std::fs::read_to_string(fixture.join(f)).unwrap(),
+        );
+    }
+    let valid = std::fs::read_to_string(fixture.join("corpus/valid-parents-links.txt")).unwrap();
+    let short = std::fs::read_to_string(fixture.join("corpus/author-short.txt")).unwrap();
+    let quoted = |t: &str| format!("\"{}\"", t.replace('\\', "\\\\").replace('\n', "\\n"));
+    sources.insert(
+        "app/main.wisp".into(),
+        format!(
+            "(require summary \"./summary.wisp\")\n(require eventmodel \"./eventmodel.wisp\")\n(define valid {})\n(define short {})\n",
+            quoted(&valid),
+            quoted(&short)
+        ),
+    );
+    let mut shape = wisp_interpreter_actor::bundle::Shape::whole();
+    shape.compile = vec!["app/eventmodel.wisp".into()];
+    let package =
+        wisp_interpreter_actor::bundle::build_built_in(&sources, &dir.join("pkg"), &shape).unwrap();
+    let stock = std::fs::read_to_string(actor.join("manifest.toml")).unwrap();
+    let manifest = dir.join("records.toml");
+    std::fs::write(
+        &manifest,
+        stock
+            .replace(
+                "package = \"./actor.wasm\"",
+                &format!("package = \"{}\"", package.display()),
+            )
+            .replace(
+                "name = \"wisp-interpreter\"",
+                "name = \"records\"\ninitial_state = \"start app/main.wisp\"",
+            ),
+    )
+    .unwrap();
+    let daemon = Daemon::start(
+        "records",
+        &[],
+        &format!(
+            "[[service]]\nname = \"cr\"\nmanifest = {:?}\n",
+            manifest.display().to_string()
+        ),
+    );
+    daemon.until("cr", "running", |row| row[1] == "running");
+    // the interpreted summary over the compiled parser: the line field's test-eventmodel gives
+    let want = std::fs::read_to_string(fixture.join("corpus/expected")).unwrap();
+    let line = |case: &str| {
+        want.lines()
+            .find_map(|l| l.strip_prefix(&format!("{case}\t")))
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(
+        daemon.ok(&["eval", "cr", "(summary valid)"]),
+        line("valid-parents-links")
+    );
+    assert_eq!(
+        daemon.ok(&["eval", "cr", "(summary short)"]),
+        line("author-short")
+    );
+    // the record is the interpreter's own: its accessors, its type, and match on it
+    let e = "(match (event-parse \"id\" \"sig\" valid) ((ok e) e) ((err w) w))";
+    assert_eq!(
+        daemon.ok(&["eval", "cr", &format!("(event.scope {e})")]),
+        "x/a"
+    );
+    assert_eq!(
+        daemon.ok(&["eval", "cr", &format!("(length (event.parents {e}))")]),
+        "2"
+    );
+    assert_eq!(
+        daemon.ok(&["eval", "cr", "(scope-covers? \"seen/abc\" \"seen/abc/x\")"]),
+        "true"
+    );
+}

@@ -47,6 +47,8 @@ pub struct WispPackage {
     pub module: String,
     pub provides: Vec<String>,
     pub callers: String,
+    /// the records it provides, as runtime values of their `(record ...)` forms
+    pub records: Vec<String>,
 }
 
 /// Compile `entry` for a bundle (see [`WispPackage`]).
@@ -75,7 +77,25 @@ pub fn wisp_package(
             &m.name, &m.records, name, contract,
         )?);
     }
+    let mut records = Vec::new();
+    // what the reader gives for (record NAME (field type) ...)
+    let sym = |n: &str| format!("(symbol \"{n}\")");
+    let seq = |items: Vec<String>| {
+        let mut l = String::from("(list-new value)");
+        for i in items {
+            l = format!("(list-push {l} {i})");
+        }
+        format!("(sequence {l})")
+    };
+    for (rname, fields) in m.records.iter().filter(|(n, _)| m.provides.contains(n)) {
+        let mut form = vec![sym("record"), sym(rname)];
+        for (f, t) in fields {
+            form.push(seq(vec![sym(f), wisp_emit::quote_value(t)?]));
+        }
+        records.push(seq(form));
+    }
     Ok(WispPackage {
+        records,
         source,
         module: m.name.clone(),
         provides: m.contracts.iter().map(|(n, _)| n.clone()).collect(),
@@ -108,6 +128,20 @@ pub fn compiled_wisp_file(packages: &[WispPackage]) -> String {
     let closing = ")".repeat(packages.len());
     out.push_str(&format!(
         "(fn compiled-module-exports ((name string)) (list string)\n{table}    (list-new string){closing})\n\n"
+    ));
+    let mut table = String::new();
+    for p in packages {
+        let mut list = String::from("(list-new value)");
+        for r in &p.records {
+            list = format!("(list-push {list} {r})");
+        }
+        table.push_str(&format!(
+            "    (if (string=? name {}) {list}\n",
+            quote(&p.module)
+        ));
+    }
+    out.push_str(&format!(
+        "(fn compiled-module-records ((name string)) (list value)\n{table}    (list-new value){closing})\n\n"
     ));
     let mut dispatch = String::new();
     let mut n = 0;

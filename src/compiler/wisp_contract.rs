@@ -146,7 +146,7 @@ impl<'a> Boundary<'a> {
             SExpr::Sym(s, _) => match s.as_str() {
                 "s32" => format!("(integer {expr})"),
                 "s64" => format!("(wide-integer {expr})"),
-                "bool" => format!("(boolean (if {expr} 1 0))"),
+                "bool" => format!("(boolean (s32 {expr}))"),
                 "string" => format!("(text {expr})"),
                 name => {
                     // a record: the runtime's aggregate, each field converted by its type
