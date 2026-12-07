@@ -290,6 +290,7 @@
 (import theater:simple/keys x25519-public ((name string)) (result string string))
 (import theater:simple/keys seal ((recipient string) (plaintext (list u8))) (result (list u8) string))
 (import theater:simple/keys open ((name string) (sealed (list u8))) (result (list u8) string))
+(import theater:simple/keys totp-check ((name string) (code string)) (result u64 string))
 ; theater:simple/random: the OS's randomness (getrandom)
 (import theater:simple/random random-bytes ((len u32)) (result (list u8) string))
 ; granite-crypto (github.com/colinrozzi/granite-crypto, pinned in
@@ -495,6 +496,7 @@
     ((string=? name "key-public") 1)
     ((string=? name "key-list") 1)
     ((string=? name "sign") 1)
+    ((string=? name "totp-check") 1)
     ((string=? name "verify") 1)
     ((string=? name "p256-key-new") 1)
     ((string=? name "p256-public") 1)
@@ -982,6 +984,14 @@
 (fn apply-key-list ((args (list value))) value
   (if (i32.ne (list-len args) 0) (failure "key-list expects no arguments")
     (keyed (sequence (list-push (list-push (list-new value) (symbol "list")) (symbol "string"))) (unmarshal (raw-invoke "theater:simple/keys" "list" (arg-tuple (list-new value)))))))
+; (totp-check name code) -> (ok step) when code is the TOTP code (RFC 6238: HMAC-SHA1,
+; 6 digits, 30 s) for the secret <name>.totp, now or one step either side; the step it
+; matched, so a caller that keeps the last step used takes each code once. (err "wrong
+; code") otherwise. The secret stays in the host (theater#282).
+(fn apply-totp-check ((args (list value))) value
+  (if (i32.and (i32.eq (list-len args) 2) (all-strings? args 0))
+    (keyed (symbol "u64") (unmarshal (raw-invoke "theater:simple/keys" "totp-check" (arg-tuple args))))
+    (failure "totp-check expects (totp-check name code)")))
 (fn apply-sign ((args (list value))) value
   (if (if (i32.eq (list-len args) 2)
         (i32.and (string-arg? (list-get args 0)) (crypto-data? (list-get args 1))) 0)
@@ -2189,6 +2199,7 @@
     ((string=? name "key-public") (apply-key-public args))
     ((string=? name "key-list") (apply-key-list args))
     ((string=? name "sign") (apply-sign args))
+    ((string=? name "totp-check") (apply-totp-check args))
     ((string=? name "verify") (apply-verify args))
     ((string=? name "p256-key-new") (apply-p256-key-new args))
     ((string=? name "p256-public") (apply-p256-public args))
