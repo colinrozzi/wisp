@@ -195,6 +195,26 @@ impl Package {
         }
     }
 
+    /// Call `name` with raw input bytes; its status (0 ok, negative refused). A trap fails.
+    fn call_bytes(&mut self, name: &str, input: &[u8]) -> i32 {
+        let alloc = self
+            .instance
+            .get_typed_func::<i32, i32>(&mut self.store, "__pack_alloc")
+            .unwrap();
+        let ptr = alloc
+            .call(&mut self.store, input.len().max(1) as i32)
+            .unwrap();
+        let slots = alloc.call(&mut self.store, 8).unwrap();
+        self.memory
+            .write(&mut self.store, ptr as usize, input)
+            .unwrap();
+        self.instance
+            .get_typed_func::<(i32, i32, i32, i32), i32>(&mut self.store, name)
+            .unwrap()
+            .call(&mut self.store, (ptr, input.len() as i32, slots, slots + 4))
+            .unwrap_or_else(|e| panic!("{name} trapped on malformed input: {e}"))
+    }
+
     fn call(&mut self, name: &str, input: pack::abi::Value) -> pack::abi::Value {
         let input = pack::encode(&input).unwrap();
         let alloc = self
@@ -536,5 +556,68 @@ fn m2_eventmodel_exports_answer_records_and_results() {
                 value: Ok(Box::new(Value::Bool(want))),
             }
         );
+    }
+}
+
+/// lux's condition for M2: malformed input to a compiled export is refused by the export's
+/// validating decoder (#184) before any compiled Wisp runs, never a trap or a misread:
+/// truncated bytes, a flipped byte anywhere, and well-formed values of the wrong types.
+#[test]
+fn m2_compiled_export_refuses_malformed_input() {
+    use pack::abi::Value;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dir = root.join("tests/fixtures/wisp-m2/field-104");
+    let source = compiler::emit_wisp_module(
+        &dir.join("eventmodel.wisp"),
+        &[root.join("wisp")],
+        &root.join("wisp/interpreter/runtime.wisp"),
+    )
+    .expect("emit");
+    let mut pkg = Package::compile(&source, "eventmodel-malformed");
+    let export = "wisp:module/eventmodel.wisp-pkg--eventmodel--event-parse";
+    let text = std::fs::read_to_string(dir.join("corpus/valid.txt")).unwrap();
+    let good = pack::encode(&Value::Tuple(vec![
+        Value::S32(10_000_000),
+        Value::String("id".into()),
+        Value::String("sig".into()),
+        Value::String(text),
+    ]))
+    .unwrap();
+    assert_eq!(pkg.call_bytes(export, &good), 0, "the well-formed call");
+    // every truncation
+    for n in 0..good.len() {
+        assert!(
+            pkg.call_bytes(export, &good[..n]) < 0,
+            "truncated to {n} bytes"
+        );
+    }
+    // every single byte flipped: refused, or (where the byte is a string's content, so the
+    // value is still well-formed) answered; never a trap (call_bytes fails on one)
+    for i in 0..good.len() {
+        let mut bad = good.clone();
+        bad[i] ^= 0xff;
+        let status = pkg.call_bytes(export, &bad);
+        assert!(status == 0 || status < 0, "byte {i}: status {status}");
+    }
+    // well-formed values of the wrong types or arity
+    for wrong in [
+        Value::Tuple(vec![]),
+        Value::Tuple(vec![Value::S32(1), Value::String("id".into())]),
+        Value::Tuple(vec![
+            Value::String("budget".into()),
+            Value::String("id".into()),
+            Value::String("sig".into()),
+            Value::String("text".into()),
+        ]),
+        Value::Tuple(vec![
+            Value::S32(1),
+            Value::S32(2),
+            Value::String("sig".into()),
+            Value::String("text".into()),
+        ]),
+        Value::String("not a tuple".into()),
+    ] {
+        let bytes = pack::encode(&wrong).unwrap();
+        assert!(pkg.call_bytes(export, &bytes) < 0, "{wrong:?}");
     }
 }
