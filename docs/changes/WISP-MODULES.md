@@ -221,9 +221,13 @@ untouched and make `$bindings` hold the *current* module's env, backed by a regi
   - **When checked.** The shape of a contract is checked at `provide`; type names
     are checked when the module's body is done (records usually follow `provide`),
     so an unknown type fails the module's load, or its reload.
-  - **Required twice.** `require` loads a module once per session, so every
-    importer shares one instance and one contract per name; the second `require`
-    binds the same wrapped value. Re-providing an imported contracted name from
+  - **Required twice.** `require` loads a module once per session
+    (`ensure-module-loaded`, modules.wisp): its top-level forms run once, and every
+    importer shares that one instance, its defines and any state they hold (a map
+    or vector one module changes, another sees), and one contract per name; the
+    second `require` binds the same wrapped value. Only `reload` runs the body
+    again. A module compiled into a package (M2) is one copy per actor that
+    bundles it, so state is per actor there, as it is per session here. Re-providing an imported contracted name from
     another module passes the wrapper on: calls through it still blame against the
     original provider. A hand copy (`(define g f)`) of an import is the wrapper
     too, and stays on the contract it was copied under.
