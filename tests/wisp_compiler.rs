@@ -340,7 +340,7 @@ fn m2_measure_compiled_eventmodel() {
 }
 
 /// M2's boundary: contracted provides as typed exports. Called with Pack values as any
-/// caller would: (budget, args...) -> (result (tuple R steps) string).
+/// caller would: (budget, args...) -> (result R string), then steps-used.
 #[test]
 fn m2_contracted_provides_are_typed_exports() {
     use pack::abi::Value;
@@ -358,10 +358,7 @@ fn m2_contracted_provides_are_typed_exports() {
     let ok = |v: Value| match v {
         Value::Result {
             value: Ok(inner), ..
-        } => match *inner {
-            Value::Tuple(mut t) if t.len() == 2 => t.remove(0),
-            other => panic!("not (tuple R steps): {other:?}"),
-        },
+        } => *inner,
         other => panic!("not ok: {other:?}"),
     };
     let err = |v: Value| match v {
@@ -390,6 +387,9 @@ fn m2_contracted_provides_are_typed_exports() {
         ok(call(&mut pkg, "classify", vec![b.clone(), Value::S32(-3)])),
         Value::String("neg".into())
     );
+    // the steps that call used: classify's entry at least
+    let used = pkg.call("wisp:module/contracted.steps-used", Value::Tuple(vec![]));
+    assert!(matches!(used, Value::S32(n) if n >= 1), "{used:?}");
     // the budget bounds the call: an infinite loop answers the step limit, never traps
     assert_eq!(
         err(call(

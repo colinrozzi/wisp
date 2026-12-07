@@ -806,7 +806,9 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
         "(fn wisp-call ((f value) (args (list value))) value\n  (value-case f\n    ((closure cap body ignored-env home)\n      (value-case body\n        ((integer id) (wisp-dispatch id cap args))\n        (else (failure \"value is not callable\"))))\n    ((builtin name) (call-builtin name args))\n    (else (failure \"value is not callable\"))))\n",
     );
     // the package's interface: the entry module's contracted provides, as typed exports
-    if let Some(entry_module) = modules.last() {
+    if let Some(entry_module) = modules.last().filter(|m| !m.contracts.is_empty()) {
+        out.push('\n');
+        out.push_str(&super::wisp_contract::steps_export(&entry_module.name));
         for (name, contract) in &entry_module.contracts {
             let target = match em.globals[&entry_module.name].get(name) {
                 Some(Global::Fn { granite, .. }) => granite.clone(),

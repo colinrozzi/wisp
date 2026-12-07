@@ -4,9 +4,11 @@
 //! input before any of this runs.
 //!
 //! The export `wisp:module/<module>.<name>` takes the caller's step budget first, then the
-//! contract's arguments, and answers `(result (tuple R s32) string)`: the result in the
-//! contract's type and the steps used, or the error the interpreter would have given ("…
-//! evaluation step limit", a failure value, or a broken contract naming who broke it).
+//! contract's arguments, and answers `(result R string)`: the result in the contract's type,
+//! or the error the interpreter would have given ("evaluation step limit", a failure value,
+//! or a broken contract naming who broke it). The steps it used are then
+//! `wisp:module/<module>.steps-used` (calls in an actor are one at a time), so the caller
+//! adds exactly them to its own count.
 //! Every value is converted by its declared type, never by inspecting it, and a result
 //! that doesn't fit its contract is refused, blaming the module, as interpreted
 //! contract-out does.
@@ -152,7 +154,7 @@ pub(crate) fn contract_export(
         contract_text(result)
     );
     let export = format!(
-        "(export \"wisp:module/{module}.{name}\" (fn wisp-export-{m}--{n} ({params}) (result (tuple {rt} s32) string)\n  (begin\n    (global.set $wisp-steps wisp-budget)\n    (let (r ({target_fn} {values}))\n      (let (used (i32.sub wisp-budget (global.get $wisp-steps)))\n        (value-case r\n          ((failure why) (err (tuple {rt} s32) string why))\n          (else (match ({check} r)\n            ((ok x) (ok (tuple {rt} s32) string (tuple x used)))\n            ((err expected) (err (tuple {rt} s32) string \"{blame}\"))))))))))",
+        "(export \"wisp:module/{module}.{name}\" (fn wisp-export-{m}--{n} ({params}) (result {rt} string)\n  (begin\n    (global.set $wisp-steps wisp-budget)\n    (let (r ({target_fn} {values}))\n      (begin\n        (global.set $wisp-used (i32.sub wisp-budget (global.get $wisp-steps)))\n        (value-case r\n          ((failure why) (err {rt} string why))\n          (else (match ({check} r)\n            ((ok x) (ok {rt} string x))\n            ((err expected) (err {rt} string \"{blame}\"))))))))))",
         m = module_ident(module),
         n = module_ident(name),
         params = params.join(" "),
@@ -194,4 +196,12 @@ fn split_helpers(conv: &str) -> (String, Vec<String>) {
     }
     expr.push_str(rest);
     (expr, helpers)
+}
+
+/// The package's step report: the steps the last export call used.
+pub(crate) fn steps_export(module: &str) -> String {
+    format!(
+        "(global $wisp-used s32 mut 0)\n(export \"wisp:module/{module}.steps-used\" (fn wisp-steps-used--{m} () s32 (global.get $wisp-used)))\n",
+        m = module_ident(module)
+    )
 }
