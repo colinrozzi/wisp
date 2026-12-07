@@ -145,3 +145,63 @@ fn test_export_returns_records_inside_list_and_tuple() {
 fn test_record_round_trips_through_an_export() {
     assert_eq!(call("echo-point", point(-7, 8)), point(-7, 8));
 }
+
+// lux (#185): the encoder's output is what the host decodes, so a record built
+// from random field values must decode under Pack to exactly that record.
+// Seeded; FUZZ_SEED and FUZZ_CASES override.
+#[test]
+fn test_fuzz_record_encoding_round_trips() {
+    let seed: u64 = std::env::var("FUZZ_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0x0185);
+    let cases: usize = std::env::var("FUZZ_CASES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(300);
+    let mut state = seed | 1;
+    let mut next = move || {
+        // xorshift64*
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        state.wrapping_mul(0x2545F4914F6CDD1D)
+    };
+    let pool = ["", "a", "λ", "🌍", "hello world", "\"q\"", "\u{10ffff}"];
+    for case in 0..cases {
+        let mut pick = |n: usize| (next() % n as u64) as usize;
+        let name: String = (0..pick(4)).map(|_| pool[pick(pool.len())]).collect();
+        let (age, x, y) = (next() as i32, next() as i32, next() as i32);
+        let score = (next() % 1_000_000) as f64 / 64.0;
+        let big = next() as i64;
+        let args = Value::Tuple(vec![
+            Value::String(name.clone()),
+            Value::S32(age),
+            Value::S32(x),
+            Value::S32(y),
+            Value::F64(score),
+            Value::S64(big),
+        ]);
+        // the export builds its tags as the name twice
+        let tags = Value::List {
+            elem_type: ValueType::String,
+            items: vec![Value::String(name.clone()), Value::String(name.clone())],
+        };
+        let want = Value::Record {
+            type_name: "person".into(),
+            fields: vec![
+                ("name".into(), Value::String(name)),
+                ("tags".into(), tags),
+                ("age".into(), Value::S32(age)),
+                ("home".into(), point(x, y)),
+                ("score".into(), Value::F64(score)),
+                ("big".into(), Value::S64(big)),
+            ],
+        };
+        assert_eq!(
+            call("build-person", args),
+            want,
+            "case {case} (FUZZ_SEED={seed})"
+        );
+    }
+}
