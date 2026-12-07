@@ -1338,3 +1338,64 @@ fn the_daemon_survives_running_out_of_descriptors() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// `wait`'s waiting count on `cursor`, from `cursors` (its last column).
+fn waiting(daemon: &Daemon, session: &str, cursor: &str) -> usize {
+    daemon
+        .ok(&["cursors", session])
+        .lines()
+        .find(|line| line.split_whitespace().next() == Some(cursor))
+        .and_then(|line| line.split_whitespace().last())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
+}
+
+/// 0323: a parked `wait` ends when its client goes away. A Monitor kills its
+/// wait client every 30 minutes, and the daemon used to keep each one parked
+/// until the session next recorded a firing: hundreds per session.
+#[test]
+fn a_killed_wait_client_leaves_no_parked_wait() {
+    let work = std::env::temp_dir().join(format!("wisp-wait-killed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).unwrap();
+    let daemon = Daemon::start(&work);
+    daemon.ok(&["new", "a"]);
+    let mut client = Command::new(BIN)
+        .args(["-p", &daemon.port.to_string(), "wait", "a"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let parked = Instant::now() + Duration::from_secs(10);
+    while waiting(&daemon, "a", "wait") != 1 {
+        assert!(Instant::now() < parked, "the wait never parked");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    client.kill().unwrap();
+    client.wait().unwrap();
+    let gone = Instant::now() + Duration::from_secs(1);
+    while waiting(&daemon, "a", "wait") != 0 {
+        assert!(
+            Instant::now() < gone,
+            "the killed client's wait is still parked"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // and a new wait still gets the next firing
+    let mut again = Command::new(BIN)
+        .args(["-p", &daemon.port.to_string(), "wait", "a"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    while waiting(&daemon, "a", "wait") != 1 {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    daemon.ok(&["eval", "a", "(define on-tick (lambda (name) 7))"]);
+    daemon.ok(&["eval", "a", "(set-interval \"beat\" 50)"]);
+    let done = Instant::now() + Duration::from_secs(10);
+    while again.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < done, "the new wait never woke");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = std::fs::remove_dir_all(&work);
+}
