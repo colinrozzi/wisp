@@ -162,6 +162,23 @@ fn samples() -> Vec<(&'static str, Value)> {
                 ],
             },
         ),
+        (
+            "mix",
+            Value::Tuple(vec![
+                Value::S32(5),
+                Value::String("n".into()),
+                Value::List {
+                    elem_type: ValueType::String,
+                    items: vec![Value::String("t".into())],
+                },
+                Value::Option {
+                    inner_type: ValueType::String,
+                    value: None,
+                },
+                Value::S64(1 << 40),
+                Value::F64(2.5),
+            ]),
+        ),
     ]
 }
 
@@ -180,6 +197,7 @@ fn exports() -> Vec<(&'static str, &'static str)> {
         ("tuple-id", "tuple"),
         ("point-y", "point"),
         ("lls-id", "lls"),
+        ("mix-id", "mix"),
     ]
 }
 
@@ -224,7 +242,7 @@ fn test_exports_refuse_values_of_other_types() {
 #[test]
 fn test_exports_take_a_wrapped_argument() {
     for (name, accepts) in exports() {
-        if accepts == "tuple" {
+        if accepts == "tuple" || accepts == "mix" {
             continue; // a declared tuple is the value itself
         }
         let v = sample(accepts);
@@ -524,6 +542,20 @@ fn random_value(rng: &mut Rng, accepts: &str) -> Value {
                 ("y".into(), Value::S32(rng.s32())),
             ],
         },
+        "mix" => Value::Tuple(vec![
+            Value::S32(rng.s32()),
+            string(rng),
+            Value::List {
+                elem_type: ValueType::String,
+                items: (0..rng.below(4)).map(|_| string(rng)).collect(),
+            },
+            Value::Option {
+                inner_type: ValueType::String,
+                value: (rng.below(2) == 1).then(|| Box::new(string(rng))),
+            },
+            Value::S64(rng.next() as i64),
+            Value::F64([0.0, -1.5, 1e300, rng.next() as f64][rng.below(4)]),
+        ]),
         "lls" => Value::List {
             elem_type: ValueType::List(Box::new(ValueType::String)),
             items: (0..rng.below(4))
@@ -586,6 +618,12 @@ fn has_type(v: &Value, accepts: &str) -> bool {
         ("point", Value::Record { fields, .. }) => {
             fields.len() == 2 && fields.iter().all(|(_, f)| matches!(f, Value::S32(_)))
         }
+        ("mix", Value::Tuple(items)) => match items.as_slice() {
+            [Value::S32(_), Value::String(_), Value::List { elem_type: ValueType::String, items: tags }, Value::Option { inner_type: ValueType::String, value }, Value::S64(_), Value::F64(_)] => {
+                strings(tags) && value.as_deref().is_none_or(|v| matches!(v, Value::String(_)))
+            }
+            _ => false,
+        },
         ("lls", Value::List { elem_type: ValueType::List(inner), items }) => {
             **inner == ValueType::String
                 && items.iter().all(|i| matches!(i, Value::List { elem_type: ValueType::String, items } if strings(items)))
@@ -602,11 +640,10 @@ fn answer_for(name: &str, v: &Value) -> Value {
     }
 }
 
+/// Equal, floats compared by their bits (NaN equals itself) at any depth:
+/// the same Pack encoding.
 fn same(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::F64(x), Value::F64(y)) => x.to_bits() == y.to_bits(),
-        _ => a == b,
-    }
+    pack::encode(a).unwrap() == pack::encode(b).unwrap()
 }
 
 fn mutate(rng: &mut Rng, good: &[u8], other: &[u8]) -> Vec<u8> {
@@ -802,4 +839,20 @@ fn test_recursive_boundary_types_are_refused() {
         err.contains("recursive type") && err.contains("tree contains itself"),
         "{err}"
     );
+}
+
+// beck's repro: a list among several parameters came through empty (700).
+#[test]
+fn test_several_parameters_with_a_list() {
+    let args = Value::Tuple(vec![
+        Value::S32(7),
+        Value::List {
+            elem_type: ValueType::S32,
+            items: vec![Value::S32(1), Value::S32(2), Value::S32(3)],
+        },
+    ]);
+    match call_raw("two-list", &pack::encode(&args).unwrap()) {
+        Outcome::Ok(out) => assert_eq!(out, Value::S32(703)),
+        other => panic!("{other:?}"),
+    }
 }

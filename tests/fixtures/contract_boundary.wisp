@@ -17,3 +17,8 @@
 (export (fn tuple-id ((v (tuple s32 string))) (tuple s32 string) v))
 (export (fn point-y ((v point)) s32 (point.y v)))
 (export (fn lls-id ((v (list (list string)))) (list (list string)) v))
+; Several parameters: the root is a tuple of the arguments.
+(export (fn two-list ((b s32) (xs (list s32))) s32 (i32.add (i32.mul b 100) (list-len xs))))
+(export (fn mix-id ((n s32) (name string) (tags (list string)) (o (option string)) (big s64) (x f64))
+  (tuple s32 string (list string) (option string) s64 f64)
+  (tuple n name tags o big x)))

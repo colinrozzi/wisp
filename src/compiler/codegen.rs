@@ -3733,6 +3733,8 @@ pub(crate) fn generate_pack_wrapper(
     out.push_str("    (local $dec_list_len i32)\n");
     out.push_str("    (local $dec_list_i i32)\n");
     out.push_str("    (local $dec_list_node_offset i32)\n");
+    // the argument tuple's node, while each argument is decoded
+    out.push_str("    (local $args_node i32)\n");
 
     // Locals for the dynamic `any` boundary codec (len-prefixed CGRF blob)
     let needs_any = func.params.iter().any(|p| matches!(p.ty, Type::Any))
@@ -3823,6 +3825,44 @@ pub(crate) fn generate_pack_wrapper(
                     records,
                     variants,
                 );
+            }
+        } else if func.params.iter().all(|p| decodes_by_index(&p.ty)) {
+            // Multiple parameters: the root is a tuple of them. Find each one by
+            // its child index, as a single tuple parameter is decoded, rather
+            // than at the fixed offsets below, which misread a list among them.
+            out.push_str("    ;; Multiple params: each by the argument tuple's child index\n");
+            out.push_str(
+                "    local.get $in_ptr\n    i32.load offset=12\n    local.set $dec_child_idx\n",
+            );
+            generate_dec_find_node_by_index(out);
+            out.push_str("    local.get $dec_node_offset\n    local.set $args_node\n");
+            for (i, param) in func.params.iter().enumerate() {
+                out.push_str(&format!("    ;; argument {} '{}'\n", i, param.name));
+                // the tuple's payload: [count][child indices]
+                out.push_str(&format!(
+                    "    local.get $in_ptr\n    local.get $args_node\n    i32.add\n    i32.load offset={}\n    local.set $dec_child_idx\n",
+                    12 + 4 * i
+                ));
+                generate_dec_find_node_by_index(out);
+                let direct = match &param.ty {
+                    Type::S64 => Some("i64.load"),
+                    Type::F32 => Some("f32.load"),
+                    Type::F64 => Some("f64.load"),
+                    _ => None,
+                };
+                if let Some(load) = direct {
+                    // 64-bit and float scalars straight into their own typed local
+                    out.push_str(&format!(
+                        "    local.get $in_ptr\n    local.get $dec_node_offset\n    i32.add\n    {load} offset=8\n    local.set $param_{}\n",
+                        param.name
+                    ));
+                } else {
+                    generate_cgrf_decode_recursive(out, &param.ty);
+                    out.push_str(&format!(
+                        "    local.get $dec_result\n    local.set $param_{}\n",
+                        param.name
+                    ));
+                }
             }
         } else {
             // Multiple parameters: root is a tuple, decode each element
@@ -5860,6 +5900,28 @@ pub(crate) fn generate_cgrf_encode_recursive(out: &mut String, ty: &Type, value_
 // =============================================================================
 // Recursive CGRF decoding
 // =============================================================================
+
+/// Can an argument of this type be decoded by following the argument tuple's
+/// child index: a 64-bit or float scalar loaded directly, or anything the
+/// recursive decoder reads. Records, variants, `any`, resources and `u64` keep
+/// the older positional path.
+fn decodes_by_index(ty: &Type) -> bool {
+    match ty {
+        Type::S32
+        | Type::S64
+        | Type::F32
+        | Type::F64
+        | Type::Bool
+        | Type::U8
+        | Type::U16
+        | Type::U32 => true,
+        Type::Str => true,
+        Type::List(t) | Type::Option(t) => decodes_by_index(t),
+        Type::Result(t, e) => decodes_by_index(t) && decodes_by_index(e),
+        Type::Tuple(ts) => ts.iter().all(decodes_by_index),
+        _ => false,
+    }
+}
 
 /// Generate WAT to scan from offset 16 to find node at index $dec_child_idx.
 /// After execution, $dec_node_offset holds the byte offset of the target node.
