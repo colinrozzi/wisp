@@ -725,6 +725,22 @@ fn a_compiled_module_runs_inside_its_bundle() {
         !exports.iter().any(|e| e.contains("wisp:module/")),
         "a compiled module's exports must stay inside the actor: {exports:?}"
     );
+    // exactly the actor's own exports (lux): the same bundle interpreted exports the same
+    // names, so no outside caller can reach a compiled export (or give it its own budget)
+    let plain = wisp_interpreter_actor::bundle::build_built_in(
+        &sources,
+        &dir.join("plain"),
+        &wisp_interpreter_actor::bundle::Shape::whole(),
+    )
+    .unwrap();
+    let (_, plain_exports) = wasm_names(&std::fs::read(&plain).unwrap());
+    let (mut got, mut want) = (exports.clone(), plain_exports);
+    got.sort();
+    want.sort();
+    assert_eq!(
+        got, want,
+        "the compiled bundle's exports are the actor's own"
+    );
     let stock = std::fs::read_to_string(actor.join("manifest.toml")).unwrap();
     let manifest = dir.join("compiled.toml");
     std::fs::write(

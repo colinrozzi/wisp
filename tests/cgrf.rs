@@ -453,7 +453,9 @@ fn an_import_answering_a_record_decodes_its_fields() {
     use wasmtime::{Caller, Linker};
     let src = r#"
 (record r0 (a string) (xs (list string)) (n s32) (b string))
+(record outer (tag string) (inner r0) (rs (list r0)))
 (import probe bare () r0)
+(import probe nested () (result outer string))
 (import probe one () (result r0 string))
 (import probe two () (result (result r0 string) string))
 (fn show ((x r0)) string
@@ -463,6 +465,12 @@ fn an_import_answering_a_record_decodes_its_fields() {
 (export (fn t-two () string
   (match (two) ((ok r) (match r ((ok x) (show x)) ((err e) e))) ((err e) e))))
 (export (fn t-n () s32 (r0.n (bare))))
+(export (fn t-nested () string
+  (match (nested)
+    ((ok o) (string-append (outer.tag o)
+      (string-append (show (outer.inner o))
+        (string-append (show (list-get (outer.rs o) 0)) (show (list-get (outer.rs o) 1))))))
+    ((err e) e))))
 "#;
     let dir = std::env::temp_dir().join(format!("cgrf_record_import_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -491,6 +499,39 @@ fn an_import_answering_a_record_decodes_its_fields() {
         ],
     };
     let rt = ValueType::Record("r0".into());
+    let other = |a: &str, n: i32| Value::Record {
+        type_name: "r0".into(),
+        fields: vec![
+            ("a".into(), Value::String(a.into())),
+            (
+                "xs".into(),
+                Value::List {
+                    elem_type: ValueType::String,
+                    items: vec![Value::String("x".into()), Value::String(":".into())],
+                },
+            ),
+            ("n".into(), Value::S32(n)),
+            ("b".into(), Value::String(";".into())),
+        ],
+    };
+    let nested = Value::Result {
+        ok_type: ValueType::Record("outer".into()),
+        err_type: ValueType::String,
+        value: Ok(Box::new(Value::Record {
+            type_name: "outer".into(),
+            fields: vec![
+                ("tag".into(), Value::String("T".into())),
+                ("inner".into(), rec.clone()),
+                (
+                    "rs".into(),
+                    Value::List {
+                        elem_type: rt.clone(),
+                        items: vec![other("P", 1), other("Q", 2)],
+                    },
+                ),
+            ],
+        })),
+    };
     let one = Value::Result {
         ok_type: rt.clone(),
         err_type: ValueType::String,
@@ -505,7 +546,12 @@ fn an_import_answering_a_record_decodes_its_fields() {
         value: Ok(Box::new(one.clone())),
     };
     let mut linker = Linker::new(&engine);
-    for (name, v) in [("bare", rec), ("one", one), ("two", two)] {
+    for (name, v) in [
+        ("bare", rec),
+        ("one", one),
+        ("two", two),
+        ("nested", nested),
+    ] {
         let bytes = pack::encode(&v).unwrap();
         linker
             .func_wrap(
@@ -566,4 +612,6 @@ fn an_import_answering_a_record_decodes_its_fields() {
         assert_eq!(call(f), Value::String("A-B".into()), "{f}");
     }
     assert_eq!(call("t-n"), Value::S32(-7));
+    // a record holding a record and a list of records: the save/restore path (ivo)
+    assert_eq!(call("t-nested"), Value::String("TA-BP:;Q:;".into()));
 }
