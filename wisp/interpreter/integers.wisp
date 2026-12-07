@@ -93,10 +93,6 @@
         (if (string=? name "=") "i64.eq"
           (if (comparison? name) (integer-comparison-name name "i64") "i64.div_s"))))))
 
-; The ordering builtins < > <= >= work on every numeric type; integers compare signed.
-(fn comparison? ((name string)) s32
-  (i32.or (i32.or (string=? name "<") (string=? name ">"))
-    (i32.or (string=? name "<=") (string=? name ">="))))
 (fn comparison-suffix ((name string)) string
   (if (string=? name "<") ".lt"
     (if (string=? name ">") ".gt"

@@ -36,15 +36,6 @@
     (global.set $step-limit (global.get $next-step-limit))
     0))
 
-(fn builtin? ((name string)) s32
-  (i32.or
-    (i32.or (i32.or (string=? name "+") (string=? name "-"))
-      (i32.or (string=? name "*") (string=? name "/")))
-    (i32.or (i32.or (string=? name "=") (comparison? name))
-      (i32.or (string=? name "list")
-        (i32.or (i32.or (string=? name "car") (i32.or (string=? name "cdr") (string=? name "cons")))
-          (i32.or (list-query? name) (i32.or (string=? name "error") (string=? name "not"))))))))
-
 (fn lookup ((name string) (env (list binding))) value
   (let (local (lookup-local name env (i32.sub (list-len env) 1)))
     (if (failed? local)

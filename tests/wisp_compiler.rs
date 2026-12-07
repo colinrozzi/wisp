@@ -89,3 +89,209 @@ fn the_runtime_compiles_and_runs_without_the_evaluator() {
     assert_eq!(compile_and_call_i32(fixture, "runtime-containers"), 3);
     assert_eq!(compile_and_call_i32(fixture, "runtime-numbers"), 42);
 }
+
+/// M2: a Wisp module compiled by wisp_emit (docs/changes/WISP-COMPILER.md), with test
+/// exports that unwrap its values, runs and gives the interpreter's answers.
+fn compile_wisp_and_call(module: &str, exports: &str, func: &str) -> i32 {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let source = compiler::emit_wisp_module(
+        &root.join(module),
+        &[root.join("wisp")],
+        &root.join("wisp/interpreter/runtime.wisp"),
+    )
+    .expect("emit");
+    let dir = std::env::temp_dir().join(format!("wisp_m2_{}_{func}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("program.wisp");
+    std::fs::write(&file, format!("{source}\n{exports}")).unwrap();
+    compile_and_call_i32(file.to_str().unwrap(), func)
+}
+
+const DEMO_EXPORTS: &str = r#"
+(fn ints ((a s32) (b s32) (c s32)) value
+  (sequence (list-push (list-push (list-push (list-new value) (integer a)) (integer b)) (integer c))))
+(fn strs () value
+  (sequence (list-push (list-push (list-push (list-new value) (text "a")) (text "b")) (text "c"))))
+(fn int-of ((v value)) s32 (value-case v ((integer n) n) (else -1)))
+(fn len-of ((v value)) s32 (value-case v ((text s) (string-len s)) (else -1)))
+(fn budget () s32 (begin (global.set $wisp-steps 1000000) 0))
+(export (fn t-total () s32 (begin (budget) (int-of (w--demo--total (ints 1 2 39))))))
+(export (fn t-join () s32 (begin (budget) (len-of (w--demo--join-all (text ", ") (strs))))))
+(export (fn t-classify () s32
+  (begin (budget)
+    (i32.add (i32.mul 1000 (len-of (w--demo--classify (integer -5))))
+      (i32.add (i32.mul 100 (len-of (w--demo--classify (integer 0))))
+        (i32.add (i32.mul 10 (len-of (w--demo--classify (integer 500))))
+          (len-of (w--demo--classify (integer 5)))))))))
+(export (fn t-unbound () s32
+  (begin (budget)
+    (value-case (w--demo--broken)
+      ((failure why) (if (string=? why "unbound symbol: no-such-fn") 1 2))
+      (else 0)))))
+(export (fn t-spin () s32
+  (begin (budget)
+    (value-case (w--demo--spin (integer 1))
+      ((failure why) (if (string=? why "evaluation step limit") 1 2))
+      (else 0)))))
+"#;
+
+#[test]
+fn m2_compiled_wisp_module_runs_with_the_interpreters_answers() {
+    let m = "tests/fixtures/wisp-m2/demo.wisp";
+    // (total (list 1 2 39)): fold with a top-level fn as a value
+    assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-total"), 42);
+    // (join-all ", " (list "a" "b" "c")) = "a, b, c": a lambda capturing sep
+    assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-join"), 7);
+    // classify -5 0 500 5 = "neg" "zero" "big" "small": lengths 3 4 3 5
+    assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-classify"), 3435);
+    // an infinite loop ends with the step limit, as a failure, never a trap
+    assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-spin"), 1);
+    // an unbound name is the interpreter's error, not a builtin call
+    assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-unbound"), 1);
+}
+
+/// A compiled package with typed exports, called with Pack values (as tests/cgrf.rs).
+struct Package {
+    store: Store<()>,
+    instance: Instance,
+    memory: wasmtime::Memory,
+}
+
+impl Package {
+    fn compile(source: &str, tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("wisp_m2_{}_{tag}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("program.wisp");
+        std::fs::write(&file, source).unwrap();
+        let out = dir.join("program");
+        let wasm_path = std::thread::scope(|s| {
+            std::thread::Builder::new()
+                .stack_size(1 << 30)
+                .spawn_scoped(s, || {
+                    compiler::compile(&file, &out, compiler::EmitOptions::default())
+                        .expect("compile")
+                        .wasm
+                })
+                .unwrap()
+                .join()
+                .unwrap()
+        });
+        let mut config = Config::new();
+        config.wasm_tail_call(true);
+        let engine = Engine::new(&config).unwrap();
+        let module = Module::new(&engine, std::fs::read(wasm_path).unwrap()).unwrap();
+        let mut store = Store::new(&engine, ());
+        let instance = Instance::new(&mut store, &module, &[]).unwrap();
+        let memory = instance.get_memory(&mut store, "memory").unwrap();
+        Package {
+            store,
+            instance,
+            memory,
+        }
+    }
+
+    fn call(&mut self, name: &str, input: pack::abi::Value) -> pack::abi::Value {
+        let input = pack::encode(&input).unwrap();
+        let alloc = self
+            .instance
+            .get_typed_func::<i32, i32>(&mut self.store, "__pack_alloc")
+            .unwrap();
+        let ptr = alloc.call(&mut self.store, input.len() as i32).unwrap();
+        let slots = alloc.call(&mut self.store, 8).unwrap();
+        self.memory
+            .write(&mut self.store, ptr as usize, &input)
+            .unwrap();
+        let status = self
+            .instance
+            .get_typed_func::<(i32, i32, i32, i32), i32>(&mut self.store, name)
+            .unwrap()
+            .call(&mut self.store, (ptr, input.len() as i32, slots, slots + 4))
+            .unwrap();
+        assert_eq!(status, 0, "{name}");
+        let mut pl = [0u8; 8];
+        self.memory
+            .read(&self.store, slots as usize, &mut pl)
+            .unwrap();
+        let p = u32::from_le_bytes(pl[..4].try_into().unwrap()) as usize;
+        let l = u32::from_le_bytes(pl[4..].try_into().unwrap()) as usize;
+        let mut out = vec![0; l];
+        self.memory.read(&self.store, p, &mut out).unwrap();
+        pack::decode(&out).unwrap()
+    }
+}
+
+/// M2's test: field's eventmodel.wisp compiled with wisp_emit gives, on every case of
+/// field's parser corpus, the line `expected` holds (recorded from the interpreter): the
+/// compiled module answers as the interpreted one does.
+#[test]
+fn m2_compiled_eventmodel_parses_field_corpus_as_the_interpreter_does() {
+    use pack::abi::Value;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dir = root.join("tests/fixtures/wisp-m2/field-b41a506");
+    let source = compiler::emit_wisp_module(
+        &dir.join("summary.wisp"),
+        &[root.join("wisp")],
+        &root.join("wisp/interpreter/runtime.wisp"),
+    )
+    .expect("emit");
+    let exports = r#"
+(fn budget () s32 (begin (global.set $wisp-steps 10000000) 0))
+(fn text-or ((v value) (why string)) string
+  (value-case v ((text s) s) ((failure f) (string-append "failure: " f)) (else why)))
+(export (fn t-summary ((t string)) string
+  (begin (budget) (text-or (w--summary--summary (text t)) "not text"))))
+(export (fn t-covers ((prefix string) (scope string)) s32
+  (begin (budget)
+    (value-case (w--summary--covers (text prefix) (text scope)) ((integer n) n) (else -1)))))
+"#;
+    let mut pkg = Package::compile(&format!("{source}\n{exports}"), "eventmodel");
+    let corpus = dir.join("corpus");
+    let mut got = String::new();
+    for name in std::fs::read_to_string(corpus.join("cases"))
+        .unwrap()
+        .lines()
+    {
+        let t = std::fs::read_to_string(corpus.join(format!("{name}.txt"))).unwrap();
+        let r = match pkg.call("t-summary", Value::String(t)) {
+            Value::String(s) => s.replace('\r', "\\r"),
+            other => format!("{other:?}"),
+        };
+        got.push_str(&format!("{name}\t{r}\n"));
+    }
+    for (prefix, scope) in [
+        ("seen/abc", "seen/abc"),
+        ("seen/abc", "seen/abc/x"),
+        ("seen/abc", "seen/abcd"),
+        ("seen/abc", "seen"),
+        ("seen/", "seen/x"),
+        ("", "seen"),
+    ] {
+        let r = match pkg.call(
+            "t-covers",
+            Value::Tuple(vec![
+                Value::String(prefix.into()),
+                Value::String(scope.into()),
+            ]),
+        ) {
+            Value::S32(n) => n.to_string(),
+            other => format!("{other:?}"),
+        };
+        let shown = if prefix.is_empty() { "''" } else { prefix };
+        got.push_str(&format!("scope-covers? {shown} {scope}\t{r}\n"));
+    }
+    let want = std::fs::read_to_string(corpus.join("expected")).unwrap();
+    let (w, g): (Vec<_>, Vec<_>) = (want.lines().collect(), got.lines().collect());
+    let diffs: Vec<String> = w
+        .iter()
+        .zip(&g)
+        .filter(|(a, b)| a != b)
+        .map(|(a, b)| format!("want {a}\n got {b}"))
+        .collect();
+    assert!(
+        diffs.is_empty() && w.len() == g.len(),
+        "{} lines differ (of {}):\n{}",
+        diffs.len(),
+        w.len(),
+        diffs.join("\n")
+    );
+}

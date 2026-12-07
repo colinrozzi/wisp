@@ -25,6 +25,18 @@ pub use repl::{Outcome, ReplSession};
 mod typecheck;
 pub(crate) use typecheck::*;
 mod macros;
+mod wisp_emit;
+
+/// Compiled Wisp (docs/changes/WISP-COMPILER.md, M2): the Granite source for a Wisp module
+/// and the modules it requires, over the runtime at `runtime`; requires resolve under
+/// `roots`. The caller adds the exports.
+pub fn emit_wisp_module(
+    entry: &std::path::Path,
+    roots: &[std::path::PathBuf],
+    runtime: &std::path::Path,
+) -> Result<String, String> {
+    wisp_emit::emit_wisp(entry, roots, runtime)
+}
 pub(crate) use macros::*;
 mod lower;
 pub(crate) use lower::*;

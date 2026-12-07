@@ -261,3 +261,30 @@
             (failure "integer out of s64 range")
             (read-integer s (i32.add pos 1) (i64.sub (i64.mul acc 10) (i64.extend_i32_s d)) negative)))
         (failure "unsupported number literal")))))
+
+; A builtin called by name, routed as apply-value routes the builtin variant, without the
+; host verbs (a package is pure computation; compiler plan M2). Compiled Wisp calls this
+; for every builtin; number-based dispatch replaces the name routing later.
+(fn call-builtin ((name string) (args (list value))) value
+  (if (collection-builtin? name) (apply-collection name args)
+    (if (container-builtin? name) (apply-container name args)
+      (if (numeric-primitive? name) (apply-numeric-primitive name args)
+        (if (string-primitive? name) (apply-string name args)
+          (if (builtin? name) (apply-builtin name args)
+            (failure (string-append "unbound symbol: " name))))))))
+
+; (from evaluator.wisp)
+(fn builtin? ((name string)) s32
+  (i32.or
+    (i32.or (i32.or (string=? name "+") (string=? name "-"))
+      (i32.or (string=? name "*") (string=? name "/")))
+    (i32.or (i32.or (string=? name "=") (comparison? name))
+      (i32.or (string=? name "list")
+        (i32.or (i32.or (string=? name "car") (i32.or (string=? name "cdr") (string=? name "cons")))
+          (i32.or (list-query? name) (i32.or (string=? name "error") (string=? name "not"))))))))
+
+; (from integers.wisp)
+; The ordering builtins < > <= >= work on every numeric type; integers compare signed.
+(fn comparison? ((name string)) s32
+  (i32.or (i32.or (string=? name "<") (string=? name ">"))
+    (i32.or (string=? name "<=") (string=? name ">="))))
