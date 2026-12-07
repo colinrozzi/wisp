@@ -631,19 +631,19 @@ fn test_fuzz_exports_against_pack_decoder() {
                 mutate(&mut rng, &good, &other)
             };
             let got = call_raw(name, &input);
-            let pack_reads = pack::decode(&input).ok().map(|v| match v {
-                Value::Tuple(mut items) if items.len() == 1 && accepts != "tuple" => {
-                    items.remove(0)
-                }
-                v => v,
-            });
-            let ctx = || {
-                format!(
-                    "{name} case {case} (FUZZ_SEED={seed}): input {input:?}, pack reads {pack_reads:?}"
-                )
-            };
+            let ctx = || format!("{name} case {case} (FUZZ_SEED={seed}): input {input:?}");
             match got {
                 Outcome::Ok(out) => {
+                    // Only now ask Pack: its decoder sizes buffers from the input's
+                    // counts before checking them, so on a refused input it can ask
+                    // for hundreds of GB (and abort where memory isn't overcommitted).
+                    // An accepted input has passed the validator, so its counts fit.
+                    let pack_reads = pack::decode(&input).ok().map(|v| match v {
+                        Value::Tuple(mut items) if items.len() == 1 && accepts != "tuple" => {
+                            items.remove(0)
+                        }
+                        v => v,
+                    });
                     let v = pack_reads
                         .as_ref()
                         .unwrap_or_else(|| panic!("accepted what Pack refuses: {}", ctx()));
