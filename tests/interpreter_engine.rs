@@ -624,6 +624,7 @@ async fn engine_session() {
     assert_eq!(evaluate(&mut first, "(increment 41)").await, "42");
     reload_session(&mut first, &files, &calls).await;
     reload_declarations_session(&mut first, &files).await;
+    contract_reload_session(&mut first, &files).await;
     // A required file that does not read names its path and the error's place.
     files.lock().unwrap().insert(
         "lib/broken.wisp".to_string(),
@@ -635,6 +636,60 @@ async fn engine_session() {
     );
     failed_require_session(&mut first, &files, &calls).await;
     read_text_session(&mut first, &files).await;
+}
+
+// A reload takes the new version's contracts: a changed contract is checked on
+// the importers' rebound copies, a dropped one stops being checked, and a failed
+// reload keeps the old contract with the old module.
+async fn contract_reload_session(first: &mut WasmtimeInstance, files: &Files) {
+    let path = "lib/contracted.wisp";
+    let set = |text: &str| {
+        files
+            .lock()
+            .unwrap()
+            .insert(path.to_string(), text.to_string());
+    };
+    set(
+        "(module contracted (provide (contract-out (f (-> string string)))) (define f (lambda (x) x)))",
+    );
+    assert_eq!(
+        evaluate(
+            first,
+            "(require contracted \"lib/contracted.wisp\") (f \"a\")"
+        )
+        .await,
+        "\"a\""
+    );
+    assert_eq!(
+        evaluate(first, "(f 5)").await,
+        "error: f: main passed s32 where string was promised (argument 1)"
+    );
+    set("(module contracted (provide (contract-out (f (-> s32 s32)))) (define f (lambda (x) x)))");
+    assert_eq!(evaluate(first, "(reload contracted)").await, "()");
+    assert_eq!(evaluate(first, "(f 5)").await, "5");
+    assert_eq!(
+        evaluate(first, "(f \"a\")").await,
+        "error: f: main passed string where s32 was promised (argument 1)"
+    );
+    // a failed reload (an undeclared type in the new contract) keeps the old contract
+    set(
+        "(module contracted (provide (contract-out (f (-> nosuch s32)))) (define f (lambda (x) x)))",
+    );
+    assert!(
+        evaluate(first, "(reload contracted)")
+            .await
+            .contains("unknown type nosuch")
+    );
+    assert_eq!(evaluate(first, "(f 5)").await, "5");
+    assert!(
+        evaluate(first, "(f \"a\")")
+            .await
+            .contains("where s32 was promised")
+    );
+    // a provide without a contract is not checked
+    set("(module contracted (provide f) (define f (lambda (x) x)))");
+    assert_eq!(evaluate(first, "(reload contracted)").await, "()");
+    assert_eq!(evaluate(first, "(f \"a\")").await, "\"a\"");
 }
 
 // A require that fails leaves nothing behind: the next require of the same name

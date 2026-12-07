@@ -613,7 +613,7 @@ fn test_interpreter_provide_requires_symbols() {
     eval(
         &mut s,
         "(module m (provide 5))",
-        "error: in (provide 5): provide expects symbols",
+        "error: in (provide 5): provide expects symbols or (contract-out ...)",
     );
     // provide is top-level only: inside a called lambda body (top = 0) it errors.
     eval(
@@ -1326,4 +1326,195 @@ fn test_interpreter_step_limit() {
         "error: step-limit expects an integer limit",
     );
     eval(&mut s, "(step-limit)", "20000000");
+}
+
+// contract-out (docs/changes/WISP-COMPILER.md, M0): a contracted provide is
+// checked on calls from another module, never within its own; a violation
+// names who broke it.
+#[test]
+fn test_interpreter_contract_out_checks_between_modules() {
+    let mut s = session();
+    eval(
+        &mut s,
+        r#"(module m
+             (provide (contract-out (echo (-> string string)) (liar (-> string string)) (boom (-> s32 s32)))
+                      inside)
+             (define echo (lambda (x) x))
+             (define liar (lambda (x) 7))
+             (define boom (lambda (x) (error "boom")))
+             (define inside (lambda () (echo 5))))"#,
+        "()",
+    );
+    eval(&mut s, "(require m)", "()");
+    eval(&mut s, r#"(echo "a")"#, "\"a\"");
+    // the caller's fault: an argument the contract refuses
+    eval(
+        &mut s,
+        "(echo 5)",
+        "error: echo: main passed s32 where string was promised (argument 1)",
+    );
+    eval(
+        &mut s,
+        r#"(echo "a" "b")"#,
+        "error: echo: main passed 2 arguments where 1 were promised",
+    );
+    // the module's fault: a result the contract refuses
+    eval(
+        &mut s,
+        r#"(liar "x")"#,
+        "error: liar: m returned s32 where string was promised",
+    );
+    // an error from the function passes through, not as a violation
+    eval(&mut s, "(boom 1)", "error: boom");
+    // within the module there is no check (and no cost): inside passes echo a number
+    eval(&mut s, "(inside)", "5");
+    // a third module calling it is the one blamed
+    eval(
+        &mut s,
+        "(module c (provide go) (require m) (define go (lambda () (echo 5))))",
+        "()",
+    );
+    eval(&mut s, "(require c)", "()");
+    eval(
+        &mut s,
+        "(go)",
+        "error: echo: c passed s32 where string was promised (argument 1)",
+    );
+}
+
+#[test]
+fn test_interpreter_contract_out_types() {
+    let mut s = session();
+    // one checker per contract, each answering "ok" if its argument is admitted
+    eval(
+        &mut s,
+        r#"(module t
+             (provide (contract-out
+               (a-s32 (-> s32 string)) (a-s64 (-> s64 string)) (a-f64 (-> f64 string))
+               (a-bool (-> bool string)) (a-string (-> string string)) (a-bytes (-> bytes string))
+               (a-list (-> (list s32) string)) (a-option (-> (option string) string))
+               (a-result (-> (result s32 string) string)) (a-tuple (-> (tuple s32 string) string))
+               (a-point (-> point string)) (a-shape (-> shape string))
+               (a-short (-> (and string (max-len 3)) string))
+               (a-ab (-> (and string (one-of "a" "b")) string))
+               (a-or (-> (or string (list string)) string)))
+               point circle square)
+             (record point (x s32) (y s32))
+             (variant shape (circle s32) (square s32))
+             (define ok (lambda (x) "ok"))
+             (define a-s32 ok) (define a-s64 ok) (define a-f64 ok) (define a-bool ok)
+             (define a-string ok) (define a-bytes ok) (define a-list ok) (define a-option ok)
+             (define a-result ok) (define a-tuple ok) (define a-point ok) (define a-shape ok)
+             (define a-short ok) (define a-ab ok) (define a-or ok))"#,
+        "()",
+    );
+    eval(&mut s, "(require t)", "()");
+    for (call, admitted) in [
+        ("(a-s32 5)", true),
+        ("(a-s32 \"5\")", false),
+        ("(a-s64 5s64)", true),
+        ("(a-s64 5)", true), // an s32 widens
+        ("(a-s64 true)", false),
+        ("(a-f64 1.5)", true),
+        ("(a-f64 1)", false),
+        ("(a-bool true)", true),
+        ("(a-bool 1)", false),
+        ("(a-string \"x\")", true),
+        ("(a-string 1)", false),
+        ("(a-bytes (string->bytes \"ab\"))", true),
+        ("(a-bytes \"ab\")", false),
+        ("(a-list (list 1 2))", true),
+        ("(a-list (list))", true),
+        ("(a-list (list 1 \"x\"))", false),
+        ("(a-list 5)", false),
+        ("(a-option (some string \"x\"))", true),
+        ("(a-option (none string))", true),
+        ("(a-option (some s32 1))", false),
+        ("(a-result (ok 1))", true),
+        ("(a-result (err \"bad\"))", true),
+        ("(a-result (ok \"x\"))", false),
+        ("(a-tuple (tuple 1 \"a\"))", true),
+        ("(a-tuple (tuple \"a\" 1))", false),
+        ("(a-tuple (list 1 \"a\"))", false), // an untyped list is not a tuple
+        ("(a-point (point 1 2))", true),
+        ("(a-point 5)", false),
+        ("(a-shape (circle 1))", true),
+        ("(a-shape (point 1 2))", false),
+        ("(a-short \"abc\")", true),
+        ("(a-short \"abcd\")", false),
+        ("(a-ab \"a\")", true),
+        ("(a-ab \"c\")", false),
+        ("(a-or \"a\")", true),
+        ("(a-or (list \"b\"))", true),
+        ("(a-or 5)", false),
+    ] {
+        let got = s.evaluate(call).unwrap();
+        if admitted {
+            assert_eq!(got, "\"ok\"", "{call} should be admitted");
+        } else {
+            assert!(
+                got.starts_with("error: ")
+                    && got.contains(" main passed ")
+                    && got.ends_with("was promised (argument 1)"),
+                "{call} should be refused, got {got}"
+            );
+        }
+    }
+    // the message says what was passed and what was promised
+    eval(
+        &mut s,
+        "(a-list (list 1 \"x\"))",
+        "error: a-list: main passed (list s32 ...) where (list s32) was promised (argument 1)",
+    );
+}
+
+#[test]
+fn test_interpreter_contract_out_refuses_bad_contracts() {
+    let mut s = session();
+    eval(
+        &mut s,
+        "(module b1 (provide (contract-out (f string))) (define f 1))",
+        "error: in (provide ...): contract-out: f: a contract here is (-> argument ... result)",
+    );
+    eval(
+        &mut s,
+        "(module b2 (provide (contract-out (f (-> (-> s32 s32) s32)))) (define f 1))",
+        "error: in (provide ...): contract-out: f: a function contract can't be an argument's or a result's",
+    );
+    eval(
+        &mut s,
+        "(module b3 (provide (contract-out (f (-> (list) s32)))) (define f 1))",
+        "error: in (provide ...): contract-out: f: list takes one contract",
+    );
+    // a type name is checked when the module's body is done (records may come after provide)
+    eval(
+        &mut s,
+        "(module b4 (provide (contract-out (f (-> nosuch s32)))) (define f (lambda (x) 1)))",
+        "error: contract-out: f: unknown type nosuch",
+    );
+}
+
+#[test]
+fn test_interpreter_contract_out_passes_on() {
+    let mut s = session();
+    eval(
+        &mut s,
+        "(module m (provide (contract-out (echo (-> string string)))) (define echo (lambda (x) x)))",
+        "()",
+    );
+    // r re-provides m's echo; the wrapper goes with it, blaming against m's contract
+    eval(&mut s, "(module r (require m) (provide echo))", "()");
+    eval(&mut s, "(require r)", "()");
+    eval(
+        &mut s,
+        "(echo 1)",
+        "error: echo: main passed s32 where string was promised (argument 1)",
+    );
+    // a hand copy of an import is the wrapper too
+    eval(&mut s, "(define copy echo)", "#<closure>");
+    eval(
+        &mut s,
+        "(copy 1)",
+        "error: echo: main passed s32 where string was promised (argument 1)",
+    );
 }

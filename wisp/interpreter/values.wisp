@@ -25,6 +25,8 @@
   (generic-function (list value) value value (list value) (list value))
   (trait-method string string)
   (checked-function value (list value) value)
+  ; a provide bound with its contract (contracts.wisp): target, (-> ...), name, provider
+  (contracted value value string string)
   (aggregate string s32 string (list value))
   (constructor string s32 string (list value))
   (field-reader string s32 s32)
@@ -69,6 +71,7 @@
         ((generic-function ignored-params ignored-result ignored-body ignored-vars ignored-constraints) fallback)
         ((trait-method ignored-trait ignored-method) fallback)
         ((checked-function ignored-target ignored-params ignored-result) fallback)
+        ((contracted ignored-ct-target ignored-ct-contract ignored-ct-name ignored-ct-provider) fallback)
         ((aggregate ignored-type ignored-id ignored-case ignored-fields) fallback)
         ((constructor ignored-type ignored-id ignored-case ignored-schema) fallback)
         ((field-reader ignored-type ignored-id ignored-index) fallback)

@@ -87,10 +87,12 @@
         (let (previous (global.get $current-module))
           (begin
             (switch-module (symbol-name (list-get items 1)))
-            (let (result (eval-module-body (declaration-tail items) 0 depth))
-              (begin
-                (switch-module previous)
-                (if (failed? result) result (nil))))))
+            (forget-contracts (symbol-name (list-get items 1)))
+            (let (body (eval-module-body (declaration-tail items) 0 depth))
+              (let (result (if (failed? body) body (module-contracts-problem (symbol-name (list-get items 1)))))
+                (begin
+                  (switch-module previous)
+                  (if (failed? result) result (nil)))))))
         (failure "module expects a symbol name")))))
 
 ; Evaluate a module's forms in order. A failure names the form it came from.
@@ -121,6 +123,9 @@
 ; (provide name...) records names on the current module's export set.
 (fn add-exports ((items (list value)) (index s32)) value
   (if (i32.ge_s index (list-len items)) (nil)
+    (if (contract-out? (list-get items index))
+      (let (r (add-contracts (items-of (list-get items index)) 1))
+        (if (failed? r) r (add-exports items (i32.add index 1))))
     (if (symbol? (list-get items index))
       (begin
         (let (name (symbol-name (list-get items index)))
@@ -128,7 +133,7 @@
             (if (name-member? (global.get $current-exports) 0 name) (global.get $current-exports)
               (list-push (global.get $current-exports) name))))
         (add-exports items (i32.add index 1)))
-      (failure "provide expects symbols"))))
+      (failure "provide expects symbols or (contract-out ...)")))))
 
 (fn eval-provide ((items (list value)) (top s32)) value
   (if (i32.eq top 0) (failure "provide is only supported at top level")
@@ -424,7 +429,7 @@
         (if (string=? prior source-name) (bind-exports source-name env exports (i32.add index 1))
           (if (string-len prior)
             (failure (string-append "conflicting import: " (string-append n (string-append " from " (string-append prior (string-append " and " source-name))))))
-            (let (v (lookup-local n env (i32.sub (list-len env) 1)))
+            (let (v (contract-wrap source-name n (lookup-local n env (i32.sub (list-len env) 1))))
               (if (failed? v) (failure (string-append "module " (string-append source-name (string-append " provides undefined name " n))))
                 (begin
                   (publish n v)
@@ -491,6 +496,7 @@
                 ; Unregister NAME so its (module NAME ...) form starts from an empty env.
                 (global.set $modules (drop-module (global.get $modules) 0 name (list-new module)))
                 (let (saved (begin-redeclaring name))
+                  (let (saved-contracts (global.get $contracts))
                   (begin
                     (global.set $loading (list-push (global.get $loading) name))
                     (let (loaded (load-module-source (module.source old)))
@@ -500,8 +506,8 @@
                           (let (problem (if (failed? loaded) loaded (retire-problem retired 0)))
                             (let (result (if (failed? problem) problem (install-reloaded name old)))
                               (if (failed? result)
-                                (begin (restore-declarations saved) (restore-module name old result))
-                                (begin (end-redeclaring) (retire-declarations retired 0) result)))))))))))))))))
+                                (begin (restore-declarations saved) (global.set $contracts saved-contracts) (restore-module name old result))
+                                (begin (end-redeclaring) (retire-declarations retired 0) result))))))))))))))))))
 
 ; The new source evaluated cleanly; check it defined NAME with every provided name
 ; bound, then commit: keep the old source path and refresh the importers.
@@ -552,7 +558,7 @@
             (if (name-member? exports 0 n)
               (rebound
                 (list-push (drop-binding (rebound.env acc) 0 n (list-new binding))
-                  (binding n (lookup-local n env (i32.sub (list-len env) 1))))
+                  (binding n (contract-wrap source-name n (lookup-local n env (i32.sub (list-len env) 1)))))
                 (list-push (rebound.imports acc) entry)
                 (rebound.dropped acc))
               (rebound

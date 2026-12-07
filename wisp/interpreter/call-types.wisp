@@ -14,6 +14,7 @@
     ((closure params body env home) 1) ((typed-function params result body) 1)
     ((generic-function params result body vars constraints) 1)
     ((checked-function target params result) 1) ((trait-method trait method) 1)
+    ((contracted target c name provider) 1)
     ((builtin name) 1) ((constructor name id case-name types) 1) ((field-reader name id index) 1)
     (else 0)))
 (fn callable-compatible? ((v value) (ty value)) s32
