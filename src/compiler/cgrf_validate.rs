@@ -597,13 +597,29 @@ const READS: &[(&str, u32, &str)] = &[
 
 /// A decode section with every load (and `memory.copy`'s source) checked
 /// against the input: `i32.load offset=9` becomes `i32.const 9 / i32.add /
-/// call $__cgrf_rd.i32.load`.
+/// call $__cgrf_rd.i32.load`. One kind of load stays as it is: the codec's own
+/// stack of saved locals (`emit_codec_pop`), whose address is `$enc_tuple_sp`
+/// plus or minus a constant, never anything from the input.
 pub(crate) fn checked_reads(code: &str) -> String {
     let mut out = String::with_capacity(code.len() + code.len() / 4);
+    // the address on the stack is $enc_tuple_sp, give or take constants
+    let mut codec_stack = false;
     for line in code.lines() {
         let indent = &line[..line.len() - line.trim_start().len()];
         let mut words = line.split_whitespace();
         let op = words.next().unwrap_or("");
+        let was_codec_stack = codec_stack;
+        codec_stack = match op {
+            "global.get" => line.trim() == "global.get $enc_tuple_sp",
+            "i32.const" | "i32.add" | "i32.sub" => codec_stack,
+            _ => false,
+        };
+        if was_codec_stack && READS.iter().any(|(name, _, _)| *name == op) {
+            out.push_str(&format!("{indent};; codec stack, not input\n"));
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
         if op == "memory.copy" {
             out.push_str(&format!("{indent}call $__cgrf_rd.memory.copy\n"));
             continue;

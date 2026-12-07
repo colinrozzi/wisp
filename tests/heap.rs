@@ -193,7 +193,7 @@ impl Heap {
                 ),
             )
             .map_err(|e| format!("trap: {e:?}"))?;
-        assert_eq!(status, 0);
+        assert_eq!(status, 0, "{name}");
         self.free(in_ptr, bytes.len() as u32);
         let out_ptr = self.u32_at(slots);
         let out_len = self.u32_at(slots + 4);

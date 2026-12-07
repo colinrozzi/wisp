@@ -16,3 +16,4 @@
 (export (fn result-id ((v (result s32 string))) (result s32 string) v))
 (export (fn tuple-id ((v (tuple s32 string))) (tuple s32 string) v))
 (export (fn point-y ((v point)) s32 (point.y v)))
+(export (fn lls-id ((v (list (list string)))) (list (list string)) v))

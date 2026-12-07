@@ -146,6 +146,22 @@ fn samples() -> Vec<(&'static str, Value)> {
                 ],
             },
         ),
+        (
+            "lls",
+            Value::List {
+                elem_type: ValueType::List(Box::new(ValueType::String)),
+                items: vec![
+                    Value::List {
+                        elem_type: ValueType::String,
+                        items: vec![Value::String("a".into())],
+                    },
+                    Value::List {
+                        elem_type: ValueType::String,
+                        items: vec![],
+                    },
+                ],
+            },
+        ),
     ]
 }
 
@@ -163,6 +179,7 @@ fn exports() -> Vec<(&'static str, &'static str)> {
         ("result-id", "result"),
         ("tuple-id", "tuple"),
         ("point-y", "point"),
+        ("lls-id", "lls"),
     ]
 }
 
@@ -410,10 +427,14 @@ fn test_decode_sections_have_only_checked_reads() {
         let body = &wat[start..];
         let call = body.find(&format!("call ${name}\n")).unwrap();
         let decode = &body[body.find("Decode input parameters").unwrap()..call];
+        // the one raw load allowed: the codec's own stack of saved locals,
+        // marked by the transform (`;; codec stack, not input`)
+        let mut marked = false;
         for line in decode.lines().map(str::trim) {
             let raw = line.starts_with("memory.copy")
                 || (line.contains(".load") && !line.starts_with("call "));
-            assert!(!raw, "{name}: unchecked read `{line}`");
+            assert!(!raw || marked, "{name}: unchecked read `{line}`");
+            marked = line == ";; codec stack, not input";
         }
         checked += decode.matches("call $__cgrf_rd.").count();
     }
@@ -503,6 +524,15 @@ fn random_value(rng: &mut Rng, accepts: &str) -> Value {
                 ("y".into(), Value::S32(rng.s32())),
             ],
         },
+        "lls" => Value::List {
+            elem_type: ValueType::List(Box::new(ValueType::String)),
+            items: (0..rng.below(4))
+                .map(|_| Value::List {
+                    elem_type: ValueType::String,
+                    items: (0..rng.below(4)).map(|_| string(rng)).collect(),
+                })
+                .collect(),
+        },
         other => unreachable!("{other}"),
     }
 }
@@ -555,6 +585,10 @@ fn has_type(v: &Value, accepts: &str) -> bool {
         }
         ("point", Value::Record { fields, .. }) => {
             fields.len() == 2 && fields.iter().all(|(_, f)| matches!(f, Value::S32(_)))
+        }
+        ("lls", Value::List { elem_type: ValueType::List(inner), items }) => {
+            **inner == ValueType::String
+                && items.iter().all(|i| matches!(i, Value::List { elem_type: ValueType::String, items } if strings(items)))
         }
         _ => false,
     }
