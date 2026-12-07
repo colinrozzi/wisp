@@ -295,3 +295,41 @@ fn m2_compiled_eventmodel_parses_field_corpus_as_the_interpreter_does() {
         diffs.join("\n")
     );
 }
+
+/// M2's measurement (run with --ignored --nocapture): compiled eventmodel's time and
+/// steps per event on field's valid.txt, for the numbers colin and tova asked for.
+#[test]
+#[ignore]
+fn m2_measure_compiled_eventmodel() {
+    use pack::abi::Value;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dir = root.join("tests/fixtures/wisp-m2/field-b41a506");
+    let source = compiler::emit_wisp_module(
+        &dir.join("summary.wisp"),
+        &[root.join("wisp")],
+        &root.join("wisp/interpreter/runtime.wisp"),
+    )
+    .expect("emit");
+    let exports = r#"
+(fn bench-loop ((t value) (n s32)) s32
+  (if (i32.le_s n 0) 0
+    (begin (w--summary--summary t) (bench-loop t (i32.sub n 1)))))
+(export (fn t-bench ((t string) (n s32)) s32
+  (begin (global.set $wisp-steps 2000000000) (bench-loop (text t) n)
+    (i32.sub 2000000000 (global.get $wisp-steps)))))
+"#;
+    let mut pkg = Package::compile(&format!("{source}\n{exports}"), "measure");
+    let t = std::fs::read_to_string(dir.join("corpus/valid.txt")).unwrap();
+    for n in [1, 1000, 10000] {
+        let start = std::time::Instant::now();
+        let steps = pkg.call(
+            "t-bench",
+            Value::Tuple(vec![Value::String(t.clone()), Value::S32(n)]),
+        );
+        let el = start.elapsed();
+        println!(
+            "compiled n={n}: {el:?} total, {:.1} us/event, steps {steps:?}",
+            el.as_secs_f64() * 1e6 / n as f64
+        );
+    }
+}
