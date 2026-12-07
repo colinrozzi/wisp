@@ -51,6 +51,8 @@ A module with a contract-out compiles to a Pack package:
 
 The step limit bounds a package as it bounds the interpreter: compiled code charges **one step per function call and per loop iteration** (each `return_call` back to itself), from the same budget. A call into an imported package passes the caller's remaining steps and gets back what it used, so `(step-limit N)` still bounds everything an evaluation does, compiled or not. A package that runs out returns an error the caller sees as `evaluation step limit`.
 
+**Compiled code never runs unmetered** (the step limit is each call's DoS bound; lux, tova 12-06). Wisp has no loop construct but recursion, so every loop is a function calling itself, and every function entry charges a step: the emitter has no way to produce a loop that doesn't. Non-tail recursion is bounded by the nesting guard, as in the interpreter (4096). A builtin's internal loop (`string-index`, `list-push` over a list) is bounded by the size of its input, as it is today; a builtin whose cost isn't (none now) must charge per iteration. A test for each milestone: a compiled infinite loop ends with `evaluation step limit`, within its budget.
+
 Compiled code does more per step than interpreted code (one step per call, not per form), so a module that ran out interpreted (12-06: a 64-event pull page in eventmodel) fits easily compiled, with the limit still meaningful.
 
 ### Core Wisp work first
