@@ -321,9 +321,25 @@
 ; Ensure NAME is instantiated: a no-op if already loaded. Without an explicit source
 ; path (require with no source), an unloaded module is an error — nothing is resolved
 ; implicitly. With a path, load it (guarded against dependency cycles).
+; A module this build compiled (compiled.wisp): registered with each provide bound to a
+; call into its package, instead of reading its source.
+(fn compiled-binds ((name string) (fns (list string)) (i s32) (env (list binding))) (list binding)
+  (if (i32.ge_s i (list-len fns)) env
+    (compiled-binds name fns (i32.add i 1)
+      (list-push env (binding (list-get fns i)
+        (builtin (string-append "pkg:" (string-append name (string-append "/" (list-get fns i))))))))))
+(fn register-compiled-module ((name string) (fns (list string)) (path string)) value
+  (begin
+    (global.set $modules
+      (list-push (global.get $modules)
+        (module name (compiled-binds name fns 0 (list-new binding)) fns (list-new binding) path)))
+    (nil)))
+
 (fn ensure-module-loaded ((name string) (path string)) value
   (if (string=? name (global.get $current-module)) (failure (string-append "module cannot require itself: " name))
     (if (module-loaded? name) (nil)
+      (if (i32.gt_s (list-len (compiled-module-exports name)) 0)
+        (register-compiled-module name (compiled-module-exports name) path)
       (if (i32.eq (string-len path) 0)
         (failure (string-append "module is not loaded; give its source like (require name \"path\"): " name))
         (if (name-member? (global.get $loading) 0 name) (failure (string-append "module dependency cycle: " name))
@@ -336,7 +352,7 @@
                   (let (problem (if (failed? loaded) loaded (loaded-module-problem name)))
                     (if (failed? problem)
                       (roll-back-load mark (failure (string-append "cannot load module " (string-append name (string-append ": " (failure-message problem))))))
-                      (set-module-source name path))))))))))))
+                      (set-module-source name path)))))))))))))
 
 ; Why a load that evaluated cleanly still did not give a usable NAME, or nil.
 (fn loaded-module-problem ((name string)) value
