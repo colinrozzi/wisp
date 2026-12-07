@@ -1274,7 +1274,7 @@ fn mutate(text: &str, rng: &mut Rng) -> String {
 
 async fn differential_session() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let dir = root.join("tests/fixtures/wisp-m2/field-b41a506");
+    let dir = root.join("tests/fixtures/wisp-m2/field-104");
     // the interpreter, with the module and its requires served by the filesystem mock
     let interp = std::thread::scope(|s| {
         std::thread::Builder::new()
@@ -1332,7 +1332,7 @@ async fn differential_session() {
     .unwrap();
     let exports = r#"
 (export (fn t-show ((t string)) string
-  (begin (global.set $wisp-steps 20000000) (utf8-safe (show (w--summary--summary (text t)))))))
+  (begin (wisp-start) (global.set $wisp-steps 20000000) (utf8-safe (show (w--summary--summary (text t)))))))
 "#;
     let out = root.join(format!(
         "target/differential/{}/compiled",

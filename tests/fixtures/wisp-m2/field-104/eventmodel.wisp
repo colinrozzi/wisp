@@ -2,8 +2,9 @@
 ; (experiment 0305; doc/wisp-packages, lux condition 1). Pure: no filesystem, no crypto, no state;
 ; std/list and std/str only. store.wisp admits with it, and the signer package embeds this same file
 ; at the field commit it pins, so the node and the signer read an event's text one way.
-;   (event-parse id sig text) -> (list id sig author scope kind time parents links body), or
-;                                (list "error: why") for text that isn't one canonical event
+;   (event-parse id sig text) -> (ok event), event the record below (id sig author scope kind
+;                                time parents links body), or (err "error: why") for text that
+;                                isn't one canonical event
 ;   (event-read id sig text)  -> the same, for text this store already admitted: the canonical form
 ;                                only, not the header checks below (they ran at admit). Reading back
 ;                                runs on every event a pull or a follow walks, and the checks cost
@@ -11,7 +12,7 @@
 ;                                limit (server3, 12-06, from v0.1.15)
 ;   (event-encode author scope kind time parents links body) -> the canonical text (parents and
 ;                                links already sorted sets)
-;   (scope-covers? prefix scope) -> 1 if scope is prefix or below it on a segment boundary
+;   (scope-covers? prefix scope) -> true if scope is prefix or below it on a segment boundary
 ;                                ("seen/abc" covers "seen/abc" and "seen/abc/x", never "seen/abcd")
 ; Besides the canonical form, each header's contents (SPEC-node 2.1, lux 12-06): author 64 lowercase
 ; hex; time 1-16 digits; scope '/'-separated segments of a-z 0-9 . _ -, none empty, "." or "..", no
@@ -19,9 +20,20 @@
 ; link free text with no control character, at most 512. So no CR reaches a header, and a scope reads
 ; the same to the node, a signer and anything mapping it to a path or a prefix.
 (module eventmodel
-  (provide event-parse event-read event-encode scope-covers?)
+  (provide (contract-out
+             (event-parse (-> string string string (result event string)))
+             (event-read (-> string string string (result event string)))
+             (event-encode (-> string string string string (list string) (list string) string string))
+             (scope-covers? (-> string string bool)))
+           event event.id event.sig event.author event.scope event.kind event.time
+           event.parents event.links event.body)
   (require list "std/list.wisp")
   (require str "std/str.wisp")
+
+  ; A parsed event (compiled Wisp M2: a Pack-shaped interface, so eventmodel can be compiled
+  ; to a package; named fields, so neither a field nor an error can be misread by position).
+  (record event (id string) (sig string) (author string) (scope string) (kind string)
+    (time string) (parents (list string)) (links (list string)) (body string))
 
   (define MAX-BODY 16384)
   (define b-nl (string-ref "\n" 0))
@@ -86,9 +98,11 @@
                "body " (number->string (string-len body)) "\n"
                body))))
 
-  ; An event is (list id sig author scope kind time parents links body).
+  ; a list of strings as the typed (list string) a record field holds
+  (define strings (lambda (xs) (fold (lambda (acc x) (list-push acc x)) (list-new string) xs)))
+  ; (ok event)
   (define mk-event (lambda (id sig author scope kind time parents links body)
-    (list id sig author scope kind time parents links body)))
+    (ok (event id sig author scope kind time (strings parents) (strings links) body))))
   ; the text after "word " on the line at i, and where the next line starts;
   ; (list "" -1) if the line isn't that word
   (define field-line (lambda (text word i)
@@ -105,10 +119,8 @@
       (if (= (car (cdr r)) -1) (list (reverse acc) i)
         (repeated text word (car (cdr r)) (cons (car r) acc))))))
 
-  ; A failure is a one-element list holding the reason; an event has nine.
-  (define bad (lambda (why) (list (string-append "error: " why))))
-  (define bad? (lambda (e) (null? (cdr e))))
-  (define bad-reason (lambda (e) (car e)))
+  ; A failure is (err "error: why"); an event is (ok event).
+  (define bad (lambda (why) (err (string-append "error: " why))))
 
   ; canonical text -> an event, or a failure. Encoding what we parsed must
   ; give back the same text, so one event has exactly one form.
@@ -164,15 +176,18 @@
     (if (= (all-ok link-ok links) 0) "bad link" ""))))))))
 
   (define scope-covers? (lambda (prefix scope)
-    (if (= (string-len prefix) 0) 0
-      (if (string=? prefix scope) 1
-        (if (= (starts-with scope (string-append prefix "/")) 1) 1 0)))))
+    (if (= (string-len prefix) 0) false
+      (if (string=? prefix scope) true
+        (if (= (starts-with scope (string-append prefix "/")) 1) true false)))))
 
   (define event-parse (lambda (id sig text)
-    (let (e (parse id sig text))
-      (if (bad? e) e
-        (let (why (headers-why (list-get e 2) (list-get e 3) (list-get e 4) (list-get e 5) (list-get e 6) (list-get e 7)))
-          (if (string=? why "") e (bad why)))))))
+    (let (r (parse id sig text))
+      (match r
+        ((err why) r)
+        ((ok e)
+          (let (why (headers-why (event.author e) (event.scope e) (event.kind e) (event.time e)
+                                 (event.parents e) (event.links e)))
+            (if (string=? why "") r (bad why))))))))
   (define event-read (lambda (id sig text) (parse id sig text)))
   (define event-encode (lambda (author scope kind time parents links body) (encode author scope kind time parents links body)))
 )

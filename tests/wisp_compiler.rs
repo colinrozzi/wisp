@@ -114,7 +114,7 @@ const DEMO_EXPORTS: &str = r#"
   (sequence (list-push (list-push (list-push (list-new value) (text "a")) (text "b")) (text "c"))))
 (fn int-of ((v value)) s32 (value-case v ((integer n) n) (else -1)))
 (fn len-of ((v value)) s32 (value-case v ((text s) (string-len s)) (else -1)))
-(fn budget () s32 (begin (global.set $wisp-steps 1000000) 0))
+(fn budget () s32 (begin (wisp-start) (global.set $wisp-steps 1000000) 0))
 (export (fn t-total () s32 (begin (budget) (int-of (w--demo--total (ints 1 2 39))))))
 (export (fn t-join () s32 (begin (budget) (len-of (w--demo--join-all (text ", ") (strs))))))
 (export (fn t-classify () s32
@@ -232,7 +232,7 @@ impl Package {
 fn m2_compiled_eventmodel_parses_field_corpus_as_the_interpreter_does() {
     use pack::abi::Value;
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let dir = root.join("tests/fixtures/wisp-m2/field-b41a506");
+    let dir = root.join("tests/fixtures/wisp-m2/field-104");
     let source = compiler::emit_wisp_module(
         &dir.join("summary.wisp"),
         &[root.join("wisp")],
@@ -240,14 +240,17 @@ fn m2_compiled_eventmodel_parses_field_corpus_as_the_interpreter_does() {
     )
     .expect("emit");
     let exports = r#"
-(fn budget () s32 (begin (global.set $wisp-steps 10000000) 0))
+(fn budget () s32 (begin (wisp-start) (global.set $wisp-steps 10000000) 0))
 (fn text-or ((v value) (why string)) string
   (value-case v ((text s) s) ((failure f) (string-append "failure: " f)) (else why)))
 (export (fn t-summary ((t string)) string
   (begin (budget) (text-or (w--summary--summary (text t)) "not text"))))
-(export (fn t-covers ((prefix string) (scope string)) s32
+(export (fn t-covers ((prefix string) (scope string)) string
   (begin (budget)
-    (value-case (w--summary--covers (text prefix) (text scope)) ((integer n) n) (else -1)))))
+    (value-case (w--summary--covers (text prefix) (text scope))
+      ((boolean b) (if b "true" "false"))
+      ((failure f) (string-append "failure: " f))
+      (else "not a bool")))))
 "#;
     let mut pkg = Package::compile(&format!("{source}\n{exports}"), "eventmodel");
     let corpus = dir.join("corpus");
@@ -278,7 +281,7 @@ fn m2_compiled_eventmodel_parses_field_corpus_as_the_interpreter_does() {
                 Value::String(scope.into()),
             ]),
         ) {
-            Value::S32(n) => n.to_string(),
+            Value::String(s) => s,
             other => format!("{other:?}"),
         };
         let shown = if prefix.is_empty() { "''" } else { prefix };
@@ -308,7 +311,7 @@ fn m2_compiled_eventmodel_parses_field_corpus_as_the_interpreter_does() {
 fn m2_measure_compiled_eventmodel() {
     use pack::abi::Value;
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let dir = root.join("tests/fixtures/wisp-m2/field-b41a506");
+    let dir = root.join("tests/fixtures/wisp-m2/field-104");
     let source = compiler::emit_wisp_module(
         &dir.join("summary.wisp"),
         &[root.join("wisp")],
@@ -320,7 +323,7 @@ fn m2_measure_compiled_eventmodel() {
   (if (i32.le_s n 0) 0
     (begin (w--summary--summary t) (bench-loop t (i32.sub n 1)))))
 (export (fn t-bench ((t string) (n s32)) s32
-  (begin (global.set $wisp-steps 2000000000) (bench-loop (text t) n)
+  (begin (wisp-start) (global.set $wisp-steps 2000000000) (bench-loop (text t) n)
     (i32.sub 2000000000 (global.get $wisp-steps)))))
 "#;
     let mut pkg = Package::compile(&format!("{source}\n{exports}"), "measure");
