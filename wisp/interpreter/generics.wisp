@@ -1,21 +1,4 @@
 ; Runtime type inference: solve signatures from arguments, then evaluate one body.
-; No Wasm specialization or global type-variable environment is needed.
-(record type-solution (error string) (bindings (list binding)))
-(fn empty-solution () type-solution (type-solution "" (list-new binding)))
-(fn type-variable? ((ty value) (vars (list value))) s32
-  (if (symbol? ty) (sr-symbol-in? (symbol-name ty) vars 0) 0))
-(fn unknown-type? ((ty value)) s32
-  (if (sequence? ty) (i32.eq (list-len (items-of ty)) 0) 0))
-(fn function-type? ((ty value)) s32 (string=? (form-head ty) "->"))
-(fn function-type ((params (list value)) (result value)) value
-  (sequence (list-push (copy-list params 0 (list-push (list-new value) (symbol "->"))) result)))
-(fn function-params ((ty value)) (list value)
-  (type-slice (items-of ty) 1 (i32.sub (list-len (items-of ty)) 1) (list-new value)))
-(fn type-slice ((items (list value)) (index s32) (end s32) (out (list value))) (list value)
-  (if (i32.ge_s index end) out
-    (type-slice items (i32.add index 1) end (list-push out (list-get items index)))))
-(fn function-result ((ty value)) value
-  (list-get (items-of ty) (i32.sub (list-len (items-of ty)) 1)))
 (fn generic-type? ((ty value) (vars (list value))) s32
   (if (symbol? ty) (i32.or (type-variable? ty vars) (known-type? ty ""))
     (let (parts (items-of ty))
@@ -36,21 +19,6 @@
 (fn substitute-types ((types (list value)) (index s32) (bindings (list binding)) (out (list value))) (list value)
   (if (i32.ge_s index (list-len types)) out
     (substitute-types types (i32.add index 1) bindings (list-push out (substitute-type (list-get types index) bindings)))))
-(fn unify-type ((pattern value) (actual value) (vars (list value)) (state type-solution)) type-solution
-  (if (i32.or (string-len (type-solution.error state)) (unknown-type? actual)) state
-    (if (type-variable? pattern vars)
-      (let (bindings (type-solution.bindings state))
-        (let (old (lookup-local (symbol-name pattern) bindings (i32.sub (list-len bindings) 1)))
-          (if (failed? old) (type-solution "" (extend-env bindings (binding (symbol-name pattern) actual)))
-            (if (same-type? old actual) state (type-solution "inconsistent type arguments" bindings)))))
-      (if (i32.and (sequence? pattern) (sequence? actual))
-        (unify-types (items-of pattern) (items-of actual) 0 vars state)
-        (if (same-type? pattern actual) state (type-solution "argument type does not match signature" (type-solution.bindings state)))))))
-(fn unify-types ((patterns (list value)) (actuals (list value)) (index s32) (vars (list value)) (state type-solution)) type-solution
-  (if (i32.ne (list-len patterns) (list-len actuals)) (type-solution "wrong number of type arguments" (type-solution.bindings state))
-    (if (i32.ge_s index (list-len patterns)) state
-      (unify-types patterns actuals (i32.add index 1) vars
-        (unify-type (list-get patterns index) (list-get actuals index) vars state)))))
 (fn solved-vars? ((vars (list value)) (index s32) (bindings (list binding))) s32
   (if (i32.ge_s index (list-len vars)) 1
     (let (v (lookup-local (symbol-name (list-get vars index)) bindings (i32.sub (list-len bindings) 1)))
@@ -155,9 +123,6 @@
   (let (parts (items-of pair))
     (if (i32.eq (list-len parts) 2)
       (sr-pair (list-get parts 0) (specialize-body (list-get parts 1) bindings)) pair)))
-(fn infer-generic ((params (list value)) (result value) (vars (list value)) (actuals (list value)) (expected string)) type-solution
-  (unify-types (schema-types params 0 (list-new value)) actuals 0 vars
-    (if (string-len expected) (unify-type result (symbol expected) vars (empty-solution)) (empty-solution))))
 (fn apply-generic ((params (list value)) (result value) (body value) (vars (list value)) (constraints (list value)) (args (list value)) (depth s32) (expected string)) value
   (let (state (infer-generic params result vars (argument-value-types args 0 (list-new value)) expected))
     (if (string-len (type-solution.error state)) (failure (type-solution.error state))

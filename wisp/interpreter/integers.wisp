@@ -2,13 +2,6 @@
 (fn integer-type? ((name string)) s32
   (i32.or (string=? name "s32") (string=? name "s64")))
 
-(fn eval-numeric-ascription ((items (list value)) (env (list binding)) (depth s32)) value
-  (let (name (symbol-name (list-get items 2)))
-    (if (numeric-type? name)
-      (let (v (eval-expected (list-get items 0) env (i32.add depth 1) 0 name))
-        (if (failed? v) v (numeric-cast name v)))
-      (failure "unsupported ascription type"))))
-
 (fn resolve-integer ((n s64) (expected string)) value
   (if (string=? expected "u8") (checked-byte n)
     (if (string=? expected "f64") (double (f64.convert_i64_s n))

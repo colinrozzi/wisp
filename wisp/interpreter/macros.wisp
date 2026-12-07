@@ -4,9 +4,6 @@
 (global $pending-macros (list binding) mut 0)
 (global $macro-steps s32 mut 0)
 
-(fn form-head ((v value)) string
-  (let (parts (items-of v))
-    (if (list-len parts) (symbol-name (list-get parts 0)) "")))
 (fn prefixed ((name string) (v value)) value
   (if (failed? v) v
     (sequence (list-push (list-push (list-new value) (symbol name)) v))))
