@@ -338,3 +338,71 @@ fn m2_measure_compiled_eventmodel() {
         );
     }
 }
+
+/// M2's boundary: contracted provides as typed exports. Called with Pack values as any
+/// caller would: (budget, args...) -> (result (tuple R steps) string).
+#[test]
+fn m2_contracted_provides_are_typed_exports() {
+    use pack::abi::Value;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let source = compiler::emit_wisp_module(
+        &root.join("tests/fixtures/wisp-m2/contracted.wisp"),
+        &[root.join("wisp")],
+        &root.join("wisp/interpreter/runtime.wisp"),
+    )
+    .expect("emit");
+    let mut pkg = Package::compile(&source, "contracted");
+    let call = |pkg: &mut Package, f: &str, args: Vec<Value>| {
+        pkg.call(&format!("wisp:module/contracted.{f}"), Value::Tuple(args))
+    };
+    let ok = |v: Value| match v {
+        Value::Result {
+            value: Ok(inner), ..
+        } => match *inner {
+            Value::Tuple(mut t) if t.len() == 2 => t.remove(0),
+            other => panic!("not (tuple R steps): {other:?}"),
+        },
+        other => panic!("not ok: {other:?}"),
+    };
+    let err = |v: Value| match v {
+        Value::Result {
+            value: Err(why), ..
+        } => match *why {
+            Value::String(s) => s,
+            other => panic!("err not a string: {other:?}"),
+        },
+        other => panic!("not err: {other:?}"),
+    };
+    let list_s32 = |xs: &[i32]| Value::List {
+        elem_type: pack::abi::ValueType::S32,
+        items: xs.iter().map(|x| Value::S32(*x)).collect(),
+    };
+    let list_str = |xs: &[&str]| Value::List {
+        elem_type: pack::abi::ValueType::String,
+        items: xs.iter().map(|x| Value::String(x.to_string())).collect(),
+    };
+    let b = Value::S32(1_000_000);
+    // total and join-all take a list after the budget: Granite's export glue decodes a list
+    // inside a multi-parameter tuple as empty today (reported to ivo, 12-06), so their
+    // checks come back with that fix
+    let _ = (list_s32(&[1, 2, 39]), list_str(&["a", "b", "c"]));
+    assert_eq!(
+        ok(call(&mut pkg, "classify", vec![b.clone(), Value::S32(-3)])),
+        Value::String("neg".into())
+    );
+    // the budget bounds the call: an infinite loop answers the step limit, never traps
+    assert_eq!(
+        err(call(
+            &mut pkg,
+            "spin",
+            vec![Value::S32(1000), Value::S32(1)]
+        )),
+        "evaluation step limit"
+    );
+    // a result outside its contract is refused, blaming the module
+    let why = err(call(&mut pkg, "liar", vec![b.clone(), Value::S32(7)]));
+    assert!(
+        why.contains("contracted/liar returned a value its contract string doesn't admit"),
+        "{why}"
+    );
+}

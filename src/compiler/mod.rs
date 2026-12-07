@@ -25,6 +25,7 @@ pub use repl::{Outcome, ReplSession};
 mod typecheck;
 pub(crate) use typecheck::*;
 mod macros;
+mod wisp_contract;
 mod wisp_emit;
 
 /// Compiled Wisp (docs/changes/WISP-COMPILER.md, M2): the Granite source for a Wisp module

@@ -805,5 +805,26 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
     out.push_str(
         "(fn wisp-call ((f value) (args (list value))) value\n  (value-case f\n    ((closure cap body ignored-env home)\n      (value-case body\n        ((integer id) (wisp-dispatch id cap args))\n        (else (failure \"value is not callable\"))))\n    ((builtin name) (call-builtin name args))\n    (else (failure \"value is not callable\"))))\n",
     );
+    // the package's interface: the entry module's contracted provides, as typed exports
+    if let Some(entry_module) = modules.last() {
+        for (name, contract) in &entry_module.contracts {
+            let target = match em.globals[&entry_module.name].get(name) {
+                Some(Global::Fn { granite, .. }) => granite.clone(),
+                _ => {
+                    return Err(format!(
+                        "{}/{name}: a contracted provide must be a (define {name} (lambda ...))",
+                        entry_module.name
+                    ));
+                }
+            };
+            out.push('\n');
+            out.push_str(&super::wisp_contract::contract_export(
+                &entry_module.name,
+                name,
+                contract,
+                &target,
+            )?);
+        }
+    }
     Ok(out)
 }
