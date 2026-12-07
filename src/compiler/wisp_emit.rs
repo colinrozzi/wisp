@@ -724,10 +724,10 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
             if let Global::Fn { granite, .. } = v.clone() {
                 for g in em.globals.values() {
                     for x in g.values() {
-                        if let Global::Fn { granite: gg, .. } = x {
-                            if *gg == granite {
-                                *v = x.clone();
-                            }
+                        if let Global::Fn { granite: gg, .. } = x
+                            && *gg == granite
+                        {
+                            *v = x.clone();
                         }
                     }
                 }
@@ -789,7 +789,7 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
         }
     }
     let mut all = adapters;
-    all.extend(em.lifted.drain(..));
+    all.append(&mut em.lifted);
     for f in &all {
         out.push_str(f);
         out.push_str("\n\n");
