@@ -234,6 +234,11 @@ fn mangle(name: &str) -> String {
     s
 }
 
+/// The Granite fn giving a module's record its type id in the package's `$types`.
+pub(crate) fn record_id_fn(module: &str, name: &str) -> String {
+    format!("wisp-rec--{}--{}", mangle(module), mangle(name))
+}
+
 /// A Granite string literal holding `s`.
 fn granite_string(s: &str) -> String {
     let mut out = String::from("\"");
@@ -918,7 +923,7 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
             }
         }
         for (rname, fields) in &m.records {
-            let id = format!("wisp-rec--{}--{}", mangle(&m.name), mangle(rname));
+            let id = record_id_fn(&m.name, rname);
             let types: Result<Vec<String>, String> =
                 fields.iter().map(|(_, t)| Emitter::quote(t)).collect();
             g.insert(
@@ -1028,7 +1033,7 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
     out.push_str(MATCH_SUPPORT);
     for m in &modules {
         for (rname, fields) in &m.records {
-            let id = format!("wisp-rec--{}--{}", mangle(&m.name), mangle(rname));
+            let id = record_id_fn(&m.name, rname);
             let mut schema = Vec::new();
             for (fname, t) in fields {
                 schema.push(format!(
@@ -1115,6 +1120,11 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
     if let Some(entry_module) = modules.last().filter(|m| !m.contracts.is_empty()) {
         out.push('\n');
         out.push_str(&super::wisp_contract::steps_export(&entry_module.name));
+        out.push_str(&super::wisp_contract::records_decl(
+            &entry_module.name,
+            &entry_module.records,
+            &entry_module.contracts,
+        )?);
         for (name, contract) in &entry_module.contracts {
             let target = match em.globals[&entry_module.name].get(name) {
                 Some(Global::Fn { granite, .. }) => granite.clone(),
@@ -1128,6 +1138,7 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
             out.push('\n');
             out.push_str(&super::wisp_contract::contract_export(
                 &entry_module.name,
+                &entry_module.records,
                 name,
                 contract,
                 &target,

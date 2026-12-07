@@ -64,9 +64,16 @@ pub fn wisp_package(
         ));
     }
     let mut callers = wisp_contract::steps_import(&m.name);
+    callers.push_str(&wisp_contract::records_decl(
+        &m.name,
+        &m.records,
+        &m.contracts,
+    )?);
     for (name, contract) in &m.contracts {
         callers.push('\n');
-        callers.push_str(&wisp_contract::contract_caller(&m.name, name, contract)?);
+        callers.push_str(&wisp_contract::contract_caller(
+            &m.name, &m.records, name, contract,
+        )?);
     }
     Ok(WispPackage {
         source,

@@ -415,3 +415,109 @@ fn m2_contracted_provides_are_typed_exports() {
         "{why}"
     );
 }
+
+/// M2's boundary with records and results: field PR 104's eventmodel compiled on its own,
+/// its contracted provides called with Pack values as any caller would. event-parse
+/// answers (result event string), event a Pack record; scope-covers? a bool.
+#[test]
+fn m2_eventmodel_exports_answer_records_and_results() {
+    use pack::abi::{Value, ValueType};
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dir = root.join("tests/fixtures/wisp-m2/field-104");
+    let source = compiler::emit_wisp_module(
+        &dir.join("eventmodel.wisp"),
+        &[root.join("wisp")],
+        &root.join("wisp/interpreter/runtime.wisp"),
+    )
+    .expect("emit");
+    let mut pkg = Package::compile(&source, "eventmodel-exports");
+    let b = Value::S32(10_000_000);
+    let text = |n: &str| {
+        Value::String(std::fs::read_to_string(dir.join(format!("corpus/{n}.txt"))).unwrap())
+    };
+    let parse = |pkg: &mut Package, t: Value| {
+        // the boundary's (result R string), R being the contract's (result event string)
+        match pkg.call(
+            "wisp:module/eventmodel.wisp-pkg--eventmodel--event-parse",
+            Value::Tuple(vec![
+                b.clone(),
+                Value::String("id".into()),
+                Value::String("sig".into()),
+                t,
+            ]),
+        ) {
+            Value::Result { value: Ok(r), .. } => match *r {
+                Value::Result { value, .. } => value,
+                other => panic!("not the contract's result: {other:?}"),
+            },
+            other => panic!("the boundary refused: {other:?}"),
+        }
+    };
+    let field = |fields: &[(String, Value)], n: &str| {
+        fields
+            .iter()
+            .find(|(k, _)| k == n)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| panic!("no field {n}"))
+    };
+    let strings = |xs: &[&str]| Value::List {
+        elem_type: ValueType::String,
+        items: xs.iter().map(|x| Value::String(x.to_string())).collect(),
+    };
+    // an event: a record with every field, in the record's order and types
+    match parse(&mut pkg, text("valid-parents-links")) {
+        Ok(e) => match *e {
+            Value::Record { type_name, fields } => {
+                assert_eq!(type_name, "wr--eventmodel--event");
+                let names: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+                assert_eq!(
+                    names,
+                    [
+                        "id", "sig", "author", "scope", "kind", "time", "parents", "links", "body"
+                    ]
+                );
+                assert_eq!(field(&fields, "id"), Value::String("id".into()));
+                assert_eq!(field(&fields, "sig"), Value::String("sig".into()));
+                assert_eq!(field(&fields, "author"), Value::String("a".repeat(64)));
+                assert_eq!(field(&fields, "scope"), Value::String("x/a".into()));
+                assert_eq!(
+                    field(&fields, "time"),
+                    Value::String("1700000000000".into())
+                );
+                assert_eq!(
+                    field(&fields, "parents"),
+                    strings(&[&"1".repeat(64), &"2".repeat(64)])
+                );
+                assert_eq!(field(&fields, "links"), strings(&[&"3".repeat(64)]));
+            }
+            other => panic!("not a record: {other:?}"),
+        },
+        Err(why) => panic!("refused a valid event: {why:?}"),
+    }
+    // a text that isn't one canonical event: (err "error: why"), the interpreter's text
+    assert_eq!(
+        parse(&mut pkg, text("author-short")),
+        Err(Box::new(Value::String("error: bad author".into())))
+    );
+    // scope-covers? answers a bool
+    for (prefix, scope, want) in [
+        ("seen/abc", "seen/abc/x", true),
+        ("seen/abc", "seen/abcd", false),
+    ] {
+        assert_eq!(
+            pkg.call(
+                "wisp:module/eventmodel.wisp-pkg--eventmodel--scope-covers_",
+                Value::Tuple(vec![
+                    b.clone(),
+                    Value::String(prefix.into()),
+                    Value::String(scope.into())
+                ]),
+            ),
+            Value::Result {
+                ok_type: ValueType::Bool,
+                err_type: ValueType::String,
+                value: Ok(Box::new(Value::Bool(want))),
+            }
+        );
+    }
+}

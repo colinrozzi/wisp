@@ -15,96 +15,278 @@
 //! that doesn't fit its contract is refused, blaming the module, as interpreted
 //! contract-out does.
 //!
-//! The contract language here is the part with a Pack type: s32 s64 bool string (list c).
-//! bytes, option, result, tuple and records come next; `or`, lambdas, maps and symbols
-//! never compile (an `or` has no Pack type outside a variant).
+//! The contract language here is the part with a Pack type: s32 s64 bool string, (list c),
+//! (option c), (result c e), and the module's own records, which cross as a Granite record
+//! `wr--<module>--<name>` declared the same on both sides (records_decl), so the interface
+//! hashes agree. A record value is the runtime's aggregate on either side, with that side's
+//! id for the type: the package's own (its `$types`), or the interpreter's, which declared
+//! the record when it registered the compiled module. bytes and tuples come next; `or`,
+//! lambdas, maps and symbols never compile (an `or` has no Pack type outside a variant).
 
 use super::*;
+use std::collections::BTreeSet;
 
-/// The Granite type for a contract, or why it has none (yet).
-pub(crate) fn contract_type(c: &SExpr) -> Result<String, String> {
-    match c {
-        SExpr::Sym(s, _) => match s.as_str() {
-            "s32" | "s64" | "bool" | "string" => Ok(s.clone()),
-            "bytes" => Err("bytes contracts aren't in the compiled boundary yet".into()),
-            other => Err(format!(
-                "contract {other} has no Pack type in the compiled boundary"
-            )),
-        },
-        SExpr::List(v, _) => match v.first() {
-            Some(SExpr::Sym(h, _)) if h == "list" && v.len() == 2 => {
-                Ok(format!("(list {})", contract_type(&v[1])?))
-            }
-            Some(SExpr::Sym(h, _)) if h == "or" => Err(
-                "an (or ...) contract has no Pack type outside a variant: interpreted only".into(),
-            ),
-            Some(SExpr::Sym(h, _)) if matches!(h.as_str(), "option" | "result" | "tuple") => Err(
-                format!("({h} ...) contracts aren't in the compiled boundary yet"),
-            ),
+/// A module's records: each name and its fields, in order.
+pub(crate) type Records = [(String, Vec<(String, SExpr)>)];
+
+/// Which side of the boundary the code is for: it decides a record's type id.
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    /// the package: its own `$types`, entered on first use (wisp_emit)
+    Package,
+    /// the actor's interpreter, which declared the record when it required the module
+    Actor,
+}
+
+/// The helper fns a conversion writes; each is named by its prefix and a number, and
+/// tagged by its export or caller so two never collide.
+const HELPERS: [&str; 6] = [
+    "wisp-map-",
+    "wisp-check-",
+    "wisp-walk-",
+    "wisp-rin-",
+    "wisp-oin-",
+    "wisp-res-",
+];
+
+struct Boundary<'a> {
+    module: &'a str,
+    records: &'a Records,
+    side: Side,
+    fresh: usize,
+    helpers: Vec<String>,
+}
+
+impl<'a> Boundary<'a> {
+    fn new(module: &'a str, records: &'a Records, side: Side) -> Self {
+        Boundary {
+            module,
+            records,
+            side,
+            fresh: 0,
+            helpers: vec![],
+        }
+    }
+
+    fn record(&self, name: &str) -> Option<&'a Vec<(String, SExpr)>> {
+        self.records.iter().find(|(n, _)| n == name).map(|(_, f)| f)
+    }
+
+    fn next(&mut self) -> usize {
+        self.fresh += 1;
+        self.fresh
+    }
+
+    /// The Granite type for a contract, or why it has none (yet).
+    fn contract_type(&self, c: &SExpr) -> Result<String, String> {
+        match c {
+            SExpr::Sym(s, _) => match s.as_str() {
+                "s32" | "s64" | "bool" | "string" => Ok(s.clone()),
+                "bytes" => Err("bytes contracts aren't in the compiled boundary yet".into()),
+                other if self.record(other).is_some() => Ok(granite_record(self.module, other)),
+                other => Err(format!(
+                    "contract {other} has no Pack type in the compiled boundary"
+                )),
+            },
+            SExpr::List(v, _) => match (sym_of(&v[0]), v.len()) {
+                ("list" | "option", 2) => Ok(format!(
+                    "({} {})",
+                    sym_of(&v[0]),
+                    self.contract_type(&v[1])?
+                )),
+                ("result", 3) => Ok(format!(
+                    "(result {} {})",
+                    self.contract_type(&v[1])?,
+                    self.contract_type(&v[2])?
+                )),
+                ("or", _) => Err(
+                    "an (or ...) contract has no Pack type outside a variant: interpreted only"
+                        .into(),
+                ),
+                ("tuple", _) => {
+                    Err("(tuple ...) contracts aren't in the compiled boundary yet".into())
+                }
+                _ => Err(format!("contract {c:?} isn't in the compiled boundary")),
+            },
             _ => Err(format!("contract {c:?} isn't in the compiled boundary")),
-        },
-        _ => Err(format!("contract {c:?} isn't in the compiled boundary")),
+        }
+    }
+
+    /// The runtime's type value for a contract (what `(list-new T)` or a record's schema
+    /// holds), for the typed lists and compounds a conversion builds.
+    fn type_value(&self, c: &SExpr) -> String {
+        match c {
+            SExpr::Sym(s, _) => format!("(symbol \"{s}\")"),
+            SExpr::List(v, _) if v.len() == 3 => format!(
+                "(result-type {} {})",
+                self.type_value(&v[1]),
+                self.type_value(&v[2])
+            ),
+            SExpr::List(v, _) => format!(
+                "(unary-type \"{}\" {})",
+                sym_of(&v[0]),
+                self.type_value(&v[1])
+            ),
+            _ => "(nil)".into(),
+        }
+    }
+
+    /// A record's type id on this side.
+    fn record_id(&self, name: &str) -> String {
+        match self.side {
+            Side::Package => format!("({})", super::wisp_emit::record_id_fn(self.module, name)),
+            Side::Actor => format!("(type-index \"{name}\")"),
+        }
+    }
+
+    /// Granite code turning `expr` (of the contract's Granite type) into a Wisp value.
+    fn to_value(&mut self, c: &SExpr, expr: &str) -> Result<String, String> {
+        let t = self.contract_type(c)?;
+        Ok(match c {
+            SExpr::Sym(s, _) => match s.as_str() {
+                "s32" => format!("(integer {expr})"),
+                "s64" => format!("(wide-integer {expr})"),
+                "bool" => format!("(boolean (if {expr} 1 0))"),
+                "string" => format!("(text {expr})"),
+                name => {
+                    // a record: the runtime's aggregate, each field converted by its type
+                    let fields = self.record(name).ok_or("no such record")?;
+                    let n = self.next();
+                    let mut items = String::from("(list-new value)");
+                    for (f, ft) in fields {
+                        let get = format!("({t}.{} r)", module_ident(f));
+                        items = format!("(list-push {items} {})", self.to_value(ft, &get)?);
+                    }
+                    self.helpers.push(format!(
+                        "(fn wisp-rin-{n} ((r {t})) value\n  (aggregate \"{name}\" {id} \"{name}\" {items}))",
+                        id = self.record_id(name)
+                    ));
+                    format!("(wisp-rin-{n} {expr})")
+                }
+            },
+            SExpr::List(v, _) => {
+                let n = self.next();
+                match sym_of(&v[0]) {
+                    "list" => {
+                        // each element converted, as a typed list of the element's type (as
+                        // the host's lists decode)
+                        let et = self.contract_type(&v[1])?;
+                        let elem = self.to_value(&v[1], "(list-get xs i)")?;
+                        self.helpers.push(format!(
+                            "(fn wisp-map-{n} ((xs (list {et})) (i s32) (out (list value))) (list value)\n  (if (i32.ge_s i (list-len xs)) out\n    (wisp-map-{n} xs (i32.add i 1) (list-push out {elem}))))"
+                        ));
+                        format!(
+                            "(typed-list {} (wisp-map-{n} {expr} 0 (list-new value)))",
+                            self.type_value(&v[1])
+                        )
+                    }
+                    "option" => {
+                        let some = self.to_value(&v[1], "y")?;
+                        let ty = self.type_value(c);
+                        self.helpers.push(format!(
+                            "(fn wisp-oin-{n} ((x {t})) value\n  (match x\n    ((some y) (compound {ty} \"some\" (list-push (list-new value) {some})))\n    ((none) (compound {ty} \"none\" (list-new value)))))"
+                        ));
+                        format!("(wisp-oin-{n} {expr})")
+                    }
+                    _ => {
+                        // (result c e)
+                        let ok = self.to_value(&v[1], "y")?;
+                        let er = self.to_value(&v[2], "y")?;
+                        let ty = self.type_value(c);
+                        self.helpers.push(format!(
+                            "(fn wisp-res-{n} ((x {t})) value\n  (match x\n    ((ok y) (compound {ty} \"ok\" (list-push (list-new value) {ok})))\n    ((err y) (compound {ty} \"err\" (list-push (list-new value) {er})))))"
+                        ));
+                        format!("(wisp-res-{n} {expr})")
+                    }
+                }
+            }
+            _ => return Err(format!("contract {c:?}")),
+        })
+    }
+
+    /// A Granite function checking a Wisp value `v` against the contract and turning it
+    /// into the contract's Granite type, answering `(result T string)`; its name.
+    fn from_value(&mut self, c: &SExpr) -> Result<String, String> {
+        let n = self.next();
+        let t = self.contract_type(c)?;
+        let name = format!("wisp-check-{n}");
+        let refuse = format!("(err {t} string \"{}\")", contract_text(c));
+        let body = match c {
+            SExpr::Sym(s, _) => match s.as_str() {
+                "s32" => format!("(value-case v ((integer x) (ok s32 string x)) (else {refuse}))"),
+                "s64" => format!(
+                    "(value-case v ((wide-integer x) (ok s64 string x)) ((integer x) (ok s64 string (i64.extend_i32_s x))) (else {refuse}))"
+                ),
+                "bool" => format!(
+                    "(value-case v ((boolean x) (ok bool string (bool (i32.ne x 0)))) (else {refuse}))"
+                ),
+                "string" => {
+                    format!("(value-case v ((text x) (ok string string x)) (else {refuse}))")
+                }
+                rname => {
+                    // a record: this side's type, then each field checked in order
+                    let fields = self.record(rname).ok_or("no such record")?;
+                    let checks = fields
+                        .iter()
+                        .map(|(_, ft)| self.from_value(ft))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let names: Vec<String> = (0..fields.len()).map(|i| format!("f{i}")).collect();
+                    let mut built = format!("(ok {t} string ({t} {}))", names.join(" "));
+                    for (i, check) in checks.iter().enumerate().rev() {
+                        built = format!(
+                            "(match ({check} (list-get fields {i}))\n        ((ok f{i}) {built})\n        ((err why) (err {t} string why)))"
+                        );
+                    }
+                    format!(
+                        "(value-case v\n    ((aggregate name id case-name fields)\n      (if (i32.and (i32.eq id {id}) (i32.eq (list-len fields) {count}))\n        {built}\n        {refuse}))\n    (else {refuse}))",
+                        id = self.record_id(rname),
+                        count = fields.len()
+                    )
+                }
+            },
+            SExpr::List(v, _) => match sym_of(&v[0]) {
+                "list" => {
+                    let elem = self.from_value(&v[1])?;
+                    let et = self.contract_type(&v[1])?;
+                    let walk = format!("wisp-walk-{n}");
+                    self.helpers.push(format!(
+                        "(fn {walk} ((items (list value)) (i s32) (out (list {et}))) (result (list {et}) string)\n  (if (i32.ge_s i (list-len items)) (ok (list {et}) string out)\n    (match ({elem} (list-get items i))\n      ((ok x) ({walk} items (i32.add i 1) (list-push out x)))\n      ((err why) (err (list {et}) string why)))))"
+                    ));
+                    format!(
+                        "(value-case v ((sequence items) ({walk} items 0 (list-new {et}))) ((typed-list ty items) ({walk} items 0 (list-new {et}))) (else {refuse}))"
+                    )
+                }
+                "option" => {
+                    let inner = self.from_value(&v[1])?;
+                    let it = self.contract_type(&v[1])?;
+                    format!(
+                        "(value-case v\n    ((compound ty case-name fields)\n      (if (i32.and (string=? case-name \"some\") (i32.eq (list-len fields) 1))\n        (match ({inner} (list-get fields 0))\n          ((ok x) (ok {t} string (some {it} x)))\n          ((err why) (err {t} string why)))\n        (if (i32.and (string=? case-name \"none\") (i32.eq (list-len fields) 0))\n          (ok {t} string (none {it}))\n          {refuse})))\n    (else {refuse}))"
+                    )
+                }
+                _ => {
+                    // (result c e)
+                    let okc = self.from_value(&v[1])?;
+                    let erc = self.from_value(&v[2])?;
+                    let (ot, et) = (self.contract_type(&v[1])?, self.contract_type(&v[2])?);
+                    format!(
+                        "(value-case v\n    ((compound ty case-name fields)\n      (if (i32.ne (list-len fields) 1) {refuse}\n        (if (string=? case-name \"ok\")\n          (match ({okc} (list-get fields 0))\n            ((ok x) (ok {t} string (ok {ot} {et} x)))\n            ((err why) (err {t} string why)))\n          (if (string=? case-name \"err\")\n            (match ({erc} (list-get fields 0))\n              ((ok x) (ok {t} string (err {ot} {et} x)))\n              ((err why) (err {t} string why)))\n            {refuse}))))\n    (else {refuse}))"
+                    )
+                }
+            },
+            _ => return Err(format!("contract {c:?}")),
+        };
+        self.helpers.push(format!(
+            "(fn {name} ((v value)) (result {t} string)\n  {body})"
+        ));
+        Ok(name)
     }
 }
 
-/// Granite code turning `expr` (of the contract's Granite type) into a Wisp value.
-fn to_value(c: &SExpr, expr: &str, fresh: &mut usize) -> Result<String, String> {
-    Ok(match c {
-        SExpr::Sym(s, _) => match s.as_str() {
-            "s32" => format!("(integer {expr})"),
-            "s64" => format!("(wide-integer {expr})"),
-            "bool" => format!("(boolean (if {expr} 1 0))"),
-            "string" => format!("(text {expr})"),
-            _ => return Err(format!("contract {s}")),
-        },
-        SExpr::List(v, _) => {
-            // (list c): each element converted, as a typed list of the element's type
-            *fresh += 1;
-            let n = *fresh;
-            let elem = to_value(&v[1], &format!("(list-get xs{n} i{n})"), fresh)?;
-            format!(
-                "(sequence (wisp-map-{n} {expr} 0 (list-new value)))\n;;@helper\n(fn wisp-map-{n} ((xs{n} (list {t})) (i{n} s32) (out (list value))) (list value)\n  (if (i32.ge_s i{n} (list-len xs{n})) out\n    (wisp-map-{n} xs{n} (i32.add i{n} 1) (list-push out {elem}))))\n;;@end",
-                t = contract_type(&v[1])?
-            )
-        }
-        _ => return Err(format!("contract {c:?}")),
-    })
-}
-
-/// Granite code checking a Wisp value `v` against the contract and turning it into the
-/// contract's Granite type: `(ok x)` in an `(option T)`-like shape is avoided by giving
-/// each check its own function answering `(result T string)`.
-fn from_value(c: &SExpr, fresh: &mut usize, helpers: &mut Vec<String>) -> Result<String, String> {
-    *fresh += 1;
-    let n = *fresh;
-    let t = contract_type(c)?;
-    let name = format!("wisp-check-{n}");
-    let body = match c {
-        SExpr::Sym(s, _) => match s.as_str() {
-            "s32" => "(value-case v ((integer x) (ok s32 string x)) (else (err s32 string \"s32\")))".to_string(),
-            "s64" => "(value-case v ((wide-integer x) (ok s64 string x)) ((integer x) (ok s64 string (i64.extend_i32_s x))) (else (err s64 string \"s64\")))".to_string(),
-            "bool" => "(value-case v ((boolean x) (ok bool string (i32.ne x 0))) (else (err bool string \"bool\")))".to_string(),
-            "string" => "(value-case v ((text x) (ok string string x)) (else (err string string \"string\")))".to_string(),
-            _ => return Err(format!("contract {s} can't be checked yet")),
-        },
-        SExpr::List(v, _) => {
-            let elem = from_value(&v[1], fresh, helpers)?;
-            let et = contract_type(&v[1])?;
-            let walk = format!("wisp-walk-{n}");
-            helpers.push(format!(
-                "(fn {walk} ((items (list value)) (i s32) (out (list {et}))) (result (list {et}) string)\n  (if (i32.ge_s i (list-len items)) (ok (list {et}) string out)\n    (match ({elem} (list-get items i))\n      ((ok x) ({walk} items (i32.add i 1) (list-push out x)))\n      ((err why) (err (list {et}) string why)))))"
-            ));
-            format!(
-                "(value-case v ((sequence items) ({walk} items 0 (list-new {et}))) ((typed-list ty items) ({walk} items 0 (list-new {et}))) (else (err (list {et}) string \"(list {})\")))",
-                contract_text(&v[1])
-            )
-        }
-        _ => return Err(format!("contract {c:?}")),
-    };
-    helpers.push(format!(
-        "(fn {name} ((v value)) (result {t} string)\n  {body})"
-    ));
-    Ok(name)
+fn sym_of(e: &SExpr) -> &str {
+    match e {
+        SExpr::Sym(s, _) => s,
+        _ => "",
+    }
 }
 
 fn contract_text(c: &SExpr) -> String {
@@ -118,39 +300,117 @@ fn contract_text(c: &SExpr) -> String {
     }
 }
 
-/// The export for one contracted provide: `(export "wisp:module/<module>.<name>" (fn ...))`
-/// and its helpers. `target_fn` is the compiled function (taking Wisp values).
-pub(crate) fn contract_export(
+/// A module's record as a Granite record name.
+fn granite_record(module: &str, name: &str) -> String {
+    format!("wr--{}--{}", module_ident(module), module_ident(name))
+}
+
+/// The helper names in `text` (an export or caller and its helpers), tagged.
+fn tag_helpers(text: &str, tag: &str) -> String {
+    let mut text = text.to_string();
+    for prefix in HELPERS {
+        text = text.replace(prefix, &format!("{prefix}{tag}-"));
+    }
+    text
+}
+
+/// The (-> arg ... result) parts of a provide's contract: the result and the arguments.
+fn arrow<'c>(
     module: &str,
     name: &str,
-    contract: &SExpr,
-    target_fn: &str,
-) -> Result<String, String> {
+    contract: &'c SExpr,
+) -> Result<(&'c SExpr, &'c [SExpr]), String> {
     let parts = match contract {
-        SExpr::List(v, _) if matches!(v.first(), Some(SExpr::Sym(h, _)) if h == "->") => &v[1..],
+        SExpr::List(v, _) if sym_of(&v[0]) == "->" => &v[1..],
         _ => {
             return Err(format!(
                 "{module}/{name}: a provide's contract is (-> arg ... result)"
             ));
         }
     };
-    let (result, args) = parts.split_last().ok_or("(->) needs a result")?;
-    let mut fresh = 0usize;
-    let mut helpers = Vec::new();
+    parts
+        .split_last()
+        .ok_or_else(|| "(->) needs a result".into())
+}
+
+/// The records a contract names, and the records their fields name, in first-use order.
+fn used_records(c: &SExpr, records: &Records, out: &mut Vec<String>) {
+    match c {
+        SExpr::Sym(s, _) => {
+            if let Some((_, fields)) = records.iter().find(|(n, _)| n == s)
+                && !out.contains(s)
+            {
+                out.push(s.clone());
+                for (_, ft) in fields {
+                    used_records(ft, records, out);
+                }
+            }
+        }
+        SExpr::List(v, _) => {
+            for x in v.iter().skip(1) {
+                used_records(x, records, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The Granite records a module's contracts carry, declared the same in the package and
+/// in the actor (so their Pack types, and the interface hashes, agree).
+pub(crate) fn records_decl(
+    module: &str,
+    records: &Records,
+    contracts: &[(String, SExpr)],
+) -> Result<String, String> {
+    let mut used = Vec::new();
+    for (_, c) in contracts {
+        used_records(c, records, &mut used);
+    }
+    let b = Boundary::new(module, records, Side::Package);
+    let mut out = String::new();
+    // a record's field types are declared before it
+    let mut done = BTreeSet::new();
+    for r in used.iter().rev() {
+        if !done.insert(r.clone()) {
+            continue;
+        }
+        let mut decl = format!("(record {}", granite_record(module, r));
+        for (f, ft) in b.record(r).unwrap() {
+            let t = b
+                .contract_type(ft)
+                .map_err(|e| format!("{module}: record {r}, field {f}: {e}"))?;
+            decl.push_str(&format!(" ({} {t})", module_ident(f)));
+        }
+        decl.push_str(")\n");
+        out.push_str(&decl);
+    }
+    Ok(out)
+}
+
+/// The export for one contracted provide: `(export "wisp:module/<module>.<name>" (fn ...))`
+/// and its helpers. `target_fn` is the compiled function (taking Wisp values).
+pub(crate) fn contract_export(
+    module: &str,
+    records: &Records,
+    name: &str,
+    contract: &SExpr,
+    target_fn: &str,
+) -> Result<String, String> {
+    let (result, args) = arrow(module, name, contract)?;
+    let mut b = Boundary::new(module, records, Side::Package);
     let mut params = vec!["(wisp-budget s32)".to_string()];
     let mut values = Vec::new();
     for (i, a) in args.iter().enumerate() {
-        let t =
-            contract_type(a).map_err(|e| format!("{module}/{name}: argument {}: {e}", i + 1))?;
+        let t = b
+            .contract_type(a)
+            .map_err(|e| format!("{module}/{name}: argument {}: {e}", i + 1))?;
         params.push(format!("(a{i} {t})"));
-        let conv = to_value(a, &format!("a{i}"), &mut fresh)?;
-        // helper fns generated inline by to_value are split out
-        let (expr, more) = split_helpers(&conv);
-        helpers.extend(more);
-        values.push(expr);
+        values.push(b.to_value(a, &format!("a{i}"))?);
     }
-    let rt = contract_type(result).map_err(|e| format!("{module}/{name}: result: {e}"))?;
-    let check = from_value(result, &mut fresh, &mut helpers)?;
+    let rt = b
+        .contract_type(result)
+        .map_err(|e| format!("{module}/{name}: result: {e}"))?;
+    let check = b.from_value(result)?;
     let blame = format!(
         "{module}/{name} returned a value its contract {} doesn't admit",
         contract_text(result)
@@ -164,11 +424,10 @@ pub(crate) fn contract_export(
     );
     // each export's helpers are numbered from 1, so name them by the export too
     let tag = format!("{}--{}", module_ident(module), module_ident(name));
-    let text = format!("{}\n\n{export}\n", helpers.join("\n\n"));
-    Ok(text
-        .replace("wisp-map-", &format!("wisp-map-{tag}-"))
-        .replace("wisp-check-", &format!("wisp-check-{tag}-"))
-        .replace("wisp-walk-", &format!("wisp-walk-{tag}-")))
+    Ok(tag_helpers(
+        &format!("{}\n\n{export}\n", b.helpers.join("\n\n")),
+        &tag,
+    ))
 }
 
 fn module_ident(s: &str) -> String {
@@ -181,23 +440,6 @@ fn module_ident(s: &str) -> String {
             }
         })
         .collect()
-}
-
-/// Split helper functions that to_value wrote between `;;@helper` and `;;@end` out of an
-/// expression.
-fn split_helpers(conv: &str) -> (String, Vec<String>) {
-    let mut expr = String::new();
-    let mut helpers = Vec::new();
-    let mut rest = conv;
-    while let Some(i) = rest.find("\n;;@helper\n") {
-        expr.push_str(&rest[..i]);
-        let after = &rest[i + "\n;;@helper\n".len()..];
-        let j = after.find("\n;;@end").unwrap_or(after.len());
-        helpers.push(after[..j].to_string());
-        rest = after.get(j + "\n;;@end".len()..).unwrap_or("");
-    }
-    expr.push_str(rest);
-    (expr, helpers)
 }
 
 /// The package's step report: the steps the last export call used.
@@ -216,32 +458,22 @@ pub(crate) fn steps_export(module: &str) -> String {
 /// the result back into a value, or the package's error into a failure.
 pub(crate) fn contract_caller(
     module: &str,
+    records: &Records,
     name: &str,
     contract: &SExpr,
 ) -> Result<String, String> {
-    let parts = match contract {
-        SExpr::List(v, _) if matches!(v.first(), Some(SExpr::Sym(h, _)) if h == "->") => &v[1..],
-        _ => {
-            return Err(format!(
-                "{module}/{name}: a provide's contract is (-> arg ... result)"
-            ));
-        }
-    };
-    let (result, args) = parts.split_last().ok_or("(->) needs a result")?;
+    let (result, args) = arrow(module, name, contract)?;
     let tag = format!("{}--{}", module_ident(module), module_ident(name));
     let import = format!("wisp-pkg--{tag}");
-    let mut fresh = 0usize;
-    let mut helpers = Vec::new();
+    let mut b = Boundary::new(module, records, Side::Actor);
     let mut params = vec!["(wisp-budget s32)".to_string()];
     let mut checks = Vec::new();
     for (i, a) in args.iter().enumerate() {
-        params.push(format!("(a{i} {})", contract_type(a)?));
-        checks.push(from_value(a, &mut fresh, &mut helpers)?);
+        params.push(format!("(a{i} {})", b.contract_type(a)?));
+        checks.push(b.from_value(a)?);
     }
-    let rt = contract_type(result)?;
-    let back = to_value(result, "x", &mut fresh)?;
-    let (back, more) = split_helpers(&back);
-    helpers.extend(more);
+    let rt = b.contract_type(result)?;
+    let back = b.to_value(result, "x")?;
     let names: Vec<String> = (0..args.len()).map(|i| format!("a{i}")).collect();
     let mut body = format!(
         "(let (r ({import} (i32.sub (global.get $step-limit) (global.get $steps)) {args}))\n        (begin\n          (global.set $steps (i32.add (global.get $steps) (wisp-pkg-steps--{m})))\n          (match r\n            ((ok x) {back})\n            ((err why) (failure why)))))",
@@ -260,12 +492,10 @@ pub(crate) fn contract_caller(
         params = params.join(" "),
         n = args.len()
     );
-    let text = format!("{}\n\n{caller}\n", helpers.join("\n\n"));
-    let ctag = format!("caller-{tag}");
-    Ok(text
-        .replace("wisp-map-", &format!("wisp-map-{ctag}-"))
-        .replace("wisp-check-", &format!("wisp-check-{ctag}-"))
-        .replace("wisp-walk-", &format!("wisp-walk-{ctag}-")))
+    Ok(tag_helpers(
+        &format!("{}\n\n{caller}\n", b.helpers.join("\n\n")),
+        &format!("caller-{tag}"),
+    ))
 }
 
 /// The steps-used import for one compiled module, once per module.
