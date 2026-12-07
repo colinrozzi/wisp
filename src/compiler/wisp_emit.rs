@@ -227,6 +227,18 @@ fn granite_string(s: &str) -> String {
     out
 }
 
+/// The runtime function a builtin has of its own (runtime.wisp), when it has one.
+fn direct_builtin(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "string-len" => "rt-string-len",
+        "string=?" => "rt-string-eq",
+        "string-ref" => "rt-string-ref",
+        "substring" => "rt-substring",
+        "string-append" => "rt-string-append",
+        _ => return None,
+    })
+}
+
 /// What a name at top level is.
 #[derive(Clone)]
 enum Global {
@@ -395,7 +407,14 @@ impl Emitter {
                     });
                 }
             } else {
-                // not a local, not a define: a builtin, by name
+                // not a local, not a define: a builtin. One with its own runtime function
+                // is called directly (the interpreter routes its name there too, so the
+                // code and messages are the same); any other goes by name.
+                if let Some(direct) = direct_builtin(h) {
+                    return self.with_args(&v[1..], locals, |_, names| {
+                        format!("({direct} {})", Self::list_of(&names))
+                    });
+                }
                 let name = granite_string(h);
                 return self.with_args(&v[1..], locals, |_, names| {
                     format!("(call-builtin {name} {})", Self::list_of(&names))
