@@ -1,12 +1,97 @@
-# Wisp Compiler (dual back-end: compile Wisp → wasm)
+# Wisp Compiler (compile a Wisp module to a Pack package; import packages into Wisp)
 
-**Status**: B0 done (target proven). B1 (the emitter) next. The design below is
-settled; the closure emit strategy (B2) is deferred to be decided with B0/B1
-experience.
+**Status**: plan (2026-12-06, ticket 0319), for colin, tova and lux to go through before
+tickets. Below it, the October design and B0 (wisp #56), kept as history: the plan builds
+on them and changes how a compiled module meets the world (contracts, bundle-time
+composition).
+**Related**: [WISP-MODULES.md](WISP-MODULES.md), [WISP-DISTRIBUTION.md](WISP-DISTRIBUTION.md),
+granite-crypto (github.com/colinrozzi/granite-crypto: the composition pattern), experiment
+doc/wisp-packages (bundles, `--manifest`).
+
+## The plan (2026-12-06)
+
+### Summary
+
+Compile a Wisp module to a Pack package, and import Pack packages into Wisp modules (colin, 12-06). A module opts in by stating its interface as **contracts on its provides**, Racket's contract-out: the contracts are checked at the boundary when the module is interpreted, and become the package's pact interface when it is compiled, so a module gives the same answers either way. Inside, it stays ordinary untyped Wisp. Packages link into an actor at bundle time by Pack composition, as granite-crypto does; REPL sessions use a module's source, interpreted, under the same contracts.
+
+Order: **(1)** split the runtime from the evaluator and **(2)** contract-out in require, side by side (they are independent), then **(3)** compile field's eventmodel.wisp to a package and import it in the node bundle, and measure speed and size; **then** decide how far to take the compiler. Ticket 0319; wisp #56 (B0) is the starting point.
+
+### Contracts: a module's interface
+
+A module's interface is its provides with contracts:
+
+    (provide (contract-out
+      (event-parse (-> string string string (list string)))
+      (scope-covers? (-> string string bool))))
+
+**The contract language** is the mapping between Wisp values and Pack types, one to one: `s32 s64 f64 bool string bytes`, `(list c)`, `(option c)`, `(result c e)`, `(tuple c ...)`, and the module's own records and variants. **Refinements** (`(and string (max-len 200))`, `(one-of "a" "b")`) are checked at run time in both modes; the pact gets their base type. **Not in contracts:** lambdas, maps, vectors, symbols, untyped values; a provided function whose contract names one can't compile (it can still be provided without a contract, interpreted only). No function contracts inside an argument at first: a callback can't cross a package boundary.
+
+**Checked only between modules,** never within one (as Racket): a call inside a module costs nothing extra. A violation is an error that says who broke the contract: `event-parse: store.wisp passed s32 where string was promised`, or `event-parse returned (list s32 ...) where (list string) was promised` (the module's fault).
+
+### Compiling a module to a package
+
+A module with a contract-out compiles to a Pack package:
+
+- **Exports:** each contracted provide becomes `wisp:<module>/<name>` with the contract's pact signature. The boundary converts by the declared type (marshal.wisp's codec, driven by the contract, not by inspecting values), so a Rust or Granite caller sees an ordinary interface.
+- **Inside:** the module's code over the `value` type, specializing the interpreter (wisp #56): emitted as Granite source that calls the runtime directly, compiled by Granite. Closures are data plus a generated dispatch over function ids (Granite has no indirect calls; a switch needs none). Tail calls are Granite's `return_call`.
+- **What it carries:** the value type, the heap and refcounting, the builtins its code calls, the codec for its contract's types. Measured: B0's one-function package is 23 KB, 9 KB after wasm-opt -O2; the interpreter's 1.7 MB is nearly all reader, evaluator and dispatch, which a package doesn't carry.
+- **Pure AOT** (#56): no reader, no eval in a package. A module that needs `eval` stays interpreted.
+- **State:** a module's top-level state lives in its package, one copy per actor that imports it.
+
+### Importing a package into a Wisp module
+
+`(require x (package "path/to/m.wasm"))` imports a package into a Wisp module. Its embedded pact metadata says what it exports; the module sees ordinary functions with those contracts.
+
+- **In a bundle** (`theater-repl bundle`): the bundler composes the package into the actor (Pack's compose, multi-memory, as granite-crypto is composed today) and generates the imports and the calling wrappers from the metadata. Calls are internal: not host calls, not on the chain.
+- **In a REPL session:** a running session can't link new wasm into itself. A session requires the module's **source** instead and runs it interpreted, under the same contracts, with the same answers. (A package without source is for bundles only.)
+- **Packages from elsewhere:** any Pack package with a pact interface can be imported, Rust or Granite, as long as its types are in the contract language.
+- **Pinning:** an imported package is named by path and checked by sha256, as the bundle pins granite-crypto.
+
+### Steps
+
+The step limit bounds a package as it bounds the interpreter: compiled code charges **one step per function call and per loop iteration** (each `return_call` back to itself), from the same budget. A call into an imported package passes the caller's remaining steps and gets back what it used, so `(step-limit N)` still bounds everything an evaluation does, compiled or not. A package that runs out returns an error the caller sees as `evaluation step limit`.
+
+**Compiled code never runs unmetered** (the step limit is each call's DoS bound; lux, tova 12-06). Wisp has no loop construct but recursion, so every loop is a function calling itself, and every function entry charges a step: the emitter has no way to produce a loop that doesn't. Non-tail recursion is bounded by the nesting guard, as in the interpreter (4096). A builtin's internal loop (`string-index`, `list-push` over a list) is bounded by the size of its input, as it is today; a builtin whose cost isn't (none now) must charge per iteration. A test for each milestone: a compiled infinite loop ends with `evaluation step limit`, within its budget.
+
+Compiled code does more per step than interpreted code (one step per call, not per form), so a module that ran out interpreted (12-06: a 64-event pull page in eventmodel) fits easily compiled, with the limit still meaningful.
+
+### What a package may do inside an actor (lux, 12-06)
+
+A composed package runs inside the actor, with the actor's grants and the actor's step budget. So:
+
+1. **Its bound can't depend on its cooperation.** The per-call charge holds only for code our compiler emits; a Rust or Granite package charges nothing, and one call into it could loop unbounded. **Until the host bounds the whole actor** (wasmtime fuel or epoch interruption, enforced by Theater: a theater change, for colin), a bundle imports **only Wisp-compiled packages**, plus packages it names explicitly as reviewed: granite-crypto, whose every function's cost is bounded by its input and whose scrypt is bounded by its own limits. Once host fuel exists it is the real bound for all compiled code, and the per-call charge becomes accounting.
+2. **It imports only what the bundle names for it.** A package's own host imports would be satisfied by the actor's grants, so a third-party package importing tcp or keys would get them silently. The bundle lists each package's allowed imports (default none: pure computation, like granite-crypto), and the bundler refuses a package that imports more. Same rule as #176's packages: an import nobody granted is refused, not answered.
+3. **Its exports stay inside the bundle.** A compiled module's `wisp:<module>/<name>` exports are for the actor's own code. The composite exports only what the actor exports, never a package's: no contract boundary becomes an entry point Theater offers to rpc callers. (compose already scopes a non-entry component's exports; a test checks the built actor's export list.)
+4. **Contracts are checks, not trust.** The compiled boundary converts by the declared type and still validates: a malformed or wrong-typed value from a foreign package is an error, never undefined behaviour in the codec. A test feeds the codec wrong-typed CGRF for each contract type.
+
+### Core Wisp work first
+
+Core Wisp work first, each useful on its own:
+
+1. **Split the runtime from the evaluator.** Builtins sit behind one dispatch chain in evaluator.wisp (`apply-builtin`: a string compare per builtin, per call) and are spread through primitives, containers and rpc. A runtime library with one function per builtin, separate from the reader and evaluator, is what compiled code calls; the interpreter can dispatch builtins by number instead of by name.
+2. **contract-out in require:** the checks, the error that names the culprit, tests. Useful at once: store.wisp ↔ eventmodel.wisp, the site's modules.
+3. **Module semantics pinned down:** what a module's top-level defines and state mean when it is required twice, or compiled into a package (one copy per importing actor).
+
+### Milestones
+
+- **M0: contract-out** in the interpreter (another agent can take it, with this document as spec) and **M1: the runtime split** (beck), in parallel: neither needs the other.
+- **M2: compile eventmodel.wisp** to a package: its four provides contracted, its code first-order plus the lambdas it passes to fold. store.wisp imports it in the node bundle. **Done when:** the interpreted and compiled module give identical answers on field's parser cases (the 47 canonical-form cases and the 35 header-rule cases), the node bundle passes field's tests, and the 12-06 pull page fits the step limit with room. **Measured:** speed per event, package size, bundle size.
+- **Then decide,** with M2's numbers: the full compiler (every builtin, closures throughout, records and variants), import of non-Wisp packages, the site's modules.
+
+### Risks and what is unknown
+
+- **Speed is unmeasured.** Compiled code over the dynamic `value` type still allocates and dispatches; the gain could be 3x or 50x. M2 measures it before more is built.
+- **Contract checks cost** O(data) per cross-module call, interpreted. Only at module boundaries; small next to parsing.
+- **The boundary copies.** A package call copies its arguments and result. Fine for an event; a module passing large data back and forth should stay in one package.
+- **No callbacks across packages.** A module that takes a function from its caller (a fold over the caller's lambda) can't be compiled as written; it needs a data interface instead.
+- **0213 still applies:** a package runs within the actor's grants: never more, and only the imports its bundle names (above).
+
+---
+
+# History: the October design and B0 (wisp #56)
+
+**Status then**: B0 done (target proven). B1 (the emitter) next.
 **Started**: 2026-10-11
-**Related**: [WISP-MODULES.md](WISP-MODULES.md) (the module = compilation unit),
-[WISP-DISTRIBUTION.md](WISP-DISTRIBUTION.md) (`require` boundary a compiled module
-shares), the dual-back-end direction memory.
 
 ## Objective
 
