@@ -1,0 +1,18 @@
+; One export per contract type, as a compiled contract-out boundary takes it
+; (docs/changes/WISP-COMPILER.md, "What it carries" and lux's point 4): Granite's
+; generated glue decodes the CGRF argument by the declared type before any Wisp
+; code runs. tests/contract_boundary.rs feeds each one wrong-typed and malformed
+; CGRF. A record goes in as an argument only: returning one from an export
+; encodes no nodes today (see the PR), so point-y answers with a field.
+(record point (x s32) (y s32))
+(export (fn s32-id ((v s32)) s32 v))
+(export (fn s64-id ((v s64)) s64 v))
+(export (fn f64-id ((v f64)) f64 v))
+(export (fn bool-id ((v bool)) bool v))
+(export (fn string-id ((v string)) string v))
+(export (fn bytes-id ((v (list u8))) (list u8) v))
+(export (fn strings-id ((v (list string))) (list string) v))
+(export (fn option-id ((v (option string))) (option string) v))
+(export (fn result-id ((v (result s32 string))) (result s32 string) v))
+(export (fn tuple-id ((v (tuple s32 string))) (tuple s32 string) v))
+(export (fn point-y ((v point)) s32 (point.y v)))
