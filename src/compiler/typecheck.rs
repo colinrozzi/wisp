@@ -61,6 +61,28 @@ pub(crate) fn type_check(
         }
         check_fn_linearity(func, &prog.capabilities, &variant_mult)?;
     }
+    // What crosses a package boundary must fit the generated codec.
+    for export in &prog.exports {
+        if let Some(func) = prog.functions.iter().find(|f| f.name == export.func_name) {
+            for ty in func.params.iter().map(|p| &p.ty).chain([&func.return_type]) {
+                if let Err(why) = cgrf_validate::check_boundary_type(ty, &records_map) {
+                    bail!("export '{}': {}", export.export_name, why);
+                }
+            }
+        }
+    }
+    for import in &prog.imports {
+        for ty in import
+            .params
+            .iter()
+            .map(|p| &p.ty)
+            .chain([&import.return_type])
+        {
+            if let Err(why) = cgrf_validate::check_boundary_type(ty, &records_map) {
+                bail!("import '{}': {}", import.name, why);
+            }
+        }
+    }
     Ok(())
 }
 

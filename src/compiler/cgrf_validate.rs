@@ -119,6 +119,71 @@ fn opaque(ty: &Type) -> bool {
     matches!(ty, Type::Any | Type::Resource(_) | Type::Borrow(_))
 }
 
+/// The most compound levels (list, option, result, tuple, record, variant) a
+/// type crossing a package boundary may nest. The codec is generated per type,
+/// and a nested level keeps its locals on the codec stack (`$enc_tuple_sp`,
+/// 0xB000-0xBFFF): at most one frame of at most 24 bytes a level, so 4 KB holds
+/// 170 levels. A value can't go deeper than its type: the validator ties its
+/// shape to the type, and recursive types are refused (lux, #184).
+pub(crate) const MAX_CODEC_LEVELS: usize = 128;
+
+/// Why `ty` can't cross a package boundary, or Ok: nested past
+/// `MAX_CODEC_LEVELS`, or a record that contains itself (the codec unrolls a
+/// record's fields, so it would never finish generating). A variant counts as
+/// one level and isn't looked into: its codec doesn't unroll its payloads, and
+/// recursive variants (the runtime's own `value`) cross boundaries today; their
+/// validator recurses by calls, within MAX_DEPTH.
+pub(crate) fn check_boundary_type(
+    ty: &Type,
+    records: &HashMap<String, RecordDef>,
+) -> Result<(), String> {
+    fn levels(
+        ty: &Type,
+        records: &HashMap<String, RecordDef>,
+        path: &mut Vec<String>,
+    ) -> Result<usize, String> {
+        let deepest = |ts: Vec<&Type>, path: &mut Vec<String>| -> Result<usize, String> {
+            let mut most = 0;
+            for t in ts {
+                most = most.max(levels(t, records, path)?);
+            }
+            Ok(most)
+        };
+        let named =
+            |name: &String, ts: Vec<&Type>, path: &mut Vec<String>| -> Result<usize, String> {
+                if path.contains(name) {
+                    return Err(format!("{name} contains itself"));
+                }
+                path.push(name.clone());
+                let n = deepest(ts, path)?;
+                path.pop();
+                Ok(1 + n)
+            };
+        match ty {
+            Type::List(t) | Type::Option(t) => Ok(1 + levels(t, records, path)?),
+            Type::Result(t, e) => Ok(1 + deepest(vec![t, e], path)?),
+            Type::Tuple(ts) => Ok(1 + deepest(ts.iter().collect(), path)?),
+            Type::Record(name) => {
+                let fields: Vec<&Type> = records
+                    .get(name)
+                    .map(|d| d.fields.iter().map(|f| &f.ty).collect())
+                    .unwrap_or_default();
+                named(name, fields, path)
+            }
+            Type::Variant(_) => Ok(1),
+            _ => Ok(0),
+        }
+    }
+    let n = levels(ty, records, &mut Vec::new())
+        .map_err(|why| format!("a recursive type can't cross a package boundary: {why}"))?;
+    if n > MAX_CODEC_LEVELS {
+        return Err(format!(
+            "a type nested {n} levels deep can't cross a package boundary (at most {MAX_CODEC_LEVELS})"
+        ));
+    }
+    Ok(())
+}
+
 /// The input type an export's validator checks its root against: the single
 /// parameter, or the tuple of all of them.
 pub(crate) fn params_type(params: &[Type]) -> Type {

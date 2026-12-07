@@ -705,3 +705,101 @@ fn test_fuzz_exports_against_pack_decoder() {
         }
     }
 }
+
+// ---- the codec stack (lux on #184) ------------------------------------------
+//
+// Nested levels keep the codec's locals on a 4 KB stack. The codec is generated
+// per type, so how deep it goes is the declared type's nesting, never the
+// input's: a type crossing the boundary may nest 128 compound levels, which fit
+// with room, and a recursive one is refused when compiling.
+
+fn compile_source(name: &str, source: &str) -> Result<PathBuf, String> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dir = root.join(format!(
+        "target/contract-boundary/{}/{name}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join(format!("{name}.wisp"));
+    std::fs::write(&src, source).unwrap();
+    compiler::compile(&src, &dir.join(name), EmitOptions::default())
+        .map(|c| c.wasm)
+        .map_err(|e| format!("{e:#}"))
+}
+
+fn nested_list_type(levels: usize) -> String {
+    let mut ty = "s32".to_string();
+    for _ in 0..levels {
+        ty = format!("(list {ty})");
+    }
+    ty
+}
+
+fn nested_list_value(levels: usize) -> Value {
+    let mut v = Value::List {
+        elem_type: ValueType::S32,
+        items: vec![Value::S32(7)],
+    };
+    let mut ty = ValueType::List(Box::new(ValueType::S32));
+    for _ in 1..levels {
+        v = Value::List {
+            elem_type: ty.clone(),
+            items: vec![v],
+        };
+        ty = ValueType::List(Box::new(ty));
+    }
+    v
+}
+
+#[test]
+fn test_boundary_types_nest_at_most_128_levels() {
+    // 128 levels compile, and a value that deep goes through decode and encode
+    let ty = nested_list_type(128);
+    let wasm = compile_source("deep", &format!("(export (fn deep-id ((v {ty})) {ty} v))")).unwrap();
+    let mut config = Config::new();
+    config.wasm_tail_call(true);
+    let engine = Engine::new(&config).unwrap();
+    let module = Module::from_file(&engine, wasm).unwrap();
+    let mut store = Store::new(&engine, ());
+    let instance = Instance::new(&mut store, &module, &[]).unwrap();
+    let memory = instance.get_memory(&mut store, "memory").unwrap();
+    let alloc = instance
+        .get_typed_func::<i32, i32>(&mut store, "__pack_alloc")
+        .unwrap();
+    let v = nested_list_value(128);
+    let input = pack::encode(&v).unwrap();
+    let ptr = alloc.call(&mut store, input.len() as i32).unwrap();
+    let slots = alloc.call(&mut store, 8).unwrap();
+    memory.write(&mut store, ptr as usize, &input).unwrap();
+    let status = instance
+        .get_typed_func::<(i32, i32, i32, i32), i32>(&mut store, "deep-id")
+        .unwrap()
+        .call(&mut store, (ptr, input.len() as i32, slots, slots + 4))
+        .unwrap();
+    assert_eq!(status, 0);
+    let mut pl = [0u8; 8];
+    memory.read(&store, slots as usize, &mut pl).unwrap();
+    let p = u32::from_le_bytes(pl[..4].try_into().unwrap()) as usize;
+    let l = u32::from_le_bytes(pl[4..].try_into().unwrap()) as usize;
+    let mut out = vec![0; l];
+    memory.read(&store, p, &mut out).unwrap();
+    assert_eq!(pack::decode(&out).unwrap(), v);
+    // 129 are refused when compiling
+    let ty = nested_list_type(129);
+    let err =
+        compile_source("deeper", &format!("(export (fn deep-id ((v {ty})) s32 0))")).unwrap_err();
+    assert!(err.contains("nested 129 levels deep"), "{err}");
+}
+
+#[test]
+fn test_recursive_boundary_types_are_refused() {
+    let err = compile_source(
+        "tree",
+        "(record tree (label string) (kids (list tree)))\n(export (fn leaves ((t tree)) s32 0))",
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("recursive type") && err.contains("tree contains itself"),
+        "{err}"
+    );
+}
