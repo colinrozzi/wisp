@@ -164,6 +164,7 @@
     ((generic-function params result body vars constraints) "#<generic-function>")
     ((trait-method trait method) (string-append "#<method " (string-append method ">")))
     ((checked-function target params result) "#<function>")
+    ((contracted target c name provider) (show-at target depth))
     ((aggregate name id case-name fields)
       (show-list-at fields 0 (string-append "(" (string-append case-name (if (list-len fields) " " ""))) depth))
     ((constructor name id case-name types) (string-append "#<constructor " (string-append case-name ">")))

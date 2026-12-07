@@ -12,6 +12,7 @@
 (include "containers.wisp")
 (include "globals.wisp")
 (include "modules.wisp")
+(include "contracts.wisp")
 (include "loading.wisp")
 (include "macros.wisp")
 (include "syntax-rules.wisp")
@@ -368,6 +369,7 @@
       (let (checked (check-arguments types args 0))
         (if (failed? checked) checked
           (require-type (apply-value target (wrap-arguments types args 0 (list-new value)) depth (symbol-name result)) result))))
+    ((contracted target c name provider) (apply-contracted target c name provider args depth expected))
     ((constructor name id case-name types) (apply-constructor name id case-name types args))
     ((field-reader name id index) (apply-field name id index args))
     (else (failure "value is not callable"))))
@@ -467,6 +469,7 @@
       (global.set $traits (list-new trait-definition))
       (global.set $instances (list-new trait-implementation))
       (global.set $declared-by (list-new binding))
+      (global.set $contracts (list-new contract-entry))
       (global.set $reloading "")
       (global.set $redeclarable (list-new string))
       (global.set $events (list-new value))

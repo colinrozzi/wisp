@@ -194,3 +194,44 @@ untouched and make `$bindings` hold the *current* module's env, backed by a regi
 - **Later layers** (separate bricks, no core rebuild): `only-in`/`prefix-in`/
   `rename-in`/`except-in`; `provide` of macros; re-export; the distribution layer
   (how a library's source reaches the bundle: fetch/registry/versioning).
+- **C — `(provide (contract-out (name contract) ...))`. DONE (M0 of
+  WISP-COMPILER.md; `wisp/interpreter/contracts.wisp`).** A contracted name is
+  provided like any other, and recorded in `$contracts` (module, name, the quoted
+  `(-> ...)` form) for the compiler to read later. `bind-exports` and a reload's
+  `rebind-imports` bind it into the importer wrapped (`contracted target contract
+  name provider`), so every call from another module checks the arguments, then the
+  result; the module's own calls use the plain function and cost nothing.
+  Behaviour, tested in `tests/interpreter.rs` (`contract_out`) and
+  `tests/interpreter_engine.rs` (`contract_reload_session`), 2026-12-06:
+  - **Blame.** `NAME: CALLER passed TYPE where C was promised (argument N)` names
+    the module making the call: the module whose code is running when the call
+    happens (a closure runs in its home module, so a helper in `c` that calls it
+    blames `c`, not whoever called the helper). `NAME: PROVIDER returned TYPE where
+    C was promised` blames the providing module. Wrong argument counts blame the
+    caller. An error the function itself returns passes through unchanged.
+  - **Contract language.** `s32 s64 f32 f64 bool string bytes`, `(list c)`,
+    `(option c)`, `(result c e)`, `(tuple c ...)`, records and variants by name
+    (by nominal type id, so a record of the same shape from elsewhere is refused),
+    `(and c (max-len n) (one-of v ...))`, and `(or c ...)` (interpreted only: beck,
+    12-06; the compiler must refuse it outside a variant, M2). An s32 is admitted
+    where s64 is promised, because an integer literal reads as s32. A `tuple`
+    contract admits only a tuple, never a list of the right length. `(list c)`
+    admits an untyped list, a typed list, or bytes whose items all meet `c`. A
+    function contract inside an argument or result is refused.
+  - **When checked.** The shape of a contract is checked at `provide`; type names
+    are checked when the module's body is done (records usually follow `provide`),
+    so an unknown type fails the module's load, or its reload.
+  - **Required twice.** `require` loads a module once per session
+    (`ensure-module-loaded`, modules.wisp): its top-level forms run once, and every
+    importer shares that one instance, its defines and any state they hold (a map
+    or vector one module changes, another sees), and one contract per name; the
+    second `require` binds the same wrapped value. Only `reload` runs the body
+    again. A module compiled into a package (M2) is one copy per actor that
+    bundles it, so state is per actor there, as it is per session here. Re-providing an imported contracted name from
+    another module passes the wrapper on: calls through it still blame against the
+    original provider. A hand copy (`(define g f)`) of an import is the wrapper
+    too, and stays on the contract it was copied under.
+  - **Reload.** Evaluating a module's body afresh forgets its old contracts, so the
+    new version's contracts replace them: importers are rebound with the new
+    contract, a name provided without one stops being checked, and a failed reload
+    restores the old contracts with the old module.
