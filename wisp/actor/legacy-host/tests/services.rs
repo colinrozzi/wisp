@@ -713,7 +713,9 @@ fn a_compiled_module_runs_inside_its_bundle() {
         "(require contracted \"./contracted.wisp\")\n(define booted (classify -3))\n".into(),
     );
     let mut shape = wisp_interpreter_actor::bundle::Shape::whole();
-    shape.compile = vec!["app/contracted.wisp".into()];
+    shape.compile = vec![wisp_interpreter_actor::bundle::CompiledModule::parse(
+        "app/contracted.wisp",
+    )];
     let package =
         wisp_interpreter_actor::bundle::build_built_in(&sources, &dir.join("pkg"), &shape).unwrap();
     let (imports, exports) = wasm_names(&std::fs::read(&package).unwrap());
@@ -821,7 +823,9 @@ fn a_compiled_module_answers_records_its_requirer_reads() {
         ),
     );
     let mut shape = wisp_interpreter_actor::bundle::Shape::whole();
-    shape.compile = vec!["app/eventmodel.wisp".into()];
+    shape.compile = vec![wisp_interpreter_actor::bundle::CompiledModule::parse(
+        "app/eventmodel.wisp",
+    )];
     let package =
         wisp_interpreter_actor::bundle::build_built_in(&sources, &dir.join("pkg"), &shape).unwrap();
     let stock = std::fs::read_to_string(actor.join("manifest.toml")).unwrap();
@@ -877,5 +881,104 @@ fn a_compiled_module_answers_records_its_requirer_reads() {
     assert_eq!(
         daemon.ok(&["eval", "cr", "(scope-covers? \"seen/abc\" \"seen/abc/x\")"]),
         "true"
+    );
+}
+
+/// Compiled Wisp M3: a compiled module calls host functions (the filesystem, granite-crypto)
+/// through the interpreter's own wrappers, under its actor's grants. The bundle refuses its
+/// package when its import list doesn't name the filesystem, or when the actor's manifest
+/// doesn't grant it (lux); listed and granted, interpreted code calls it, and the package's
+/// file round trip and hash agree with the interpreter's own.
+#[test]
+fn a_compiled_module_calls_host_functions_its_list_and_manifest_allow() {
+    use wisp_interpreter_actor::bundle::{CompiledModule, Shape};
+    let actor = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/services-test")
+        .join(format!("{}-compiled-host", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut sources = wisp_interpreter_actor::bundle::std_built_in();
+    sources.insert(
+        "app/hostcalls.wisp".into(),
+        std::fs::read_to_string(actor.join("../../tests/fixtures/wisp-m2/hostcalls.wisp")).unwrap(),
+    );
+    sources.insert(
+        "app/main.wisp".into(),
+        "(require hostcalls \"./hostcalls.wisp\")\n".into(),
+    );
+    let build = |shape: &Shape, name: &str| {
+        wisp_interpreter_actor::bundle::build_built_in(&sources, &dir.join(name), shape)
+    };
+    // no import list: refused
+    let mut unlisted = Shape::whole();
+    unlisted.compile = vec![CompiledModule::parse("app/hostcalls.wisp")];
+    let why = format!("{:#}", build(&unlisted, "unlisted").unwrap_err());
+    assert!(
+        why.contains("imports theater:simple/filesystem, which its import list doesn't name"),
+        "{why}"
+    );
+    // listed, but the actor's manifest doesn't grant the filesystem: refused
+    let fs = "app/hostcalls.wisp=theater:simple/filesystem";
+    let mut ungranted = Shape::whole();
+    ungranted.keep = Some(["theater:simple/runtime".to_string()].into_iter().collect());
+    ungranted.compile = vec![CompiledModule::parse(fs)];
+    let why = format!("{:#}", build(&ungranted, "ungranted").unwrap_err());
+    assert!(
+        why.contains("imports theater:simple/filesystem, which the actor's manifest doesn't grant"),
+        "{why}"
+    );
+    // listed and granted: built, and run
+    let mut shape = Shape::whole();
+    shape.compile = vec![CompiledModule::parse(fs)];
+    let package = build(&shape, "pkg").unwrap();
+    let stock = std::fs::read_to_string(actor.join("manifest.toml")).unwrap();
+    let manifest = dir.join("host.toml");
+    // the handler's root is the daemon's own filesystem root (Daemon::start makes it)
+    let files = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/services-test")
+        .join(format!("{}-host", std::process::id()))
+        .join("fs");
+    std::fs::write(
+        &manifest,
+        stock
+            .replace(
+                "package = \"./actor.wasm\"",
+                &format!("package = \"{}\"", package.display()),
+            )
+            .replace(
+                "name = \"wisp-interpreter\"",
+                "name = \"host\"\ninitial_state = \"start app/main.wisp\"",
+            )
+            + &format!(
+                "\n[[handler]]\ntype = \"filesystem\"\npath = {:?}\n",
+                files.display().to_string()
+            ),
+    )
+    .unwrap();
+    let daemon = Daemon::start(
+        "host",
+        &[],
+        &format!(
+            "[[service]]\nname = \"ch\"\nmanifest = {:?}\n",
+            manifest.display().to_string()
+        ),
+    );
+    daemon.until("ch", "running", |row| row[1] == "running");
+    let hash = daemon.ok(&["eval", "ch", "(sha256 \"hello from m3\")"]);
+    assert_eq!(hash.len(), 64, "{hash}");
+    assert_eq!(
+        daemon.ok(&["eval", "ch", "(round-trip \"m3.txt\" \"hello from m3\")"]),
+        format!("(ok \"{hash}\")")
+    );
+    // the package wrote the file through the actor's own filesystem grant
+    assert_eq!(
+        daemon.ok(&["eval", "ch", "(fs-read-text \"m3.txt\")"]),
+        "(ok \"hello from m3\")"
+    );
+    assert_eq!(daemon.ok(&["eval", "ch", "(present? \"m3.txt\")"]), "true");
+    assert_eq!(
+        daemon.ok(&["eval", "ch", "(present? \"absent.txt\")"]),
+        "false"
     );
 }

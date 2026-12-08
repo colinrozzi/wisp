@@ -196,6 +196,9 @@ enum Command {
     /// With --compile F (one of FILE..., repeatable): the module F is compiled to a package
     /// and composed in (compiled Wisp, docs/changes/WISP-COMPILER.md): require of it binds
     /// its contracted provides to the package. F must provide with (contract-out ...).
+    /// `--compile F=iface,iface` lists the host interfaces its package may import (M3; none
+    /// otherwise, granite-crypto aside): the build refuses a package importing any other, or
+    /// one the manifest doesn't grant.
     Bundle {
         out: PathBuf,
         root: PathBuf,
@@ -280,8 +283,12 @@ async fn main() -> Result<()> {
             evaluate,
             compile,
         } => {
-            if let Some(missing) = compile.iter().find(|c| !files.contains(c)) {
-                anyhow::bail!("--compile {missing}: not one of the bundle's files");
+            let compile: Vec<_> = compile
+                .iter()
+                .map(|c| wisp_interpreter_actor::bundle::CompiledModule::parse(c))
+                .collect();
+            if let Some(missing) = compile.iter().find(|c| !files.contains(&c.path)) {
+                anyhow::bail!("--compile {}: not one of the bundle's files", missing.path);
             }
             let shape = match &manifest {
                 Some(path) => {
