@@ -14,35 +14,49 @@
 
 ; (from evaluator.wisp)
 (fn apply-builtin ((name string) (args (list value))) value
-  (if (string=? name "list") (sequence args)
+  (if (string=? name "list") (rt-list args)
     (if (list-query? name) (apply-list-query name args)
     (if (string=? name "error") (apply-error args)
-    (if (string=? name "not")
-      (if (i32.ne (list-len args) 1) (failure "not expects one argument")
-        (boolean (i32.eq (truthy? (list-get args 0)) 0)))
-    (if (i32.or (string=? name "car") (string=? name "cdr"))
-      (if (i32.ne (list-len args) 1) (failure "car/cdr expects one argument")
-        (value-case (list-get args 0)
-          ((sequence items)
-            (if (i32.eq (list-len items) 0) (failure "car/cdr expects a nonempty list")
-              (if (string=? name "car") (list-get items 0)
-                (sequence (copy-list items 1 (list-new value))))))
-          ; A typed list's cdr keeps its element type, so a walk over (list u8)
-          ; bytes stays a byte list all the way down.
-          ((typed-list element items)
-            (if (i32.eq (list-len items) 0) (failure "car/cdr expects a nonempty list")
-              (if (string=? name "car") (list-get items 0)
-                (typed-list element (copy-list items 1 (list-new value))))))
-          ((bytes b)
-            (if (i32.eq (bytes-len b) 0) (failure "car/cdr expects a nonempty list")
-              (if (string=? name "car") (bytes-ref b 0) (bytes (bytes-from b 1)))))
-          (else (failure "car/cdr expects a list"))))
-      (if (i32.ne (list-len args) 2) (failure "expected two arguments")
-        (if (string=? name "cons")
-          (value-case (list-get args 1)
-            ((sequence items) (sequence (copy-list items 0 (list-push (list-new value) (list-get args 0)))))
-            (else (failure "cons expects a list as its second argument")))
-          (apply-numeric-builtin name (list-get args 0) (list-get args 1))))))))))
+    (if (string=? name "not") (rt-not args)
+    (if (string=? name "car") (rt-car args)
+    (if (string=? name "cdr") (rt-cdr args)
+    (if (string=? name "cons") (rt-cons args)
+      (rt-binary name args)))))))))
+
+; Each builtin apply-builtin dispatches to, as its own function: compiled Wisp calls them
+; directly (wisp_emit), so a package keeps only the builtins it names.
+(fn rt-list ((args (list value))) value (sequence args))
+(fn rt-not ((args (list value))) value
+  (if (i32.ne (list-len args) 1) (failure "not expects one argument")
+    (boolean (i32.eq (truthy? (list-get args 0)) 0))))
+(fn rt-car ((args (list value))) value (car-cdr 1 args))
+(fn rt-cdr ((args (list value))) value (car-cdr 0 args))
+(fn car-cdr ((car? s32) (args (list value))) value
+  (if (i32.ne (list-len args) 1) (failure "car/cdr expects one argument")
+    (value-case (list-get args 0)
+      ((sequence items)
+        (if (i32.eq (list-len items) 0) (failure "car/cdr expects a nonempty list")
+          (if car? (list-get items 0)
+            (sequence (copy-list items 1 (list-new value))))))
+      ; A typed list's cdr keeps its element type, so a walk over (list u8)
+      ; bytes stays a byte list all the way down.
+      ((typed-list element items)
+        (if (i32.eq (list-len items) 0) (failure "car/cdr expects a nonempty list")
+          (if car? (list-get items 0)
+            (typed-list element (copy-list items 1 (list-new value))))))
+      ((bytes b)
+        (if (i32.eq (bytes-len b) 0) (failure "car/cdr expects a nonempty list")
+          (if car? (bytes-ref b 0) (bytes (bytes-from b 1)))))
+      (else (failure "car/cdr expects a list")))))
+(fn rt-cons ((args (list value))) value
+  (if (i32.ne (list-len args) 2) (failure "expected two arguments")
+    (value-case (list-get args 1)
+      ((sequence items) (sequence (copy-list items 0 (list-push (list-new value) (list-get args 0)))))
+      (else (failure "cons expects a list as its second argument")))))
+; + - * / = and the comparisons
+(fn rt-binary ((name string) (args (list value))) value
+  (if (i32.ne (list-len args) 2) (failure "expected two arguments")
+    (apply-numeric-builtin name (list-get args 0) (list-get args 1))))
 
 ; (from evaluator.wisp)
 (fn apply-list-query ((name string) (args (list value))) value

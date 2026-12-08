@@ -621,3 +621,101 @@ fn m2_compiled_export_refuses_malformed_input() {
         assert!(pkg.call_bytes(export, &bytes) < 0, "{wrong:?}");
     }
 }
+
+/// Package sizes (run with --ignored --nocapture): a module compiled alone, as Granite writes
+/// it and after `wasm-opt -Oz` (when wasm-opt is on PATH), for the direct-builtins work: what
+/// the runtime costs a package that calls no builtin, against modules that call several.
+#[test]
+#[ignore]
+fn measure_compiled_package_sizes() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for (name, module) in [
+        ("trivial", "tests/fixtures/wisp-m2/trivial.wisp"),
+        ("contracted", "tests/fixtures/wisp-m2/contracted.wisp"),
+        (
+            "eventmodel",
+            "tests/fixtures/wisp-m2/field-104/eventmodel.wisp",
+        ),
+    ] {
+        let source = compiler::emit_wisp_module(
+            &root.join(module),
+            &[root.join("wisp")],
+            &root.join("wisp/interpreter/runtime.wisp"),
+        )
+        .expect("emit");
+        let dir = std::env::temp_dir().join(format!("wisp_size_{}_{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("program.wisp");
+        std::fs::write(&file, &source).unwrap();
+        let out = dir.join("program");
+        let wasm = std::thread::scope(|s| {
+            std::thread::Builder::new()
+                .stack_size(1 << 30)
+                .spawn_scoped(s, || {
+                    compiler::compile(&file, &out, compiler::EmitOptions::default())
+                        .expect("compile")
+                        .wasm
+                })
+                .unwrap()
+                .join()
+                .unwrap()
+        });
+        let raw = std::fs::metadata(&wasm).unwrap().len();
+        let opt = dir.join("opt.wasm");
+        let optimized = std::process::Command::new("wasm-opt")
+            .args([
+                "-Oz",
+                "--enable-tail-call",
+                "--enable-bulk-memory",
+                "--enable-multimemory",
+            ])
+            .arg(&wasm)
+            .arg("-o")
+            .arg(&opt)
+            .status()
+            .ok()
+            .filter(|s| s.success())
+            .map(|_| std::fs::metadata(&opt).unwrap().len());
+        println!("{name}: {raw} bytes, wasm-opt -Oz {optimized:?}");
+    }
+}
+
+/// Number literals compiled as the Wisp reader reads them (each answer is what the
+/// interpreter prints for the same form): suffixed integers, floats, and std/str's u64->string,
+/// whose 10u64 reached the emitter as a symbol and compiled to a builtin value.
+#[test]
+fn compiled_number_literals_are_the_readers() {
+    use pack::abi::Value;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let source = compiler::emit_wisp_module(
+        &root.join("tests/fixtures/wisp-m2/literals.wisp"),
+        &[root.join("wisp")],
+        &root.join("wisp/interpreter/runtime.wisp"),
+    )
+    .expect("emit");
+    let exports = r#"
+(fn shown ((v value)) string (begin (wisp-start) (show v)))
+(fn budget () s32 (begin (wisp-start) (global.set $wisp-steps 1000000) 0))
+(export (fn t-wide () string (begin (budget) (shown (w--literals--wide)))))
+(export (fn t-float () string (begin (budget) (shown (w--literals--float)))))
+(export (fn t-single () string (begin (budget) (shown (w--literals--single)))))
+(export (fn t-unsigned () string (begin (budget) (shown (w--literals--unsigned)))))
+(export (fn t-digits () string (begin (budget) (shown (w--literals--digits)))))
+(export (fn t-quoted () string (begin (budget) (shown (w--literals--quoted)))))
+"#;
+    let mut pkg = Package::compile(&format!("{source}\n{exports}"), "literals");
+    for (f, want) in [
+        ("t-wide", "5000000001s64"),
+        ("t-float", "5f64"),
+        ("t-single", "2.5f32"),
+        ("t-unsigned", "10u64"),
+        ("t-digits", "\"1234567890123\""),
+        ("t-quoted", "(1 10u64 2.5f64)"),
+    ] {
+        assert_eq!(
+            pkg.call(f, Value::Tuple(vec![])),
+            Value::String(want.into()),
+            "{f}"
+        );
+    }
+}
