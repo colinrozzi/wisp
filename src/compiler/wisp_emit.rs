@@ -263,16 +263,72 @@ fn granite_string(s: &str) -> String {
     out
 }
 
-/// The runtime function a builtin has of its own (runtime.wisp), when it has one.
-fn direct_builtin(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "string-len" => "rt-string-len",
-        "string=?" => "rt-string-eq",
-        "string-ref" => "rt-string-ref",
-        "substring" => "rt-substring",
-        "string-append" => "rt-string-append",
-        _ => return None,
-    })
+/// The runtime function a builtin has of its own (runtime.wisp), when it has one, as the
+/// callee to apply to the argument list: the function, then any fixed arguments before the
+/// list. Each is what `call-builtin` reaches for that name (the interpreter routes the name
+/// there too, so the code and messages are the same), and calling it directly leaves
+/// `call-builtin`'s dispatch, and every builtin the module doesn't name, out of the package.
+fn direct_builtin(name: &str) -> Option<String> {
+    let fixed = |f: &str| Some(format!("{f} {}", granite_string(name)));
+    match name {
+        "string-len" => Some("rt-string-len".into()),
+        "string=?" => Some("rt-string-eq".into()),
+        "string-ref" => Some("rt-string-ref".into()),
+        "substring" => Some("rt-substring".into()),
+        "string-append" => Some("rt-string-append".into()),
+        "string-index" => Some("apply-string-index".into()),
+        "list" => Some("rt-list".into()),
+        "not" => Some("rt-not".into()),
+        "car" => Some("rt-car".into()),
+        "cdr" => Some("rt-cdr".into()),
+        "cons" => Some("rt-cons".into()),
+        "error" => Some("apply-error".into()),
+        "length" | "null?" => fixed("apply-list-query"),
+        "+" | "-" | "*" | "/" | "=" | "<" | ">" | "<=" | ">=" => fixed("rt-binary"),
+        "list-get" | "list-push" | "list-len" | "tuple" => fixed("apply-collection"),
+        "s32" | "s64" | "f32" | "f64" | "i32.rem_s" => fixed("apply-numeric-primitive"),
+        _ => None,
+    }
+}
+
+/// Whether the Wisp reader reads `s` as a number (the runtime's numeric-token?): a digit or
+/// a dot after an optional sign, or inf, infinity or nan with an f32/f64 suffix. Granite's
+/// tokenizer reads only plain integers and the s64/f32/f64 suffixes as numbers, so a
+/// literal like `10u64` reaches the emitter as a symbol.
+fn numeric_token(s: &str) -> bool {
+    let rest = s.strip_prefix(['+', '-']).unwrap_or(s);
+    match rest.chars().next() {
+        Some(c) if c.is_ascii_digit() || c == '.' => true,
+        Some(_) => ["f32", "f64"].iter().any(|suffix| {
+            rest.strip_suffix(suffix).is_some_and(|base| {
+                ["inf", "infinity", "nan"].contains(&base.to_ascii_lowercase().as_str())
+            })
+        }),
+        None => false,
+    }
+}
+
+/// A number literal as the runtime value the Wisp reader gives for it: a plain s32 directly,
+/// anything else (a suffix, a float) through the runtime's own reader, read-number, so the
+/// value (and any error) is the interpreter's.
+fn number_literal(e: &SExpr) -> Option<String> {
+    match e {
+        SExpr::Int { value, ty, .. } => Some(match ty {
+            Type::S32 if *value >= i32::MIN as i64 && *value <= i32::MAX as i64 => {
+                format!("(integer {value})")
+            }
+            Type::S64 => format!("(read-number \"{value}s64\")"),
+            _ => format!("(read-number \"{value}\")"),
+        }),
+        SExpr::Float { value, ty, .. } => {
+            let suffix = if *ty == Type::F32 { "f32" } else { "" };
+            Some(format!("(read-number \"{value:?}{suffix}\")"))
+        }
+        SExpr::Sym(s, _) if numeric_token(s) => {
+            Some(format!("(read-number {})", granite_string(s)))
+        }
+        _ => None,
+    }
 }
 
 /// What a name at top level is.
@@ -348,6 +404,8 @@ struct Emitter {
     lifted: Vec<String>,
     /// per module name: the record names it can use (its own and its requires' provided)
     records: BTreeMap<String, BTreeSet<String>>,
+    /// the builtin names the program uses as values, which `wisp-builtin` calls
+    builtin_values: BTreeSet<String>,
     next_id: usize,
     next_var: usize,
     module: String,
@@ -414,6 +472,9 @@ impl Emitter {
     }
 
     fn quote(e: &SExpr) -> Result<String, String> {
+        if let Some(n) = number_literal(e) {
+            return Ok(n);
+        }
         Ok(match e {
             SExpr::Sym(s, _) => match s.as_str() {
                 "true" => "(boolean 1)".into(),
@@ -431,15 +492,10 @@ impl Emitter {
     }
 
     fn expr(&mut self, e: &SExpr, locals: &[Local]) -> Result<String, String> {
+        if let Some(n) = number_literal(e) {
+            return Ok(n);
+        }
         match e {
-            SExpr::Int { value, .. } => {
-                if *value < i32::MIN as i64 || *value > i32::MAX as i64 {
-                    return Err(format!(
-                        "integer {value} needs s64, not in the compiled subset yet"
-                    ));
-                }
-                Ok(format!("(integer {value})"))
-            }
             SExpr::Str(s, _) => Ok(format!("(text {})", granite_string(s))),
             SExpr::Sym(s, _) => self.var(s, locals),
             SExpr::List(v, _) if v.is_empty() => Err("() can't be evaluated".into()),
@@ -471,7 +527,10 @@ impl Emitter {
             Some(Global::Field { name, id, index }) => {
                 format!("(field-reader {} ({id}) {index})", granite_string(&name))
             }
-            None => format!("(builtin {})", granite_string(s)),
+            None => {
+                self.builtin_values.insert(s.to_string());
+                format!("(builtin {})", granite_string(s))
+            }
         })
     }
 
@@ -514,7 +573,7 @@ impl Emitter {
                 // is called directly (the interpreter routes its name there too, so the
                 // code and messages are the same); any other goes by name.
                 if let Some(direct) = direct_builtin(h) {
-                    return self.with_args(&v[1..], locals, |_, names| {
+                    return self.with_args(&v[1..], locals, move |_, names| {
                         format!("({direct} {})", Self::list_of(&names))
                     });
                 }
@@ -899,6 +958,7 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
         imports: BTreeMap::new(),
         lifted: vec![],
         records: BTreeMap::new(),
+        builtin_values: BTreeSet::new(),
         next_id: 0,
         next_var: 0,
         module: String::new(),
@@ -1118,8 +1178,32 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
     out.push_str(&format!(
         "(fn wisp-dispatch ((id s32) (cap (list value)) (args (list value))) value\n  {dispatch})\n\n"
     ));
+    // a builtin used as a value: only the names the program makes one of, each called as a
+    // call naming it would be; call-builtin only for a name with no function of its own
+    let mut fallback = "(failure (string-append \"unbound symbol: \" name))".to_string();
+    if em
+        .builtin_values
+        .iter()
+        .any(|n| direct_builtin(n).is_none())
+    {
+        fallback = "(call-builtin name args)".into();
+    }
+    let mut builtins = fallback;
+    for n in em.builtin_values.iter().rev() {
+        let call = match direct_builtin(n) {
+            Some(direct) => format!("({direct} args)"),
+            None => "(call-builtin name args)".into(),
+        };
+        builtins = format!(
+            "(if (string=? name {}) {call} {builtins})",
+            granite_string(n)
+        );
+    }
+    out.push_str(&format!(
+        "(fn wisp-builtin ((name string) (args (list value))) value\n  {builtins})\n\n"
+    ));
     out.push_str(
-        "(fn wisp-call ((f value) (args (list value))) value\n  (value-case f\n    ((closure cap body ignored-env home)\n      (value-case body\n        ((integer id) (wisp-dispatch id cap args))\n        (else (failure \"value is not callable\"))))\n    ((builtin name) (call-builtin name args))\n    ((constructor name id case-name types) (apply-constructor name id case-name types args))\n    ((field-reader name id index) (apply-field name id index args))\n    (else (failure \"value is not callable\"))))\n",
+        "(fn wisp-call ((f value) (args (list value))) value\n  (value-case f\n    ((closure cap body ignored-env home)\n      (value-case body\n        ((integer id) (wisp-dispatch id cap args))\n        (else (failure \"value is not callable\"))))\n    ((builtin name) (wisp-builtin name args))\n    ((constructor name id case-name types) (apply-constructor name id case-name types args))\n    ((field-reader name id index) (apply-field name id index args))\n    (else (failure \"value is not callable\"))))\n",
     );
     // the package's interface: the entry module's contracted provides, as typed exports
     if let Some(entry_module) = modules.last().filter(|m| !m.contracts.is_empty()) {
