@@ -1417,10 +1417,11 @@ fn compiled_store_admits_as_the_interpreter_does() {
     eprintln!("{} cases, {} admitted", cases.len(), admitted.len());
 }
 
-/// A bundle never runs two copies of a module's state (lux, tova, ilse, ivo): a module with a
-/// vector or map at top level, embedded in a compiled package, is refused when the bundle
-/// also loads it interpreted or embeds it in a second package. A stateless module may be
-/// shared (it is the same in any number of copies).
+/// A bundle never runs two copies of a module's state (lux, tova, ilse, ivo): a module that
+/// may keep state (any non-lambda define beyond literals and pure builtins: a vector, a
+/// hash-map, a helper's result, a closure over one), embedded in a compiled package, is
+/// refused when the bundle also loads it interpreted or embeds it in a second package. A
+/// stateless module may be shared (it is the same in any number of copies).
 #[test]
 fn a_bundle_never_runs_two_copies_of_a_modules_state() {
     use wisp_interpreter_actor::bundle::{CompiledModule, Shape};
@@ -1474,6 +1475,48 @@ fn a_bundle_never_runs_two_copies_of_a_modules_state() {
         why.contains("app/main.wisp requires st, which the compiled package user embeds"),
         "{why}"
     );
+    // state from any constructor or a helper counts too (lux, ivo): a module is stateless
+    // only if its non-lambda defines are literals or pure builtins over them
+    for (name, define) in [
+        ("hm", "(define T (hash-map))"),
+        ("mv", "(define T (make-vector 2 0))"),
+        (
+            "helper",
+            "(define fresh (lambda () (vector 0))) (define T (fresh))",
+        ),
+        (
+            "closure",
+            "(define peek-t (let (T (hash-map)) (lambda () T)))",
+        ),
+    ] {
+        let mut s2 = sources.clone();
+        s2.insert(
+            format!("app/{name}.wisp"),
+            format!("(module {name} (provide (contract-out (one (-> s32)))) {define} (define one (lambda () 1)))"),
+        );
+        s2.insert(
+            format!("app/use-{name}.wisp"),
+            format!("(module use-{name} (provide (contract-out (uses (-> s32)))) (require {name} \"./{name}.wisp\") (define uses (lambda () (one))))"),
+        );
+        s2.insert(
+            "app/main.wisp".into(),
+            format!(
+                "(require {name} \"./{name}.wisp\")\n(require use-{name} \"./use-{name}.wisp\")\n"
+            ),
+        );
+        let mut shape = Shape::whole();
+        shape.compile = vec![CompiledModule::parse(&format!("app/use-{name}.wisp"))];
+        let why = wisp_interpreter_actor::bundle::build_built_in(&s2, &dir.join(name), &shape)
+            .map(|_| ())
+            .map_err(|e| format!("{e:#}"))
+            .unwrap_err();
+        assert!(
+            why.contains(&format!(
+                "app/main.wisp requires {name}, which the compiled package use-{name} embeds"
+            )),
+            "{name}: {why}"
+        );
+    }
     // embedded in two packages: refused
     let why = build(
         "(require user \"./user.wisp\")\n(require user2 \"./user2.wisp\")\n",
@@ -1482,7 +1525,8 @@ fn a_bundle_never_runs_two_copies_of_a_modules_state() {
     )
     .unwrap_err();
     assert!(
-        why.contains("module st keeps state") && why.contains("embedded in two compiled packages"),
+        why.contains("module st may keep state")
+            && why.contains("embedded in two compiled packages"),
         "{why}"
     );
     // a stateless module shared the same way: allowed

@@ -345,8 +345,8 @@ fn compile_modules(
     Ok((shape, packages))
 }
 
-/// Refuse a bundle that would run two copies of a module's state: a module that keeps state
-/// (a vector or map at top level) embedded in a package and also loaded interpreted (a bundle
+/// Refuse a bundle that would run two copies of a module's state: a module that may keep
+/// state (`WispModule::stateful`) embedded in a package and also loaded interpreted (a bundle
 /// file that isn't in a package requires it), or embedded in two packages. Each copy would
 /// have its own state, and code using one never sees the other's (field's node: paths.wisp's
 /// store directory, set by node.wisp interpreted, unseen by a compiled store). A module
@@ -376,7 +376,7 @@ fn refuse_shared_state(
                 && other != p.module
             {
                 bail!(
-                    "module {} keeps state (a vector or map at top level) and is embedded in two compiled packages, {other} and {}: each would have its own copy",
+                    "module {} may keep state (a top-level define beyond literals and pure builtins) and is embedded in two compiled packages, {other} and {}: each would have its own copy",
                     e.name,
                     p.module
                 );
@@ -394,7 +394,7 @@ fn refuse_shared_state(
                 .collect();
             if let Some(package) = stateful.get(&name) {
                 bail!(
-                    "{file} requires {name}, which the compiled package {package} embeds; {name} keeps state (a vector or map at top level), so the bundle would run two copies of it. Compile {name}'s interpreted users too, or don't compile {package}"
+                    "{file} requires {name}, which the compiled package {package} embeds; {name} may keep state (a top-level define beyond literals and pure builtins), so the bundle would run two copies of it. Compile {name}'s interpreted users too, or don't compile {package}"
                 );
             }
         }

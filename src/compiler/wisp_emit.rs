@@ -42,23 +42,76 @@ pub(crate) struct WispModule {
 }
 
 impl WispModule {
-    /// Whether the module keeps state: a top-level define that isn't a lambda and builds a
-    /// vector or a map. Wisp has no set!, so a vector or a map is the only state a module can
-    /// hold; a module without one is the same however many copies of it run (a bundle may
-    /// embed it in a package and also load it interpreted), and one with one is not.
+    /// Whether the module may keep state. Wisp has no set!, so state is a vector or map a
+    /// top-level define holds (hash-map, make-vector, list->vector, vector-copy, ... or a
+    /// helper that returns one). A module is stateless only if every top-level define is a
+    /// lambda, or a literal, a name, or known-pure builtins and forms over those (stateless()
+    /// below); anything else counts as stateful (lux, ivo). A false positive refuses a bundle
+    /// by name; a false negative would run two copies of its state silently.
     pub fn stateful(&self) -> bool {
-        fn builds(e: &SExpr) -> bool {
-            match e {
-                SExpr::List(v, _) => {
-                    matches!(v.first().and_then(sym), Some("vector" | "map"))
-                        || v.iter().any(builds)
-                }
-                _ => false,
-            }
-        }
         self.defines.iter().any(|(_, v)| {
-            items(v).and_then(|f| f.first()).and_then(sym) != Some("lambda") && builds(v)
+            items(v).and_then(|f| f.first()).and_then(sym) != Some("lambda") && !pure(v)
         })
+    }
+}
+
+/// Builtins that return a fresh immutable value from their arguments: strings, numbers,
+/// immutable lists. Nothing that makes a vector, a map or calls a host.
+const PURE_BUILTINS: &[&str] = &[
+    "string-ref",
+    "string-append",
+    "substring",
+    "string-len",
+    "string=?",
+    "string-index",
+    "number->string",
+    "string->number",
+    "+",
+    "-",
+    "*",
+    "/",
+    "=",
+    "<",
+    ">",
+    "<=",
+    ">=",
+    "not",
+    "list",
+    "cons",
+    "car",
+    "cdr",
+    "length",
+    "null?",
+    "list-get",
+    "list-len",
+    "list-new",
+    "list-push",
+    "s32",
+    "s64",
+    "u8",
+    "u64",
+    "f32",
+    "f64",
+];
+
+/// A define's value made only of literals, names and pure builtins and forms over those.
+fn pure(e: &SExpr) -> bool {
+    match e {
+        SExpr::Int { .. } | SExpr::Float { .. } | SExpr::Str(..) | SExpr::Sym(..) => true,
+        SExpr::List(v, _) => match v.first().and_then(sym) {
+            Some("quote") => true,
+            Some("if" | "begin" | "and" | "or" | "cond") => v[1..].iter().all(|x| match x {
+                SExpr::List(c, _) if sym(&v[0]) == Some("cond") => c.iter().all(pure),
+                x => pure(x),
+            }),
+            Some("let") => {
+                let binding = v.get(1).and_then(items);
+                binding.is_some_and(|b| b.iter().skip(1).all(pure)) && v[2..].iter().all(pure)
+            }
+            Some(h) if PURE_BUILTINS.contains(&h) => v[1..].iter().all(pure),
+            _ => false,
+        },
+        _ => false,
     }
 }
 
