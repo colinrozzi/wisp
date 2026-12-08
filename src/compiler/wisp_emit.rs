@@ -37,6 +37,82 @@ pub(crate) struct WispModule {
     pub defines: Vec<(String, SExpr)>,
     /// `(record NAME (field type) ...)`: the name and its fields, in order
     pub records: Vec<(String, Vec<(String, SExpr)>)>,
+    /// the file it was read from
+    pub path: PathBuf,
+}
+
+impl WispModule {
+    /// Whether the module may keep state. Wisp has no set!, so state is a vector or map a
+    /// top-level define holds (hash-map, make-vector, list->vector, vector-copy, ... or a
+    /// helper that returns one). A module is stateless only if every top-level define is a
+    /// lambda, or a literal, a name, or known-pure builtins and forms over those (stateless()
+    /// below); anything else counts as stateful (lux, ivo). A false positive refuses a bundle
+    /// by name; a false negative would run two copies of its state silently.
+    pub fn stateful(&self) -> bool {
+        self.defines.iter().any(|(_, v)| {
+            items(v).and_then(|f| f.first()).and_then(sym) != Some("lambda") && !pure(v)
+        })
+    }
+}
+
+/// Builtins that return a fresh immutable value from their arguments: strings, numbers,
+/// immutable lists. Nothing that makes a vector, a map or calls a host.
+const PURE_BUILTINS: &[&str] = &[
+    "string-ref",
+    "string-append",
+    "substring",
+    "string-len",
+    "string=?",
+    "string-index",
+    "number->string",
+    "string->number",
+    "+",
+    "-",
+    "*",
+    "/",
+    "=",
+    "<",
+    ">",
+    "<=",
+    ">=",
+    "not",
+    "list",
+    "cons",
+    "car",
+    "cdr",
+    "length",
+    "null?",
+    "list-get",
+    "list-len",
+    "list-new",
+    "list-push",
+    "s32",
+    "s64",
+    "u8",
+    "u64",
+    "f32",
+    "f64",
+];
+
+/// A define's value made only of literals, names and pure builtins and forms over those.
+fn pure(e: &SExpr) -> bool {
+    match e {
+        SExpr::Int { .. } | SExpr::Float { .. } | SExpr::Str(..) | SExpr::Sym(..) => true,
+        SExpr::List(v, _) => match v.first().and_then(sym) {
+            Some("quote") => true,
+            Some("if" | "begin" | "and" | "or" | "cond") => v[1..].iter().all(|x| match x {
+                SExpr::List(c, _) if sym(&v[0]) == Some("cond") => c.iter().all(pure),
+                x => pure(x),
+            }),
+            Some("let") => {
+                let binding = v.get(1).and_then(items);
+                binding.is_some_and(|b| b.iter().skip(1).all(pure)) && v[2..].iter().all(pure)
+            }
+            Some(h) if PURE_BUILTINS.contains(&h) => v[1..].iter().all(pure),
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 /// Read a Wisp source file into its top-level forms.
@@ -93,6 +169,7 @@ pub(crate) fn read_module(path: &Path, roots: &[PathBuf]) -> Result<WispModule, 
         requires: vec![],
         defines: vec![],
         records: vec![],
+        path: path.to_path_buf(),
     };
     for form in &parts[2..] {
         let f = items(form).ok_or_else(|| format!("{}: a bare atom at top level", m.name))?;

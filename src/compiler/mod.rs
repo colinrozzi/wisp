@@ -52,6 +52,17 @@ pub struct WispPackage {
     /// the records its contracts name that a module it requires declares: declared where
     /// it is registered, so a value of one has a type there, but not provided
     pub types: Vec<String>,
+    /// the modules it embeds (everything the entry requires, transitively; not the entry)
+    pub embedded: Vec<EmbeddedModule>,
+}
+
+/// A module a package embeds: its name, its file, and whether it keeps state (a vector or
+/// map at top level, `WispModule::stateful`). A bundle that also loads a stateful one
+/// interpreted, or embeds it in a second package, would run two copies of its state.
+pub struct EmbeddedModule {
+    pub name: String,
+    pub path: std::path::PathBuf,
+    pub stateful: bool,
 }
 
 /// Compile `entry` for a bundle (see [`WispPackage`]).
@@ -106,7 +117,17 @@ pub fn wisp_package(
         }
         types.push(seq(form));
     }
+    let embedded = wisp_emit::load_modules(entry, roots)?
+        .into_iter()
+        .filter(|d| d.name != m.name)
+        .map(|d| EmbeddedModule {
+            stateful: d.stateful(),
+            name: d.name,
+            path: d.path,
+        })
+        .collect();
     Ok(WispPackage {
+        embedded,
         records,
         types,
         source,

@@ -274,6 +274,8 @@ fn compile_modules(
                 .map_err(|e| anyhow::anyhow!("compiling {}: {e}", module.path))?,
         );
     }
+    let entries: Vec<String> = shape.compile.iter().map(|m| m.path.clone()).collect();
+    refuse_shared_state(&emitted, &entries, sources, &src, scratch)?;
     std::fs::write(
         scratch.join("interpreter/compiled.wisp"),
         granite::compiler::compiled_wisp_file(&emitted),
@@ -341,6 +343,63 @@ fn compile_modules(
         });
     }
     Ok((shape, packages))
+}
+
+/// Refuse a bundle that would run two copies of a module's state: a module that may keep
+/// state (`WispModule::stateful`) embedded in a package and also loaded interpreted (a bundle
+/// file that isn't in a package requires it), or embedded in two packages. Each copy would
+/// have its own state, and code using one never sees the other's (field's node: paths.wisp's
+/// store directory, set by node.wisp interpreted, unseen by a compiled store). A module
+/// without state is the same in any number of copies, so it may be shared.
+fn refuse_shared_state(
+    packages: &[granite::compiler::WispPackage],
+    entries: &[String],
+    sources: &BTreeMap<String, String>,
+    src: &Path,
+    scratch: &Path,
+) -> Result<()> {
+    let rel = |p: &Path| -> String {
+        p.strip_prefix(src)
+            .or_else(|_| p.strip_prefix(scratch))
+            .unwrap_or(p)
+            .to_string_lossy()
+            .into_owned()
+    };
+    // every file a package holds, and which package holds each stateful module
+    let mut in_packages: std::collections::BTreeSet<String> = Default::default();
+    let mut stateful: BTreeMap<String, String> = BTreeMap::new();
+    for p in packages {
+        for e in &p.embedded {
+            in_packages.insert(rel(&e.path));
+            if e.stateful
+                && let Some(other) = stateful.insert(e.name.clone(), p.module.clone())
+                && other != p.module
+            {
+                bail!(
+                    "module {} may keep state (a top-level define beyond literals and pure builtins) and is embedded in two compiled packages, {other} and {}: each would have its own copy",
+                    e.name,
+                    p.module
+                );
+            }
+        }
+    }
+    in_packages.extend(entries.iter().cloned());
+    // a file loaded interpreted that requires one of them
+    for (file, text) in sources.iter().filter(|(k, _)| !in_packages.contains(*k)) {
+        for part in text.split("(require").skip(1) {
+            let name: String = part
+                .trim_start()
+                .chars()
+                .take_while(|c| !c.is_whitespace() && *c != '(' && *c != ')' && *c != '"')
+                .collect();
+            if let Some(package) = stateful.get(&name) {
+                bail!(
+                    "{file} requires {name}, which the compiled package {package} embeds; {name} may keep state (a top-level define beyond literals and pure builtins), so the bundle would run two copies of it. Compile {name}'s interpreted users too, or don't compile {package}"
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The host interfaces a compiled package imports: every import's module but
