@@ -560,6 +560,15 @@ const SPECIAL: &[&str] = &[
 
 /// The types a record field or `(list-new T)` may name: the interpreter's known-type?,
 /// with `records` the record names in scope.
+/// The names a type is made of: `(list (option page))` -> page.
+fn type_symbols(t: &SExpr, out: &mut Vec<String>) {
+    match t {
+        SExpr::Sym(s, _) => out.push(s.clone()),
+        SExpr::List(v, _) => v.iter().skip(1).for_each(|x| type_symbols(x, out)),
+        _ => {}
+    }
+}
+
 fn check_type(t: &SExpr, records: &BTreeSet<String>) -> Result<(), String> {
     match t {
         SExpr::Sym(s, _) => {
@@ -906,9 +915,26 @@ impl Emitter {
                 let records = self.records.get(&self.module).cloned().unwrap_or_default();
                 check_type(&v[1], &records)?;
                 let t = Self::quote(&v[1])?;
-                Ok(format!(
+                let mut out = format!(
                     "(if (i32.eq (known-type? {t} \"\") 0) (failure \"unsupported element or payload type\") (typed-list {t} (list-new value)))"
-                ))
+                );
+                // a record enters the runtime's types on first use (record_id_fn), and
+                // known-type? looks there: so enter each record the type names first, or a
+                // (list-new seen-entry) before any seen-entry is made fails (the interpreter
+                // declares a module's records as it loads it)
+                let mut names = Vec::new();
+                type_symbols(&v[1], &mut names);
+                for name in names.iter().rev() {
+                    let found = match self.lookup_global(name) {
+                        Some(g) => Some(g),
+                        None => self.host_record_global(name),
+                    };
+                    if let Some(Global::Ctor { id, .. }) = found {
+                        out =
+                            format!("(if (i32.lt_s ({id}) 0) (failure \"no record type\") {out})");
+                    }
+                }
+                Ok(out)
             }
             "match" => self.matching(v, locals),
             _ => unreachable!(),
@@ -1353,7 +1379,7 @@ pub(crate) fn emit_wisp_shared(
         "; the runtime's tables, set up once by every export before it runs (the interpreter's\n; ensure-started)\n(global $wisp-started s32 mut 0)\n(fn wisp-start () s32\n  (if (global.get $wisp-started) 0\n    (begin\n      (global.set $types (list-new named-type))\n      (global.set $instances (list-new trait-implementation))\n      (global.set $wisp-started 1)\n      0)))\n\n; the step budget: an export sets it, every compiled function entry spends one\n(global $wisp-steps s32 mut 0)\n(fn wisp-out-of-steps () s32\n  (if (i32.le_s (global.get $wisp-steps) 0) 1\n    (begin (global.set $wisp-steps (i32.sub (global.get $wisp-steps) 1)) 0)))\n\n",
     );
     out.push_str(MATCH_SUPPORT);
-    // every value define, in module and source order (wisp-init)
+    // every value define, in module and source order (each module's start, wisp-init--<m>)
     let mut value_defines: Vec<(String, String)> = Vec::new();
     for m in &modules {
         for (rname, fields) in &m.records {
@@ -1429,31 +1455,51 @@ pub(crate) fn emit_wisp_shared(
             }
         }
     }
-    // the package's start: every value define, in module and source order, as the interpreter
-    // evaluates them when it loads the modules, so a define with an effect (an fs-mkdir, a
-    // key-new) runs, and in order (lux). Each is then kept (the nullary fn above). Every export
-    // calls this first, under its budget; the first call does it, once. Like a load, it stops
-    // at the first define that fails, and that failure is the package's for good: every export
-    // answers it (fail closed, as the interpreter's require fails and nothing of the module
-    // runs; lux). The result reads as a failure until the start finishes, so a trap partway
-    // (stack exhaustion, out of memory) leaves the package failed closed too (ivo).
-    let mut init = String::from("(nil)");
-    for (g, module) in value_defines.iter().rev() {
-        let v = format!("v-{g}");
-        // failed? and a helper, not value-case: a value-case's else stands for every other
-        // case of value, so nesting the rest of the start under it copied it at each level
-        // (the compile of a module with six defines took the compiler past 10 GB)
-        init = format!(
-            "(let ({v} ({g}))\n        (if (failed? {v}) (wisp-load-failed {} {v})\n          {init}))",
-            granite_string(&format!("cannot load module {module}: "))
-        );
-    }
+    // each module's start: the starts of the modules it requires, then its own value defines
+    // in source order, as the interpreter evaluates them when it loads the module, so a define
+    // with an effect (an fs-mkdir, a key-new) runs, and in order (lux). Each is then kept (the
+    // nullary fn above). An export calls its own module's start first, under its budget; the
+    // first call does it, once. So a module's top level runs no earlier than the interpreter
+    // would run it: a shared module's export (paths' field-dir-set!, called by the start file)
+    // runs paths' start, not the store's, whose (fpath "ids") would lock the directory before
+    // the start file sets it (ivo). Like a load, a start stops at the first define that fails,
+    // and that failure is the module's for good: every export answers it (fail closed, as the
+    // interpreter's require fails and nothing of the module runs; lux). The result reads as a
+    // failure until the start finishes, so a trap partway (stack exhaustion, out of memory)
+    // leaves it failed closed too (ivo).
     out.push_str(
         "; a define's failure, as the package's: the module it is in, and why\n(fn wisp-load-failed ((prefix string) (v value)) value\n  (value-case v ((failure why) (failure (string-append prefix why))) (else v)))\n\n",
     );
-    out.push_str(&format!(
-        "(global $wisp-inited s32 mut 0)\n(global $wisp-init-result value mut 0)\n(fn wisp-init () value\n  (if (global.get $wisp-inited) (global.get $wisp-init-result)\n    (begin\n      (global.set $wisp-inited 1)\n      (global.set $wisp-init-result (failure \"package start did not finish\"))\n      (let (r {init})\n        (begin (global.set $wisp-init-result r) r)))))\n\n"
-    ));
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    for m in &modules {
+        let mut init = String::from("(nil)");
+        for (g, _) in value_defines
+            .iter()
+            .rev()
+            .filter(|(_, module)| *module == m.name)
+        {
+            let v = format!("v-{g}");
+            // failed? and a helper, not value-case: a value-case's else stands for every
+            // other case of value, so nesting the rest of the start under it copied it at
+            // each level (the compile of a module with six defines took the compiler past 10 GB)
+            init = format!(
+                "(let ({v} ({g}))\n        (if (failed? {v}) (wisp-load-failed {} {v})\n          {init}))",
+                granite_string(&format!("cannot load module {}: ", m.name))
+            );
+        }
+        for r in m.requires.iter().rev() {
+            if let Some(d) = modules.iter().find(|d| canon(&d.path) == canon(r)) {
+                let id = super::wisp_contract::module_ident(&d.name);
+                init = format!(
+                    "(let (r-{id} (wisp-init--{id}))\n        (if (failed? r-{id}) r-{id}\n          {init}))"
+                );
+            }
+        }
+        let id = super::wisp_contract::module_ident(&m.name);
+        out.push_str(&format!(
+            "(global $wisp-inited--{id} s32 mut 0)\n(global $wisp-init-result--{id} value mut 0)\n(fn wisp-init--{id} () value\n  (if (global.get $wisp-inited--{id}) (global.get $wisp-init-result--{id})\n    (begin\n      (global.set $wisp-inited--{id} 1)\n      (global.set $wisp-init-result--{id} (failure \"package start did not finish\"))\n      (let (r {init})\n        (begin (global.set $wisp-init-result--{id} r) r)))))\n\n"
+        ));
+    }
     let mut all = adapters;
     all.append(&mut em.lifted);
     for f in &all {

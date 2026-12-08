@@ -1437,11 +1437,14 @@ fn a_bundle_runs_one_copy_of_a_modules_state() {
     for (path, text) in [
         (
             "app/st.wisp",
-            "(module st (provide (contract-out (st-set! (-> s32 s32)) (st-get (-> s32)))) (define S (vector 0)) (define st-set! (lambda (n) (begin (vector-set! S 0 n) n))) (define st-get (lambda () (vector-ref S 0))))",
+            // like field's paths: set once, before first use; a set after use is refused
+            "(module st (provide (contract-out (st-set! (-> s32 s32)) (st-get (-> s32)))) (define S (vector 0 0)) (define st-set! (lambda (n) (if (= (vector-ref S 1) 1) -1 (begin (vector-set! S 0 n) n)))) (define st-get (lambda () (begin (vector-set! S 1 1) (vector-ref S 0)))))",
         ),
         (
             "app/user.wisp",
-            "(module user (provide (contract-out (peek (-> s32)))) (require st \"./st.wisp\") (define peek (lambda () (st-get))))",
+            // AT reads st at user's start, as field's store names (fpath "ids") as it loads;
+            // fresh makes a list of a record before any of it exists
+            "(module user (provide r (contract-out (peek (-> s32)) (at-load (-> s32)) (fresh (-> (list r))))) (require st \"./st.wisp\") (record r (a s32)) (define AT (st-get)) (define peek (lambda () (st-get))) (define at-load (lambda () AT)) (define fresh (lambda () (list-new r))))",
         ),
         (
             "app/user2.wisp",
@@ -1556,8 +1559,9 @@ fn a_bundle_runs_one_copy_of_a_modules_state() {
         "stateless",
     )
     .unwrap();
-    // one copy: main sets st's state interpreted, at load, before user is first called (ivo,
-    // ilse: the package's start runs on that first call), and user's package reads it
+    // one copy: main sets st's state interpreted, at load, before user is first called, and
+    // user's package reads it. Each module's start runs on its own first call (ivo, ilse):
+    // st-set! runs st's, not user's, whose AT would use st first and lock it
     let package = build(
         "(require st \"./st.wisp\")\n(define set (st-set! 7))\n(require user \"./user.wisp\")\n(define booted (peek))\n",
         &["app/user.wisp"],
@@ -1588,8 +1592,14 @@ fn a_bundle_runs_one_copy_of_a_modules_state() {
         ),
     );
     daemon.until("one", "running", |row| row[1] == "running");
+    assert_eq!(daemon.ok(&["eval", "one", "set"]), "7");
     assert_eq!(daemon.ok(&["eval", "one", "booted"]), "7");
-    assert_eq!(daemon.ok(&["eval", "one", "(st-set! 9)"]), "9");
-    assert_eq!(daemon.ok(&["eval", "one", "(peek)"]), "9");
-    assert_eq!(daemon.ok(&["eval", "one", "(st-get)"]), "9");
+    assert_eq!(daemon.ok(&["eval", "one", "(at-load)"]), "7");
+    // a set after use is refused, by the one copy both sides use
+    assert_eq!(daemon.ok(&["eval", "one", "(st-set! 9)"]), "-1");
+    assert_eq!(daemon.ok(&["eval", "one", "(peek)"]), "7");
+    assert_eq!(daemon.ok(&["eval", "one", "(st-get)"]), "7");
+    // a (list-new r) before any r exists
+    let fresh = daemon.cli(&["eval", "one", "(length (fresh))"]);
+    assert_eq!(text(&fresh.stdout).trim(), "0", "{}", text(&fresh.stderr));
 }
