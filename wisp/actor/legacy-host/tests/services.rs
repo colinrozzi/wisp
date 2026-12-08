@@ -1568,6 +1568,30 @@ fn a_bundle_runs_one_copy_of_a_modules_state() {
         "one",
     )
     .unwrap();
+    // the shared module's exports stay inside the actor (lux): the package exports exactly
+    // what the same bundle built interpreted does
+    let (imports, exports) = wasm_names(&std::fs::read(&package).unwrap());
+    assert!(
+        !imports.iter().any(|i| i.starts_with("wisp:module/")),
+        "the shared module's interface is linked, not imported: {imports:?}"
+    );
+    let plain = {
+        let mut s = sources.clone();
+        s.insert(
+            "app/main.wisp".into(),
+            "(require st \"./st.wisp\")\n(define set (st-set! 7))\n(require user \"./user.wisp\")\n(define booted (peek))\n".into(),
+        );
+        wisp_interpreter_actor::bundle::build_built_in(&s, &dir.join("plain"), &Shape::whole())
+            .unwrap()
+    };
+    let (_, plain_exports) = wasm_names(&std::fs::read(&plain).unwrap());
+    let (mut got, mut want) = (exports, plain_exports);
+    got.sort();
+    want.sort();
+    assert_eq!(
+        got, want,
+        "the compiled bundle's exports are the actor's own"
+    );
     // and a bundle where nothing requires st, so user's package keeps it unshared: a source
     // read at run time (which the bundle couldn't plan for) can't load a second copy
     // (without user2.wisp: any bundle file may be loaded interpreted, so one that requires st
