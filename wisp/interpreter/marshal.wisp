@@ -749,7 +749,7 @@
         (let (schema (build-schema names values 0 (list-new value)))
           (begin
             (global.set $types (list-push (global.get $types) (named-type name id 0 schema)))
-            (add-accessors name id schema 0)
+            (record-registered name id schema)
             id))))))
 
 ; Record node (0x09): [name][field_count][field-names][child-indices].

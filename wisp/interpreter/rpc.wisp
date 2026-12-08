@@ -276,35 +276,10 @@
 (import wisp-chain tail ((actor string) (n s32)) (result (list chain-event) string))
 (import wisp-chain verify ((actor string)) (result chain-check string))
 
-; theater:simple/keys (theater#277): keys the daemon holds, in the [keys] directory; a
-; session names them and never sees one. Which it may use is its manifest's keys block.
-(import theater:simple/keys key-new ((name string)) (result string string))
-(import theater:simple/keys public ((name string)) (result string string))
-(import theater:simple/keys sign ((name string) (data (list u8))) (result string string))
-(import theater:simple/keys list () (result (list string) string))
-(import theater:simple/keys p256-key-new ((name string)) (result string string))
-(import theater:simple/keys p256-public ((name string)) (result string string))
-(import theater:simple/keys p256-sign ((name string) (data (list u8))) (result (list u8) string))
-(import theater:simple/keys webpush-encrypt ((p256dh string) (auth string) (payload (list u8))) (result (list u8) string))
-(import theater:simple/keys x25519-key-new ((name string)) (result string string))
-(import theater:simple/keys x25519-public ((name string)) (result string string))
-(import theater:simple/keys seal ((recipient string) (plaintext (list u8))) (result (list u8) string))
-(import theater:simple/keys open ((name string) (sealed (list u8))) (result (list u8) string))
-(import theater:simple/keys totp-check ((name string) (code string)) (result u64 string))
+(include "host-keys.wisp")
 ; theater:simple/random: the OS's randomness (getrandom)
 (import theater:simple/random random-bytes ((len u32)) (result (list u8) string))
-; granite-crypto (github.com/colinrozzi/granite-crypto, pinned in
-; wisp/actor/granite-crypto.toml): composed into this module at build time
-; (legacy-host/src/granite_crypto.rs), so these are internal calls, never host calls,
-; and the built actor has no such import.
-(import granite:crypto/core sha256 ((data (list u8))) (list u8))
-(import granite:crypto/core hmac-sha1 ((key (list u8)) (data (list u8))) (list u8))
-(import granite:crypto/core hmac-sha256 ((key (list u8)) (data (list u8))) (list u8))
-(import granite:crypto/core ed25519-verify ((public (list u8)) (signature (list u8)) (message (list u8))) bool)
-(import granite:crypto/core scrypt-line ((password (list u8)) (salt (list u8))) (option string))
-(import granite:crypto/core scrypt-check-line ((password (list u8)) (line string)) bool)
-(import granite:crypto/core vapid-signing-input ((audience string) (subject string) (exp u64)) string)
-(import granite:crypto/core vapid-header ((signing-input string) (signature (list u8)) (public string)) string)
+(include "host-crypto.wisp")
 
 ; message-server: inter-actor messaging. Clean string/list<u8>/result shapes; the
 ; message bodies cross as list<u8> via str->bytes. (send/request target ANOTHER
@@ -329,27 +304,7 @@
 (import theater:simple/timer set-interval ((name string) (interval-ms u64)) (result string string))
 (import theater:simple/timer clear-interval ((name string)) (result unit string))
 
-; filesystem: read/write files and dirs. Named types like runtime; filesystem.exists
-; collides with store.exists by bare name — the raw symbol is now interface-qualified
-; so both coexist (this interface is the proof of that compiler change).
-(variant filesystem-error
-  (not-found string) (permission-denied string) (already-exists string)
-  (not-a-directory string) (is-a-directory string) (invalid-path string) (io-error string))
-(record dir-entry (name string) (is-dir bool))
-(record file-metadata (size u64) (is-dir bool) (read-only bool))
-(import theater:simple/filesystem read-file ((path string)) (result (list u8) filesystem-error))
-(import theater:simple/filesystem exists ((path string)) (result bool filesystem-error))
-(import theater:simple/filesystem list-dir ((path string)) (result (list dir-entry) filesystem-error))
-(import theater:simple/filesystem metadata ((path string)) (result file-metadata filesystem-error))
-(import theater:simple/filesystem write-file ((path string) (content (list u8))) (result unit filesystem-error))
-(import theater:simple/filesystem append-file ((path string) (content (list u8))) (result unit filesystem-error))
-(import theater:simple/filesystem delete-file ((path string)) (result unit filesystem-error))
-(import theater:simple/filesystem create-dir ((path string)) (result unit filesystem-error))
-(import theater:simple/filesystem remove-dir ((path string)) (result unit filesystem-error))
-(import theater:simple/filesystem sync-file ((path string)) (result unit filesystem-error))
-(import theater:simple/filesystem sync-dir ((path string)) (result unit filesystem-error))
-(import theater:simple/filesystem rename ((from string) (to string)) (result unit filesystem-error))
-(import theater:simple/filesystem write-file-durable ((path string) (content (list u8))) (result unit filesystem-error))
+(include "host-filesystem.wisp")
 
 ; terminal: stdio + tty control. Exercises u16 (get-size tuple) and bool (set-raw).
 (import theater:simple/terminal write-stdout ((data (list u8))) (result u64 string))
@@ -614,7 +569,7 @@
     ((string=? name "unlink") 1)
     (else 0)))
 
-(fn string-arg? ((v value)) s32 (value-case v ((text s) 1) (else 0)))
+(include "host-common.wisp")
 (fn as-string ((v value)) string (value-case v ((text s) s) (else "")))
 
 ; Self-targeted blocking RPC wedges the session: exports/implements/call and
@@ -873,123 +828,8 @@
     (unmarshal (raw-invoke "wisp-sessions" "handler-types" (arg-tuple (list-new value))))))
 
 ; --- crypto (granite-crypto, theater:simple/keys, theater:simple/random) -----------
-; (sha256 x) -> 64 hex chars, x a string or bytes. (key-new name) / (key-public name)
-; -> (ok public-key-hex). (key-list) -> (ok names); like the others it fails with no
-; [keys] section, so it wraps. (sign name text) -> (ok sig-hex), text a string or
-; bytes. (verify public-key-hex sig-hex text) -> true/false; bad hex is false.
-(fn all-bytes? ((items (list value)) (i s32)) s32
-  (if (i32.ge_s i (list-len items)) 1
-    (value-case (list-get items i)
-      ((byte-value b) (all-bytes? items (i32.add i 1)))
-      (else 0))))
-(fn crypto-data? ((v value)) s32
-  (value-case v
-    ((text s) 1)
-    ((typed-list element items) (all-bytes? items 0))
-    ((bytes b) 1)
-    (else 0)))
 
-; The computation verbs (sha256, verify, scrypt-hash, scrypt-check, hmac-sha1,
-; hmac-sha256) call granite-crypto: the audited RustCrypto and dalek crates as a
-; Pack component, composed into this module at build time, so the calls are
-; internal and nothing records their inputs (passwords, TOTP secrets). It never
-; runs behind a host call (granite-crypto's README; doc/wisp-packages). It takes
-; and gives bytes; these verbs keep their hex.
-(fn hex-out ((s string) (i s32) (buf s32)) s32
-  (if (i32.ge_s i (string-len s)) buf
-    (let (c (string-ref s i))
-      (let (at (i32.add (i32.add buf 4) (i32.mul i 2)))
-        (begin
-          (i32.store8 at (string-ref "0123456789abcdef" (i32.shr_u c 4)))
-          (i32.store8 (i32.add at 1) (string-ref "0123456789abcdef" (i32.and c 15)))
-          (hex-out s (i32.add i 1) buf))))))
-; Lowercase hex of a string's bytes.
-(fn bytes->hex ((s string)) string
-  (let (n (i32.mul (string-len s) 2))
-    (let (buf (heap-alloc (i32.add n 4)))
-      (begin
-        (i32.store buf n)
-        (hex-out s 0 buf)
-        (let (h (string-from-addr buf))
-          (begin (heap-free buf) h))))))
-; 1 when H is an even number of hex digits of either case (as the host's
-; hex_bytes read them), else 0.
-(fn hex-digits? ((h string) (i s32)) s32
-  (if (i32.ge_s i (string-len h)) 1
-    (if (i32.lt_s (hex-digit (string-ref h i)) 0) 0 (hex-digits? h (i32.add i 1)))))
-(fn hex-in ((h string) (i s32) (n s32) (buf s32)) s32
-  (if (i32.ge_s i n) buf
-    (begin
-      (i32.store8 (i32.add (i32.add buf 4) i)
-        (i32.or (i32.shl (hex-digit (string-ref h (i32.mul i 2))) 4)
-                (hex-digit (string-ref h (i32.add (i32.mul i 2) 1)))))
-      (hex-in h (i32.add i 1) n buf))))
-; The bytes hex H spells, as (bytes ...), or (failure) for odd length or a non-hex
-; digit.
-(fn hex->bytes ((h string)) value
-  (if (i32.eq (i32.and (i32.eq (i32.rem_u (string-len h) 2) 0) (hex-digits? h 0)) 0)
-    (failure "not hex")
-    (let (n (i32.div_u (string-len h) 2))
-      (let (buf (heap-alloc (i32.add n 4)))
-        (begin
-          (i32.store buf n)
-          (hex-in h 0 n buf)
-          (let (b (string-from-addr buf))
-            (begin (heap-free buf) (bytes b))))))))
-(fn text-of ((v value)) string (value-case v ((text s) s) (else "")))
-; A granite-crypto answer of list<u8>, as hex text.
-(fn crypto-hex ((r value)) value
-  (value-case r ((bytes b) (text (bytes->hex b))) (else r)))
-(fn string-result ((case string) (v value)) value
-  (compound (mk-result-type (symbol "string") (symbol "string")) case (list-push (list-new value) v)))
 
-(fn apply-sha256 ((args (list value))) value
-  (if (if (i32.eq (list-len args) 1) (crypto-data? (list-get args 0)) 0)
-    (crypto-hex (unmarshal (raw-invoke "granite:crypto/core" "sha256" (marshal (str-to-bytes (list-get args 0))))))
-    (failure "sha256 expects (sha256 string-or-bytes)")))
-;; theater:simple/keys answers a result whose other side is typed (tuple); the
-;; verbs answered result<T, string> before (wisp-crypto), and print the same now.
-(fn keyed ((ok-type value) (r value)) value
-  (value-case r
-    ((compound ty case items)
-      (if (i32.or (string=? case "ok") (string=? case "err"))
-        (compound (mk-result-type ok-type (symbol "string")) case items)
-        r))
-    (else r)))
-(fn apply-key-new ((args (list value))) value
-  (if (if (i32.eq (list-len args) 1) (string-arg? (list-get args 0)) 0)
-    (keyed (symbol "string") (unmarshal (raw-invoke "theater:simple/keys" "key-new" (marshal (list-get args 0)))))
-    (failure "key-new expects (key-new name)")))
-(fn apply-key-public ((args (list value))) value
-  (if (if (i32.eq (list-len args) 1) (string-arg? (list-get args 0)) 0)
-    (keyed (symbol "string") (unmarshal (raw-invoke "theater:simple/keys" "public" (marshal (list-get args 0)))))
-    (failure "key-public expects (key-public name)")))
-(fn apply-key-list ((args (list value))) value
-  (if (i32.ne (list-len args) 0) (failure "key-list expects no arguments")
-    (keyed (sequence (list-push (list-push (list-new value) (symbol "list")) (symbol "string"))) (unmarshal (raw-invoke "theater:simple/keys" "list" (arg-tuple (list-new value)))))))
-; (totp-check name code) -> (ok step) when code is the TOTP code (RFC 6238: HMAC-SHA1,
-; 6 digits, 30 s) for the secret <name>.totp, now or one step either side; the step it
-; matched, so a caller that keeps the last step used takes each code once. (err "wrong
-; code") otherwise. The secret stays in the host (theater#282).
-(fn apply-totp-check ((args (list value))) value
-  (if (i32.and (i32.eq (list-len args) 2) (all-strings? args 0))
-    (keyed (symbol "u64") (unmarshal (raw-invoke "theater:simple/keys" "totp-check" (arg-tuple args))))
-    (failure "totp-check expects (totp-check name code)")))
-(fn apply-sign ((args (list value))) value
-  (if (if (i32.eq (list-len args) 2)
-        (i32.and (string-arg? (list-get args 0)) (crypto-data? (list-get args 1))) 0)
-    (keyed (symbol "string") (unmarshal (raw-invoke "theater:simple/keys" "sign"
-      (marshal (sequence (list-push (list-push (list-new value) (list-get args 0)) (str-to-bytes (list-get args 1))))))))
-    (failure "sign expects (sign key-name text)")))
-(fn apply-verify ((args (list value))) value
-  (if (if (i32.eq (list-len args) 3)
-        (i32.and (i32.and (string-arg? (list-get args 0)) (string-arg? (list-get args 1))) (crypto-data? (list-get args 2))) 0)
-    (let (public (hex->bytes (text-of (list-get args 0))))
-      (let (signature (hex->bytes (text-of (list-get args 1))))
-        (if (i32.or (failed? public) (failed? signature)) (boolean 0)
-          (unmarshal (raw-invoke "granite:crypto/core" "ed25519-verify"
-            (marshal (sequence (list-push (list-push (list-push (list-new value) public) signature) (str-to-bytes (list-get args 2))))))))))
-    (failure "verify expects (verify public-key-hex sig-hex text)")))
 
 ; VAPID (RFC 8292): an ES256 JWT for the audience, good for 12 hours. granite-crypto
 ; builds the token's public parts (claims as escaped JSON); the key handler signs it.
@@ -1018,51 +858,11 @@
                 (string-result "err" (list-get sitems 0))))
             (else signed)))))))
 
-; Web Push: (p256-key-new name) / (p256-public name) -> (ok public-key-base64url);
-; (vapid-header name audience subject) -> (ok "vapid t=..., k=...");
-; (webpush-encrypt p256dh auth payload) -> (ok bytes), payload a string or bytes.
-(fn apply-p256-key-new ((args (list value))) value
-  (if (one-str? args)
-    (keyed (symbol "string") (unmarshal (raw-invoke "theater:simple/keys" "p256-key-new" (marshal (list-get args 0)))))
-    (failure "p256-key-new expects (p256-key-new name)")))
-(fn apply-p256-public ((args (list value))) value
-  (if (one-str? args)
-    (keyed (symbol "string") (unmarshal (raw-invoke "theater:simple/keys" "p256-public" (marshal (list-get args 0)))))
-    (failure "p256-public expects (p256-public name)")))
 (fn apply-vapid-header ((args (list value))) value
   (if (i32.and (i32.eq (list-len args) 3) (all-strings? args 0))
     (vapid args)
     (failure "vapid-header expects (vapid-header key-name audience subject)")))
-(fn apply-webpush-encrypt ((args (list value))) value
-  (if (if (i32.eq (list-len args) 3)
-        (i32.and (i32.and (string-arg? (list-get args 0)) (string-arg? (list-get args 1))) (crypto-data? (list-get args 2))) 0)
-    (keyed (sequence (list-push (list-push (list-new value) (symbol "list")) (symbol "u8"))) (unmarshal (raw-invoke "theater:simple/keys" "webpush-encrypt"
-      (marshal (sequence (list-push (list-push (list-push (list-new value) (list-get args 0)) (list-get args 1)) (str-to-bytes (list-get args 2))))))))
-    (failure "webpush-encrypt expects (webpush-encrypt p256dh auth payload)")))
 
-; Sealed boxes: (x25519-key-new name) / (x25519-public name) -> (ok public-key-hex);
-; (seal public-key-hex text) -> (ok bytes); (open name sealed) -> (ok bytes) or
-; (err "cannot open").
-(fn apply-x25519-key-new ((args (list value))) value
-  (if (one-str? args)
-    (keyed (symbol "string") (unmarshal (raw-invoke "theater:simple/keys" "x25519-key-new" (marshal (list-get args 0)))))
-    (failure "x25519-key-new expects (x25519-key-new name)")))
-(fn apply-x25519-public ((args (list value))) value
-  (if (one-str? args)
-    (keyed (symbol "string") (unmarshal (raw-invoke "theater:simple/keys" "x25519-public" (marshal (list-get args 0)))))
-    (failure "x25519-public expects (x25519-public name)")))
-(fn apply-seal ((args (list value))) value
-  (if (if (i32.eq (list-len args) 2)
-        (i32.and (string-arg? (list-get args 0)) (crypto-data? (list-get args 1))) 0)
-    (keyed (sequence (list-push (list-push (list-new value) (symbol "list")) (symbol "u8"))) (unmarshal (raw-invoke "theater:simple/keys" "seal"
-      (marshal (sequence (list-push (list-push (list-new value) (list-get args 0)) (str-to-bytes (list-get args 1))))))))
-    (failure "seal expects (seal public-key-hex text)")))
-(fn apply-open ((args (list value))) value
-  (if (if (i32.eq (list-len args) 2)
-        (i32.and (string-arg? (list-get args 0)) (crypto-data? (list-get args 1))) 0)
-    (keyed (sequence (list-push (list-push (list-new value) (symbol "list")) (symbol "u8"))) (unmarshal (raw-invoke "theater:simple/keys" "open"
-      (marshal (sequence (list-push (list-push (list-new value) (list-get args 0)) (str-to-bytes (list-get args 1))))))))
-    (failure "open expects (open key-name sealed-bytes)")))
 
 ; Passwords: (scrypt-hash password) -> (ok "scrypt$N$r$p$salt-hex$hash-hex");
 ; (scrypt-check password line) -> true/false.
@@ -1084,12 +884,6 @@
             salt))
         (else salt)))
     (failure "scrypt-hash expects (scrypt-hash password)")))
-(fn apply-scrypt-check ((args (list value))) value
-  (if (if (i32.eq (list-len args) 2)
-        (i32.and (crypto-data? (list-get args 0)) (string-arg? (list-get args 1))) 0)
-    (unmarshal (raw-invoke "granite:crypto/core" "scrypt-check-line"
-      (marshal (sequence (list-push (list-push (list-new value) (str-to-bytes (list-get args 0))) (list-get args 1))))))
-    (failure "scrypt-check expects (scrypt-check password line)")))
 
 ; (random-bytes n) -> (ok bytes), n from 1 to 1024. (hmac-sha1 key data) /
 ; (hmac-sha256 key data) -> lowercase hex, key and data each a string or bytes.
@@ -1101,19 +895,6 @@
         (compound (mk-result-type (sequence (list-push (list-push (list-new value) (symbol "list")) (symbol "u8"))) (symbol "string")) "err"
           (list-push (list-new value) (text (string-append "random-bytes takes 1 to 1024 bytes, not " (show-integer n)))))))
     (failure "random-bytes expects (random-bytes count)")))
-(fn hmac-args? ((args (list value))) s32
-  (if (i32.eq (list-len args) 2)
-    (i32.and (crypto-data? (list-get args 0)) (crypto-data? (list-get args 1))) 0))
-(fn hmac-arg-tuple ((args (list value))) any
-  (marshal (sequence (list-push (list-push (list-new value) (str-to-bytes (list-get args 0))) (str-to-bytes (list-get args 1))))))
-(fn apply-hmac-sha1 ((args (list value))) value
-  (if (hmac-args? args)
-    (crypto-hex (unmarshal (raw-invoke "granite:crypto/core" "hmac-sha1" (hmac-arg-tuple args))))
-    (failure "hmac-sha1 expects (hmac-sha1 key data)")))
-(fn apply-hmac-sha256 ((args (list value))) value
-  (if (hmac-args? args)
-    (crypto-hex (unmarshal (raw-invoke "granite:crypto/core" "hmac-sha256" (hmac-arg-tuple args))))
-    (failure "hmac-sha256 expects (hmac-sha256 key data)")))
 
 ; --- chain recorder (wisp-chain) ---------------------------------------------
 ; (chain-watch id) starts recording actor id's chain; (chain-head id) ->
@@ -1148,10 +929,6 @@
     (failure "chain-verify expects (chain-verify actor-id)")))
 
 ; --- message-server --------------------------------------------------------
-; Shared shapes: (string, message) -> Tuple(String, list<u8>); a single string
-; arg marshals bare (accepted by every host's parser, required by some).
-(fn str-bytes-tuple ((a value) (b value)) any
-  (marshal (sequence (list-push (list-push (list-new value) a) (str-to-bytes b)))))
 
 (fn apply-msg-register ((args (list value))) value
   (if (i32.ne (list-len args) 0) (failure "msg-register expects no arguments")
@@ -1265,80 +1042,6 @@
       (failure "clear-interval expects a string name"))))
 
 ; --- filesystem ------------------------------------------------------------
-; Single-path verbs marshal the path bare; write/append send (path, list<u8>).
-(fn apply-fs-read ((args (list value))) value
-  (if (i32.ne (list-len args) 1) (failure "fs-read expects (fs-read path)")
-    (if (string-arg? (list-get args 0)) (unmarshal (raw-invoke "theater:simple/filesystem" "read-file" (marshal (list-get args 0))))
-      (failure "fs-read expects a string path"))))
-; fs-read-text is fs-read with the bytes decoded: (ok "text") or the same (err ...).
-; The file's bytes arrive as one string (unmarshal-text), never as a list.
-(fn apply-fs-read-text ((args (list value))) value
-  (if (i32.ne (list-len args) 1) (failure "fs-read-text expects (fs-read-text path)")
-    (let (res (if (string-arg? (list-get args 0))
-                (unmarshal-text (raw-invoke "theater:simple/filesystem" "read-file" (marshal (list-get args 0))))
-                (failure "fs-read-text expects a string path")))
-      (value-case res
-        ((compound ty case-name fields)
-          (if (i32.and (string=? case-name "ok") (i32.eq (list-len fields) 1))
-            (let (decoded (value-case (list-get fields 0)
-                            ((text s) (list-get fields 0))
-                            (else (apply-bytes-to-string fields))))
-              (if (failed? decoded) decoded
-                (compound (result-type (symbol "string") (list-get (items-of ty) 2)) "ok"
-                  (list-push (list-new value) decoded))))
-            res))
-        (else res)))))
-(fn apply-fs-exists ((args (list value))) value
-  (if (i32.ne (list-len args) 1) (failure "fs-exists expects (fs-exists path)")
-    (if (string-arg? (list-get args 0)) (unmarshal (raw-invoke "theater:simple/filesystem" "exists" (marshal (list-get args 0))))
-      (failure "fs-exists expects a string path"))))
-(fn apply-fs-list ((args (list value))) value
-  (if (i32.ne (list-len args) 1) (failure "fs-list expects (fs-list path)")
-    (if (string-arg? (list-get args 0)) (unmarshal (raw-invoke "theater:simple/filesystem" "list-dir" (marshal (list-get args 0))))
-      (failure "fs-list expects a string path"))))
-(fn apply-fs-meta ((args (list value))) value
-  (if (i32.ne (list-len args) 1) (failure "fs-meta expects (fs-meta path)")
-    (if (string-arg? (list-get args 0)) (unmarshal (raw-invoke "theater:simple/filesystem" "metadata" (marshal (list-get args 0))))
-      (failure "fs-meta expects a string path"))))
-(fn apply-fs-delete ((args (list value))) value
-  (if (i32.ne (list-len args) 1) (failure "fs-delete expects (fs-delete path)")
-    (if (string-arg? (list-get args 0)) (unmarshal (raw-invoke "theater:simple/filesystem" "delete-file" (marshal (list-get args 0))))
-      (failure "fs-delete expects a string path"))))
-(fn apply-fs-mkdir ((args (list value))) value
-  (if (i32.ne (list-len args) 1) (failure "fs-mkdir expects (fs-mkdir path)")
-    (if (string-arg? (list-get args 0)) (unmarshal (raw-invoke "theater:simple/filesystem" "create-dir" (marshal (list-get args 0))))
-      (failure "fs-mkdir expects a string path"))))
-(fn apply-fs-rmdir ((args (list value))) value
-  (if (i32.ne (list-len args) 1) (failure "fs-rmdir expects (fs-rmdir path)")
-    (if (string-arg? (list-get args 0)) (unmarshal (raw-invoke "theater:simple/filesystem" "remove-dir" (marshal (list-get args 0))))
-      (failure "fs-rmdir expects a string path"))))
-(fn apply-fs-write ((args (list value))) value
-  (if (i32.ne (list-len args) 2) (failure "fs-write expects (fs-write path content)")
-    (if (i32.and (string-arg? (list-get args 0)) (string-arg? (list-get args 1)))
-      (unmarshal (raw-invoke "theater:simple/filesystem" "write-file" (str-bytes-tuple (list-get args 0) (list-get args 1))))
-      (failure "fs-write expects two strings: path and content"))))
-(fn apply-fs-append ((args (list value))) value
-  (if (i32.ne (list-len args) 2) (failure "fs-append expects (fs-append path content)")
-    (if (i32.and (string-arg? (list-get args 0)) (string-arg? (list-get args 1)))
-      (unmarshal (raw-invoke "theater:simple/filesystem" "append-file" (str-bytes-tuple (list-get args 0) (list-get args 1))))
-      (failure "fs-append expects two strings: path and content"))))
-(fn apply-fs-sync ((args (list value))) value
-  (if (i32.ne (list-len args) 1) (failure "fs-sync expects (fs-sync path)")
-    (if (string-arg? (list-get args 0)) (unmarshal (raw-invoke "theater:simple/filesystem" "sync-file" (marshal (list-get args 0))))
-      (failure "fs-sync expects a string path"))))
-(fn apply-fs-sync-dir ((args (list value))) value
-  (if (i32.ne (list-len args) 1) (failure "fs-sync-dir expects (fs-sync-dir path)")
-    (if (string-arg? (list-get args 0)) (unmarshal (raw-invoke "theater:simple/filesystem" "sync-dir" (marshal (list-get args 0))))
-      (failure "fs-sync-dir expects a string path"))))
-(fn apply-fs-rename ((args (list value))) value
-  (if (i32.ne (list-len args) 2) (failure "fs-rename expects (fs-rename from to)")
-    (if (all-strings? args 0) (unmarshal (raw-invoke "theater:simple/filesystem" "rename" (arg-tuple args)))
-      (failure "fs-rename expects two strings: from and to"))))
-(fn apply-fs-write-durable ((args (list value))) value
-  (if (i32.ne (list-len args) 2) (failure "fs-write-durable expects (fs-write-durable path content)")
-    (if (i32.and (string-arg? (list-get args 0)) (string-arg? (list-get args 1)))
-      (unmarshal (raw-invoke "theater:simple/filesystem" "write-file-durable" (str-bytes-tuple (list-get args 0) (list-get args 1))))
-      (failure "fs-write-durable expects two strings: path and content"))))
 
 ; --- terminal --------------------------------------------------------------
 (fn bool-arg? ((v value)) s32 (value-case v ((boolean b) 1) (else 0)))
