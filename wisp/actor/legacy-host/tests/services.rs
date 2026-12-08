@@ -1102,3 +1102,78 @@ fn bad_host_arguments_are_refused_the_same_compiled_and_interpreted() {
         assert_eq!(c, i, "{f}: compiled and interpreted differ");
     }
 }
+
+/// Compiled Wisp M3: a compiled module whose contracts name a record a module it requires
+/// declares (wrapper's parse answers eventmodel's event; author-of takes one). require
+/// declares that record here, so the event crosses out of the package and back in.
+#[test]
+fn a_required_modules_record_crosses_out_and_back() {
+    use wisp_interpreter_actor::bundle::{CompiledModule, Shape};
+    let actor = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let fixture = actor.join("../../tests/fixtures/wisp-m2/field-104");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/services-test")
+        .join(format!("{}-required-record", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut sources = wisp_interpreter_actor::bundle::std_built_in();
+    for f in ["eventmodel.wisp", "wrapper.wisp"] {
+        sources.insert(
+            format!("app/{f}"),
+            std::fs::read_to_string(fixture.join(f)).unwrap(),
+        );
+    }
+    let valid = std::fs::read_to_string(fixture.join("corpus/valid.txt")).unwrap();
+    sources.insert(
+        "app/main.wisp".into(),
+        format!(
+            "(require wrapper \"./wrapper.wisp\")\n(define valid \"{}\")\n",
+            valid.replace('\\', "\\\\").replace('\n', "\\n")
+        ),
+    );
+    let mut shape = Shape::whole();
+    shape.compile = vec![CompiledModule::parse("app/wrapper.wisp")];
+    let package =
+        wisp_interpreter_actor::bundle::build_built_in(&sources, &dir.join("pkg"), &shape).unwrap();
+    let stock = std::fs::read_to_string(actor.join("manifest.toml")).unwrap();
+    let manifest = dir.join("required.toml");
+    std::fs::write(
+        &manifest,
+        stock
+            .replace(
+                "package = \"./actor.wasm\"",
+                &format!("package = \"{}\"", package.display()),
+            )
+            .replace(
+                "name = \"wisp-interpreter\"",
+                "name = \"required\"\ninitial_state = \"start app/main.wisp\"",
+            ),
+    )
+    .unwrap();
+    let daemon = Daemon::start(
+        "required",
+        &[],
+        &format!(
+            "[[service]]\nname = \"rr\"\nmanifest = {:?}\n",
+            manifest.display().to_string()
+        ),
+    );
+    daemon.until("rr", "running", |row| row[1] == "running");
+    assert_eq!(
+        daemon.ok(&[
+            "eval",
+            "rr",
+            "(match (parse valid) ((ok e) (author-of e)) ((err why) why))"
+        ]),
+        "a".repeat(64)
+    );
+    // the event is a value of the type require declared
+    assert_eq!(
+        daemon.ok(&[
+            "eval",
+            "rr",
+            "(match (parse \"not an event\") ((ok e) \"parsed\") ((err why) why))"
+        ]),
+        "error: not a field 1 event"
+    );
+}

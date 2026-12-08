@@ -786,3 +786,47 @@ fn m3_a_package_imports_exactly_the_interfaces_it_calls() {
         "the package imports only what it calls"
     );
 }
+
+/// Compiled Wisp M3: a contract may name a record a required module declares (eventmodel's
+/// event, as store.wisp's contracts will). It crosses as eventmodel's Granite record, both
+/// ways: parse answers one, author-of takes one back.
+#[test]
+fn m3_a_required_modules_record_crosses_the_boundary() {
+    use pack::abi::Value;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dir = root.join("tests/fixtures/wisp-m2/field-104");
+    let source = compiler::emit_wisp_module(
+        &dir.join("wrapper.wisp"),
+        &[root.join("wisp")],
+        &root.join("wisp/interpreter/runtime.wisp"),
+    )
+    .expect("emit");
+    let mut pkg = Package::compile(&source, "wrapper");
+    let text = std::fs::read_to_string(dir.join("corpus/valid.txt")).unwrap();
+    let b = Value::S32(10_000_000);
+    let event = match pkg.call(
+        "wisp:module/wrapper.wisp-pkg--wrapper--parse",
+        Value::Tuple(vec![b.clone(), Value::String(text)]),
+    ) {
+        Value::Result { value: Ok(r), .. } => match *r {
+            Value::Result { value: Ok(e), .. } => *e,
+            other => panic!("not an event: {other:?}"),
+        },
+        other => panic!("refused: {other:?}"),
+    };
+    assert!(
+        matches!(&event, Value::Record { type_name, .. } if type_name == "wr--eventmodel--event"),
+        "{event:?}"
+    );
+    assert_eq!(
+        pkg.call(
+            "wisp:module/wrapper.wisp-pkg--wrapper--author-of",
+            Value::Tuple(vec![b, event]),
+        ),
+        Value::Result {
+            ok_type: pack::abi::ValueType::String,
+            err_type: pack::abi::ValueType::String,
+            value: Ok(Box::new(Value::String("a".repeat(64)))),
+        }
+    );
+}

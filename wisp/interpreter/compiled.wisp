@@ -10,6 +10,11 @@
 ; require declares them, so the records its package answers have a type here.
 (fn compiled-module-records ((name string)) (list value) (list-new value))
 
+; The records a compiled module's contracts name that a module it requires declares (eventmodel's
+; event, for a compiled store): require declares them too, so their values have a type here,
+; but doesn't provide them.
+(fn compiled-module-types ((name string)) (list value) (list-new value))
+
 ; Call MODULE/NAME in its package with ARGS.
 (fn package-call ((qualified string) (args (list value))) value
   (failure (string-append "no compiled module provides " qualified)))

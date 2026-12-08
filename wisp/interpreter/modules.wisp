@@ -333,28 +333,48 @@
     (global.set $modules
       (list-push (global.get $modules)
         (module name (compiled-binds name fns 0 (list-new binding)) fns (list-new binding) path)))
-    (compiled-records name (compiled-module-records name))))
+    (let (declared (compiled-records name (compiled-module-records name) 1))
+      (if (failed? declared) declared
+        (compiled-records name (compiled-module-types name) 0)))))
 
 ; A compiled module's records (compiled.wisp), declared in its env as its source declares
-; them, and provided with their accessors: a record its package answers is then a value
-; of a type this interpreter knows (the caller builds it with this declaration's id).
-(fn compiled-records ((name string) (forms (list value))) value
+; them, and (PROVIDED 1) provided with their accessors: a record its package answers is then
+; a value of a type this interpreter knows (the caller builds it with this declaration's id).
+; PROVIDED 0 declares a required module's record its contracts name, without providing it.
+(fn compiled-records ((name string) (forms (list value)) (provided s32)) value
   (if (i32.eq (list-len forms) 0) (nil)
     (let (previous (global.get $current-module))
       (begin
         (switch-module name)
-        (let (r (declare-compiled-records forms 0))
+        (let (r (declare-compiled-records forms 0 provided))
           (begin (switch-module previous) r))))))
-(fn declare-compiled-records ((forms (list value)) (i s32)) value
+(fn declare-compiled-records ((forms (list value)) (i s32) (provided s32)) value
   (if (i32.ge_s i (list-len forms)) (nil)
     (let (items (items-of (list-get forms i)))
-      (let (r (eval-record items 1))
+      (let (r (if provided (eval-record items 1) (declare-required-record items)))
         (if (failed? r) r
           (let (rname (symbol-name (list-get items 1)))
             (begin
-              (global.set $current-exports
-                (record-export-names rname items 2 (list-push (global.get $current-exports) rname)))
-              (declare-compiled-records forms (i32.add i 1)))))))))
+              (if provided
+                (begin
+                  (global.set $current-exports
+                    (record-export-names rname items 2 (list-push (global.get $current-exports) rname)))
+                  (nil))
+                (nil))
+              (declare-compiled-records forms (i32.add i 1) provided))))))))
+; A required module's record a compiled module's contracts name (PROVIDED 0): declared,
+; unless a record of that name is already declared with the same fields (a module that
+; required it interpreted, say), which its values then share. Different fields are refused:
+; the package's values would be misread.
+(fn declare-required-record ((items (list value))) value
+  (let (name (symbol-name (list-get items 1)))
+    (let (index (type-index name))
+      (if (i32.lt_s index 0) (eval-record items 1)
+        (let (checked (normalize-fields (declaration-tail items) 0 (list-new value) name 0))
+          (if (failed? checked) checked
+            (if (string=? (show (sequence (named-type.schema (list-get (global.get $types) index)))) (show checked))
+              (nil)
+              (failure (string-append "a compiled module's record " (string-append name " differs from the one declared here"))))))))))
 (fn record-export-names ((rname string) (items (list value)) (i s32) (out (list string))) (list string)
   (if (i32.ge_s i (list-len items)) out
     (record-export-names rname items (i32.add i 1)

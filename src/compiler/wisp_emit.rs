@@ -173,6 +173,31 @@ pub(crate) fn read_module(path: &Path, roots: &[PathBuf]) -> Result<WispModule, 
     Ok(m)
 }
 
+/// A record a module's contracts may name: the module that declares it, its name, its fields.
+pub(crate) type VisibleRecord = (String, String, Fields);
+
+/// The records `entry`'s contracts may name: its own, and each record a module it
+/// requires provides, with the module that declares it (wisp_contract::Records).
+pub(crate) fn visible_records(
+    entry: &WispModule,
+    roots: &[PathBuf],
+) -> Result<Vec<VisibleRecord>, String> {
+    let mut out: Vec<VisibleRecord> = entry
+        .records
+        .iter()
+        .map(|(n, f)| (entry.name.clone(), n.clone(), f.clone()))
+        .collect();
+    for r in &entry.requires {
+        let dep = read_module(r, roots)?;
+        for (n, f) in dep.records.iter().filter(|(n, _)| dep.provides.contains(n)) {
+            if !out.iter().any(|(_, m, _)| m == n) {
+                out.push((dep.name.clone(), n.clone(), f.clone()));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// A required path: "./x.wisp" beside the requiring file, otherwise under one of the
 /// roots (the standard library's "std/list.wisp").
 fn resolve(from: &Path, rel: &str, roots: &[PathBuf]) -> Result<PathBuf, String> {
@@ -1340,9 +1365,10 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
     if let Some(entry_module) = modules.last().filter(|m| !m.contracts.is_empty()) {
         out.push('\n');
         out.push_str(&super::wisp_contract::steps_export(&entry_module.name));
+        let visible = visible_records(entry_module, roots)?;
         out.push_str(&super::wisp_contract::records_decl(
             &entry_module.name,
-            &entry_module.records,
+            &visible,
             &entry_module.contracts,
         )?);
         for (name, contract) in &entry_module.contracts {
@@ -1358,7 +1384,7 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
             out.push('\n');
             out.push_str(&super::wisp_contract::contract_export(
                 &entry_module.name,
-                &entry_module.records,
+                &visible,
                 name,
                 contract,
                 &target,
