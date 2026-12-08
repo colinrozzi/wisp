@@ -1146,7 +1146,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2066,14 +2066,14 @@ dependencies = [
 
 [[package]]
 name = "packr"
-version = "0.25.1"
+version = "0.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "71d45b71425021c6d84985c73bd9fa42a2d9a76ce444d9edb1a6a19b360ad8db"
+checksum = "e1fd2e9d91cd7aaf388bd827313b0cea15145cc22c50152c97de778f2a8bb3bc"
 dependencies = [
  "anyhow",
  "async-trait",
  "clap",
- "packr-abi 0.25.1",
+ "packr-abi 0.25.2",
  "serde",
  "serde_json",
  "sha2",
@@ -2098,9 +2098,9 @@ dependencies = [
 
 [[package]]
 name = "packr-abi"
-version = "0.25.1"
+version = "0.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b9c82e4f178a1db05d5d74e72082e82503d5cb640d6c0d6ff548d45c649350ba"
+checksum = "1de1af803ddadd81d0453d03296135e6cbda8b638afe64ea9ddb4f95952ea486"
 dependencies = [
  "hashbrown 0.14.5",
  "packr-derive",
@@ -2110,12 +2110,12 @@ dependencies = [
 
 [[package]]
 name = "packr-core"
-version = "0.25.1"
+version = "0.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1d4273a9e5c358779b22d4162c148e215e00a73289361eba74a41c5e55de8bc"
+checksum = "9fa78492a09b72e0eed00890bafe2cbde82653200149c477c2ef110222a820f7"
 dependencies = [
  "async-trait",
- "packr-abi 0.25.1",
+ "packr-abi 0.25.2",
  "sha2",
  "thiserror 1.0.69",
  "wasmparser 0.219.2",
@@ -2123,9 +2123,9 @@ dependencies = [
 
 [[package]]
 name = "packr-derive"
-version = "0.25.1"
+version = "0.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c13d89707709e61f1b0705e08c89827db219833f282d57e9032cca1a0b149c4"
+checksum = "1daa46dcfe07e55c727cb08aa2d59c96c9f78635ef1ced1334f20edd81d5d074"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2134,9 +2134,9 @@ dependencies = [
 
 [[package]]
 name = "packr-wasmtime"
-version = "0.25.1"
+version = "0.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "496a99e9307c571286e9a2b506fa83eb0ef4912122bbe73a1354e0351b3a5386"
+checksum = "defc8fe61f1d2057fe28a414da0444a872d80d448317392f302009fd80166363"
 dependencies = [
  "async-trait",
  "packr-core",
@@ -2627,7 +2627,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2640,7 +2640,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3086,8 +3086,8 @@ dependencies = [
  "chrono",
  "handlebars",
  "hex",
- "packr 0.25.1",
- "packr-abi 0.25.1",
+ "packr 0.25.2",
+ "packr-abi 0.25.2",
  "packr-core",
  "packr-wasmtime",
  "rand",
@@ -3115,7 +3115,7 @@ source = "git+https://github.com/colinrozzi/theater.git?rev=82a410697ff0eadd7973
 dependencies = [
  "console",
  "hex",
- "packr-abi 0.25.1",
+ "packr-abi 0.25.2",
  "serde",
  "sha1",
  "tracing",
@@ -4815,7 +4815,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
@@ -5122,7 +5122,7 @@ dependencies = [
  "hmac",
  "libc",
  "p256",
- "packr 0.25.1",
+ "packr 0.25.2",
  "rcgen",
  "serde",
  "serde_json",

@@ -113,7 +113,32 @@ pub struct Shape {
     pub evaluate: bool,
     /// Modules (paths among the bundle's sources) compiled to packages and composed in
     /// (compiled Wisp, M2): require binds their provides to the package, not the source.
-    pub compile: Vec<String>,
+    pub compile: Vec<CompiledModule>,
+}
+
+/// A module compiled to a package, and the host interfaces its package may import (M3,
+/// lux): none unless listed. granite:crypto/core is composed in, never a host import, so
+/// it needs no listing. The bundle refuses a package importing an interface its list
+/// doesn't name, or that the actor's manifest doesn't grant.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledModule {
+    pub path: String,
+    pub imports: std::collections::BTreeSet<String>,
+}
+
+impl CompiledModule {
+    /// `F` (no host imports) or `F=iface,iface` (`--compile` on the command line).
+    pub fn parse(arg: &str) -> Self {
+        let (path, list) = arg.split_once('=').unwrap_or((arg, ""));
+        CompiledModule {
+            path: path.to_string(),
+            imports: list
+                .split(',')
+                .filter(|i| !i.is_empty())
+                .map(String::from)
+                .collect(),
+        }
+    }
 }
 
 impl Shape {
@@ -245,8 +270,8 @@ fn compile_modules(
     let mut emitted = vec![];
     for module in &shape.compile {
         emitted.push(
-            granite::compiler::wisp_package(&src.join(module), &roots, &runtime)
-                .map_err(|e| anyhow::anyhow!("compiling {module}: {e}"))?,
+            granite::compiler::wisp_package(&src.join(&module.path), &roots, &runtime)
+                .map_err(|e| anyhow::anyhow!("compiling {}: {e}", module.path))?,
         );
     }
     std::fs::write(
@@ -266,7 +291,7 @@ fn compile_modules(
     };
     let mut shape = shape.clone();
     let mut packages = vec![];
-    for wp in &emitted {
+    for (wp, module) in emitted.iter().zip(&shape.compile.clone()) {
         let iface = format!("wisp:module/{}", wp.module);
         let stem = scratch.join(format!("package-{}", ident(&wp.module)));
         let file = stem.with_extension("wisp");
@@ -278,6 +303,24 @@ fn compile_modules(
             .join()
             .map_err(|_| anyhow::anyhow!("compiling {} panicked", file.display()))??
             .wasm;
+        let wasm = std::fs::read(wasm)?;
+        for host in package_host_imports(&wasm)? {
+            if !module.imports.contains(&host) {
+                bail!(
+                    "--compile {}: its package imports {host}, which its import list doesn't name (--compile {}={host})",
+                    module.path,
+                    module.path
+                );
+            }
+            if let Some(keep) = &shape.keep
+                && !keep.contains(&host)
+            {
+                bail!(
+                    "--compile {}: its package imports {host}, which the actor's manifest doesn't grant",
+                    module.path
+                );
+            }
+        }
         let mut links: Vec<(String, String, String)> = wp
             .provides
             .iter()
@@ -293,11 +336,28 @@ fn compile_modules(
         }
         packages.push(crate::granite_crypto::CompiledPackage {
             name: format!("wisp-module-{}", ident(&wp.module)),
-            wasm: std::fs::read(wasm)?,
+            wasm,
             links,
         });
     }
     Ok((shape, packages))
+}
+
+/// The host interfaces a compiled package imports: every import's module but
+/// granite:crypto/core, which composition links in.
+fn package_host_imports(wasm: &[u8]) -> Result<std::collections::BTreeSet<String>> {
+    let mut out = std::collections::BTreeSet::new();
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        if let wasmparser::Payload::ImportSection(imports) = payload? {
+            for import in imports {
+                let import = import?;
+                if import.module != crate::granite_crypto::INTERFACE {
+                    out.insert(import.module.to_string());
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Relative, each /-separated part non-empty and neither "." nor "..", as

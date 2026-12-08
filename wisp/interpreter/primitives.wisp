@@ -374,3 +374,10 @@
     (if (string=? name "string-ref") (rt-string-ref args)
     (if (string=? name "substring") (rt-substring args)
       (failure "wrong number of arguments")))))))))))
+
+; (from reader.wisp: the host wrappers use it too, in a compiled package)
+; The value of hex digit `c` (0-9, a-f, A-F), or -1.
+(fn hex-digit ((c s32)) s32
+  (if (digit? c) (i32.sub c 48)
+    (if (i32.and (i32.ge_s c 97) (i32.le_s c 102)) (i32.sub c 87)
+      (if (i32.and (i32.ge_s c 65) (i32.le_s c 70)) (i32.sub c 55) -1))))

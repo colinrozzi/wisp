@@ -3,7 +3,8 @@
 //! (wisp/interpreter/runtime.wisp), which Granite compiles to a Pack package.
 //!
 //! Every Wisp value is the runtime's `value`. A top-level `(define f (lambda ...))` becomes
-//! a Granite fn; any other top-level define becomes a nullary fn evaluated where it is used.
+//! a Granite fn; any other top-level define becomes a nullary fn giving its value, evaluated
+//! once on first use and kept (the interpreter evaluates it once, at load).
 //! A lambda used as a value becomes the runtime's closure variant with its body an
 //! `(integer id)`, its captured values in its parameter slot and its home `#compiled`; a
 //! generated dispatcher switches on the id (Granite has no indirect calls). A builtin is
@@ -173,6 +174,31 @@ pub(crate) fn read_module(path: &Path, roots: &[PathBuf]) -> Result<WispModule, 
     Ok(m)
 }
 
+/// A record a module's contracts may name: the module that declares it, its name, its fields.
+pub(crate) type VisibleRecord = (String, String, Fields);
+
+/// The records `entry`'s contracts may name: its own, and each record a module it
+/// requires provides, with the module that declares it (wisp_contract::Records).
+pub(crate) fn visible_records(
+    entry: &WispModule,
+    roots: &[PathBuf],
+) -> Result<Vec<VisibleRecord>, String> {
+    let mut out: Vec<VisibleRecord> = entry
+        .records
+        .iter()
+        .map(|(n, f)| (entry.name.clone(), n.clone(), f.clone()))
+        .collect();
+    for r in &entry.requires {
+        let dep = read_module(r, roots)?;
+        for (n, f) in dep.records.iter().filter(|(n, _)| dep.provides.contains(n)) {
+            if !out.iter().any(|(_, m, _)| m == n) {
+                out.push((dep.name.clone(), n.clone(), f.clone()));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// A required path: "./x.wisp" beside the requiring file, otherwise under one of the
 /// roots (the standard library's "std/list.wisp").
 fn resolve(from: &Path, rel: &str, roots: &[PathBuf]) -> Result<PathBuf, String> {
@@ -289,6 +315,79 @@ fn direct_builtin(name: &str) -> Option<String> {
         "s32" | "s64" | "f32" | "f64" | "i32.rem_s" => fixed("apply-numeric-primitive"),
         _ => None,
     }
+}
+
+/// A host builtin's wrapper (the interpreter's own, rpc.wisp's apply-host-verb reaches the
+/// same one) and the file beside runtime.wisp that holds it with its interface's imports.
+/// A package that calls one includes that file, so its wasm imports are exactly the
+/// interfaces it uses; every check the interpreter makes on the arguments runs in it too.
+/// The interpreter's track-verb does nothing for these (it tracks timers, sockets,
+/// processes and channels, which no host file here offers: the message channels and the
+/// timer's intervals stay interpreter-only, in rpc.wisp).
+fn host_builtin(name: &str) -> Option<(String, &'static str)> {
+    let file = match name {
+        "fs-read" | "fs-read-text" | "fs-exists" | "fs-list" | "fs-meta" | "fs-delete"
+        | "fs-mkdir" | "fs-rmdir" | "fs-write" | "fs-append" | "fs-sync" | "fs-sync-dir"
+        | "fs-rename" | "fs-write-durable" => "host-filesystem.wisp",
+        "key-new" | "key-public" | "key-list" | "totp-check" | "sign" | "p256-key-new"
+        | "p256-public" | "webpush-encrypt" | "x25519-key-new" | "x25519-public" | "seal"
+        | "open" => "host-keys.wisp",
+        "sha256" | "verify" | "scrypt-check" | "hmac-sha1" | "hmac-sha256" => "host-crypto.wisp",
+        "msg-send" | "msg-request" => "host-messages.wisp",
+        "now" => "host-timer.wisp",
+        _ => return None,
+    };
+    let wrapper = match name {
+        "now" => "apply-timer-now".to_string(),
+        n => format!("apply-{n}"),
+    };
+    Some((wrapper, file))
+}
+
+/// The host files host_builtin draws on, beside runtime.wisp.
+const HOST_FILES: [&str; 5] = [
+    "host-filesystem.wisp",
+    "host-keys.wisp",
+    "host-crypto.wisp",
+    "host-messages.wisp",
+    "host-timer.wisp",
+];
+
+/// The records the host files declare (dir-entry, file-metadata): what their verbs answer.
+/// Read from the files themselves, so a package knows them exactly as marshal registers them.
+fn host_records(dir: &Path) -> Result<BTreeMap<String, (&'static str, Fields)>, String> {
+    let mut out = BTreeMap::new();
+    for file in HOST_FILES {
+        let path = dir.join(file);
+        if !path.exists() {
+            continue;
+        }
+        for form in read_forms(&path)? {
+            let Some(f) = items(&form) else { continue };
+            if f.first().and_then(sym) != Some("record") {
+                continue;
+            }
+            let name = f.get(1).and_then(sym).ok_or("a host record needs a name")?;
+            let mut fields = Vec::new();
+            for field in &f[2..] {
+                match items(field) {
+                    Some([n, t]) => fields.push((sym(n).unwrap_or("").to_string(), t.clone())),
+                    _ => return Err(format!("{file}: record {name}: fields are (name type)")),
+                }
+            }
+            out.insert(name.to_string(), (file, fields));
+        }
+    }
+    Ok(out)
+}
+
+/// A record's fields: each name and its type.
+type Fields = Vec<(String, SExpr)>;
+
+/// The Granite fn giving a host record its type id: the one marshal registered for it by
+/// name, or entered on first use (marshal then finds it the same way).
+fn host_record_id_fn(name: &str) -> String {
+    format!("wisp-host-rec--{}", mangle(name))
 }
 
 /// Whether the Wisp reader reads `s` as a number (the runtime's numeric-token?): a digit or
@@ -419,6 +518,11 @@ struct Emitter {
     records: BTreeMap<String, BTreeSet<String>>,
     /// the builtin names the program uses as values, which `wisp-builtin` calls
     builtin_values: BTreeSet<String>,
+    /// the host files (host_builtin) the program's host calls need
+    host_files: BTreeSet<&'static str>,
+    /// the host files' records (host_records), and those the program names
+    host_records: BTreeMap<String, (&'static str, Fields)>,
+    used_host_records: BTreeSet<String>,
     next_id: usize,
     next_var: usize,
     module: String,
@@ -436,6 +540,38 @@ impl Emitter {
             .and_then(|g| g.get(name))
             .or_else(|| self.imports.get(&self.module).and_then(|g| g.get(name)))
             .cloned()
+    }
+
+    /// A host record's constructor or accessor (`dir-entry`, `dir-entry.name`), for a name
+    /// no module defines: the record's file is included and its id fn emitted.
+    fn host_record_global(&mut self, name: &str) -> Option<Global> {
+        let (rname, field) = match self.host_records.get(name) {
+            Some(_) => (name.to_string(), None),
+            None => {
+                let (r, f) = name.rsplit_once('.')?;
+                (r.to_string(), Some(f.to_string()))
+            }
+        };
+        let (file, fields) = self.host_records.get(&rname)?.clone();
+        let g = match field {
+            None => {
+                let types: Result<Vec<String>, String> =
+                    fields.iter().map(|(_, t)| Emitter::quote(t)).collect();
+                Global::Ctor {
+                    name: rname.clone(),
+                    id: host_record_id_fn(&rname),
+                    types: Emitter::list_of(&types.ok()?),
+                }
+            }
+            Some(f) => Global::Field {
+                name: rname.clone(),
+                id: host_record_id_fn(&rname),
+                index: fields.iter().position(|(n, _)| *n == f)?,
+            },
+        };
+        self.host_files.insert(file);
+        self.used_host_records.insert(rname);
+        Some(g)
     }
 
     /// A list<value> of already-emitted value expressions.
@@ -526,7 +662,11 @@ impl Emitter {
             "false" => return Ok("(boolean 0)".into()),
             _ => {}
         }
-        Ok(match self.lookup_global(s) {
+        let found = match self.lookup_global(s) {
+            Some(g) => Some(g),
+            None => self.host_record_global(s),
+        };
+        Ok(match found {
             Some(Global::Value { granite }) => format!("({granite})"),
             Some(Global::Fn { adapter, .. }) => {
                 format!(
@@ -554,7 +694,11 @@ impl Emitter {
             if SPECIAL.contains(&h) {
                 return self.special(h, v, locals);
             }
-            if let Some(g) = self.lookup_global(h) {
+            let found = match self.lookup_global(h) {
+                Some(g) => Some(g),
+                None => self.host_record_global(h),
+            };
+            if let Some(g) = found {
                 match g {
                     Global::Fn { granite, arity, .. } => {
                         if v.len() - 1 != arity {
@@ -585,6 +729,12 @@ impl Emitter {
                 // not a local, not a define: a builtin. One with its own runtime function
                 // is called directly (the interpreter routes its name there too, so the
                 // code and messages are the same); any other goes by name.
+                if let Some((wrapper, file)) = host_builtin(h) {
+                    self.host_files.insert(file);
+                    return self.with_args(&v[1..], locals, move |_, names| {
+                        format!("({wrapper} {})", Self::list_of(&names))
+                    });
+                }
                 if let Some(direct) = direct_builtin(h) {
                     return self.with_args(&v[1..], locals, move |_, names| {
                         format!("({direct} {})", Self::list_of(&names))
@@ -972,6 +1122,9 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
         lifted: vec![],
         records: BTreeMap::new(),
         builtin_values: BTreeSet::new(),
+        host_files: BTreeSet::new(),
+        host_records: host_records(runtime.parent().unwrap_or(Path::new(".")))?,
+        used_host_records: BTreeSet::new(),
         next_id: 0,
         next_var: 0,
         module: String::new(),
@@ -1109,6 +1262,8 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
         "; the runtime's tables, set up once by every export before it runs (the interpreter's\n; ensure-started)\n(global $wisp-started s32 mut 0)\n(fn wisp-start () s32\n  (if (global.get $wisp-started) 0\n    (begin\n      (global.set $types (list-new named-type))\n      (global.set $instances (list-new trait-implementation))\n      (global.set $wisp-started 1)\n      0)))\n\n; the step budget: an export sets it, every compiled function entry spends one\n(global $wisp-steps s32 mut 0)\n(fn wisp-out-of-steps () s32\n  (if (i32.le_s (global.get $wisp-steps) 0) 1\n    (begin (global.set $wisp-steps (i32.sub (global.get $wisp-steps) 1)) 0)))\n\n",
     );
     out.push_str(MATCH_SUPPORT);
+    // every value define, in module and source order (wisp-init)
+    let mut value_defines: Vec<(String, String)> = Vec::new();
     for m in &modules {
         for (rname, fields) in &m.records {
             let id = record_id_fn(&m.name, rname);
@@ -1166,7 +1321,13 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
                     let e = em
                         .expr(value, &[])
                         .map_err(|e| format!("{}.{}: {e}", m.name, name))?;
-                    out.push_str(&format!("(fn {granite} () value {e})\n\n"));
+                    value_defines.push((granite.clone(), m.name.clone()));
+                    // evaluated once, on first use, and kept: the interpreter evaluates a
+                    // define once at load, so module state (a vector paths.wisp changes with
+                    // vector-set!, say) is one value, not a fresh one each use
+                    out.push_str(&format!(
+                        "(global ${granite}-set s32 mut 0)\n(global ${granite}-value value mut 0)\n(fn {granite} () value\n  (if (global.get ${granite}-set) (global.get ${granite}-value)\n    (let (v {e})\n      (begin\n        (global.set ${granite}-value v)\n        (global.set ${granite}-set 1)\n        v))))\n\n"
+                    ));
                 }
                 Global::Ctor { .. } | Global::Field { .. } => {
                     return Err(format!(
@@ -1177,6 +1338,31 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
             }
         }
     }
+    // the package's start: every value define, in module and source order, as the interpreter
+    // evaluates them when it loads the modules, so a define with an effect (an fs-mkdir, a
+    // key-new) runs, and in order (lux). Each is then kept (the nullary fn above). Every export
+    // calls this first, under its budget; the first call does it, once. Like a load, it stops
+    // at the first define that fails, and that failure is the package's for good: every export
+    // answers it (fail closed, as the interpreter's require fails and nothing of the module
+    // runs; lux). The result reads as a failure until the start finishes, so a trap partway
+    // (stack exhaustion, out of memory) leaves the package failed closed too (ivo).
+    let mut init = String::from("(nil)");
+    for (g, module) in value_defines.iter().rev() {
+        let v = format!("v-{g}");
+        // failed? and a helper, not value-case: a value-case's else stands for every other
+        // case of value, so nesting the rest of the start under it copied it at each level
+        // (the compile of a module with six defines took the compiler past 10 GB)
+        init = format!(
+            "(let ({v} ({g}))\n        (if (failed? {v}) (wisp-load-failed {} {v})\n          {init}))",
+            granite_string(&format!("cannot load module {module}: "))
+        );
+    }
+    out.push_str(
+        "; a define's failure, as the package's: the module it is in, and why\n(fn wisp-load-failed ((prefix string) (v value)) value\n  (value-case v ((failure why) (failure (string-append prefix why))) (else v)))\n\n",
+    );
+    out.push_str(&format!(
+        "(global $wisp-inited s32 mut 0)\n(global $wisp-init-result value mut 0)\n(fn wisp-init () value\n  (if (global.get $wisp-inited) (global.get $wisp-init-result)\n    (begin\n      (global.set $wisp-inited 1)\n      (global.set $wisp-init-result (failure \"package start did not finish\"))\n      (let (r {init})\n        (begin (global.set $wisp-init-result r) r)))))\n\n"
+    ));
     let mut all = adapters;
     all.append(&mut em.lifted);
     for f in &all {
@@ -1197,15 +1383,19 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
     if em
         .builtin_values
         .iter()
-        .any(|n| direct_builtin(n).is_none())
+        .any(|n| direct_builtin(n).is_none() && host_builtin(n).is_none())
     {
         fallback = "(call-builtin name args)".into();
     }
     let mut builtins = fallback;
-    for n in em.builtin_values.iter().rev() {
-        let call = match direct_builtin(n) {
-            Some(direct) => format!("({direct} args)"),
-            None => "(call-builtin name args)".into(),
+    for n in em.builtin_values.clone().iter().rev() {
+        let call = match (host_builtin(n), direct_builtin(n)) {
+            (Some((wrapper, file)), _) => {
+                em.host_files.insert(file);
+                format!("({wrapper} args)")
+            }
+            (None, Some(direct)) => format!("({direct} args)"),
+            (None, None) => "(call-builtin name args)".into(),
         };
         builtins = format!(
             "(if (string=? name {}) {call} {builtins})",
@@ -1222,9 +1412,10 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
     if let Some(entry_module) = modules.last().filter(|m| !m.contracts.is_empty()) {
         out.push('\n');
         out.push_str(&super::wisp_contract::steps_export(&entry_module.name));
+        let visible = visible_records(entry_module, roots)?;
         out.push_str(&super::wisp_contract::records_decl(
             &entry_module.name,
-            &entry_module.records,
+            &visible,
             &entry_module.contracts,
         )?);
         for (name, contract) in &entry_module.contracts {
@@ -1240,12 +1431,50 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
             out.push('\n');
             out.push_str(&super::wisp_contract::contract_export(
                 &entry_module.name,
-                &entry_module.records,
+                &visible,
                 name,
                 contract,
                 &target,
             )?);
         }
+    }
+    // the host records the program names: the type marshal registered for the name, or entered here
+    for rname in em.used_host_records.clone() {
+        let (file, fields) = em.host_records[&rname].clone();
+        let id = host_record_id_fn(&rname);
+        let mut schema = Vec::new();
+        for (fname, t) in &fields {
+            schema.push(format!(
+                "(sequence (list-push (list-push (list-new value) (symbol {})) {}))",
+                granite_string(fname),
+                Emitter::quote(t)?
+            ));
+        }
+        out.push_str(&format!(
+            "\n; host record {rname} ({file}): the id marshal registered for it by name, or entered here\n(global ${id} s32 mut -1)\n(fn {id} () s32\n  (if (i32.ge_s (global.get ${id}) 0) (global.get ${id})\n    (let (found (type-index {n}))\n      (let (id (if (i32.ge_s found 0) found (list-len (global.get $types))))\n        (begin\n          (if (i32.lt_s found 0)\n            (begin (global.set $types (list-push (global.get $types) (named-type {n} id 0 {schema}))) 0)\n            0)\n          (global.set ${id} id)\n          id)))))\n",
+            n = granite_string(&rname),
+            schema = Emitter::list_of(&schema)
+        ));
+    }
+    // host calls: the interpreter's own wrappers and marshal, and the files holding exactly
+    // the interfaces the program calls (host_builtin), beside the runtime
+    if !em.host_files.is_empty() {
+        let dir = runtime.parent().unwrap_or(Path::new("."));
+        let mut host = String::from(
+            "; host calls (wisp_emit's host_builtin): marshal, and the interfaces this package calls\n",
+        );
+        for f in ["marshal.wisp", "host-common.wisp"]
+            .into_iter()
+            .chain(em.host_files.iter().copied())
+        {
+            host.push_str(&format!(
+                "(include {})\n",
+                granite_string(&dir.join(f).display().to_string())
+            ));
+        }
+        host.push_str("; a record marshal registers needs no accessors here: compiled code reads fields its own way\n(fn record-registered ((name string) (id s32) (schema (list value))) value (nil))\n\n");
+        let at = out.find("\n\n").map(|k| k + 2).unwrap_or(0);
+        out.insert_str(at, &host);
     }
     Ok(out)
 }

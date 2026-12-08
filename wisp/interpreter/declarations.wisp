@@ -39,6 +39,11 @@
         (field-reader name id index))
       (add-accessors name id fields (i32.add index 1)))))
 
+; A record marshal.wisp registered from a host's answer: its accessors, published in the
+; session. (A compiled package defines this as nothing: its code reads fields its own way.)
+(fn record-registered ((name string) (id s32) (schema (list value))) value
+  (add-accessors name id schema 0))
+
 ; (from types.wisp)
 (fn eval-record ((items (list value)) (top s32)) value
   (if (i32.eq top 0) (failure "record is only supported at top level")

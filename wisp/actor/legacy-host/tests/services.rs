@@ -713,7 +713,9 @@ fn a_compiled_module_runs_inside_its_bundle() {
         "(require contracted \"./contracted.wisp\")\n(define booted (classify -3))\n".into(),
     );
     let mut shape = wisp_interpreter_actor::bundle::Shape::whole();
-    shape.compile = vec!["app/contracted.wisp".into()];
+    shape.compile = vec![wisp_interpreter_actor::bundle::CompiledModule::parse(
+        "app/contracted.wisp",
+    )];
     let package =
         wisp_interpreter_actor::bundle::build_built_in(&sources, &dir.join("pkg"), &shape).unwrap();
     let (imports, exports) = wasm_names(&std::fs::read(&package).unwrap());
@@ -821,7 +823,9 @@ fn a_compiled_module_answers_records_its_requirer_reads() {
         ),
     );
     let mut shape = wisp_interpreter_actor::bundle::Shape::whole();
-    shape.compile = vec!["app/eventmodel.wisp".into()];
+    shape.compile = vec![wisp_interpreter_actor::bundle::CompiledModule::parse(
+        "app/eventmodel.wisp",
+    )];
     let package =
         wisp_interpreter_actor::bundle::build_built_in(&sources, &dir.join("pkg"), &shape).unwrap();
     let stock = std::fs::read_to_string(actor.join("manifest.toml")).unwrap();
@@ -878,4 +882,537 @@ fn a_compiled_module_answers_records_its_requirer_reads() {
         daemon.ok(&["eval", "cr", "(scope-covers? \"seen/abc\" \"seen/abc/x\")"]),
         "true"
     );
+}
+
+/// Compiled Wisp M3: a compiled module calls host functions (the filesystem, granite-crypto)
+/// through the interpreter's own wrappers, under its actor's grants. The bundle refuses its
+/// package when its import list doesn't name the filesystem, or when the actor's manifest
+/// doesn't grant it (lux); listed and granted, interpreted code calls it, and the package's
+/// file round trip and hash agree with the interpreter's own.
+#[test]
+fn a_compiled_module_calls_host_functions_its_list_and_manifest_allow() {
+    use wisp_interpreter_actor::bundle::{CompiledModule, Shape};
+    let actor = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/services-test")
+        .join(format!("{}-compiled-host", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut sources = wisp_interpreter_actor::bundle::std_built_in();
+    sources.insert(
+        "app/hostcalls.wisp".into(),
+        std::fs::read_to_string(actor.join("../../tests/fixtures/wisp-m2/hostcalls.wisp")).unwrap(),
+    );
+    sources.insert(
+        "app/main.wisp".into(),
+        "(require hostcalls \"./hostcalls.wisp\")\n".into(),
+    );
+    let build = |shape: &Shape, name: &str| {
+        wisp_interpreter_actor::bundle::build_built_in(&sources, &dir.join(name), shape)
+    };
+    // no import list: refused
+    let mut unlisted = Shape::whole();
+    unlisted.compile = vec![CompiledModule::parse("app/hostcalls.wisp")];
+    let why = format!("{:#}", build(&unlisted, "unlisted").unwrap_err());
+    assert!(
+        why.contains("imports theater:simple/filesystem, which its import list doesn't name"),
+        "{why}"
+    );
+    // listed, but the actor's manifest doesn't grant the filesystem: refused
+    let fs = "app/hostcalls.wisp=theater:simple/filesystem";
+    let mut ungranted = Shape::whole();
+    ungranted.keep = Some(["theater:simple/runtime".to_string()].into_iter().collect());
+    ungranted.compile = vec![CompiledModule::parse(fs)];
+    let why = format!("{:#}", build(&ungranted, "ungranted").unwrap_err());
+    assert!(
+        why.contains("imports theater:simple/filesystem, which the actor's manifest doesn't grant"),
+        "{why}"
+    );
+    // listed and granted: built, and run
+    let mut shape = Shape::whole();
+    shape.compile = vec![CompiledModule::parse(fs)];
+    let package = build(&shape, "pkg").unwrap();
+    let stock = std::fs::read_to_string(actor.join("manifest.toml")).unwrap();
+    let manifest = dir.join("host.toml");
+    // the handler's root is the daemon's own filesystem root (Daemon::start makes it)
+    let files = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/services-test")
+        .join(format!("{}-host", std::process::id()))
+        .join("fs");
+    std::fs::write(
+        &manifest,
+        stock
+            .replace(
+                "package = \"./actor.wasm\"",
+                &format!("package = \"{}\"", package.display()),
+            )
+            .replace(
+                "name = \"wisp-interpreter\"",
+                "name = \"host\"\ninitial_state = \"start app/main.wisp\"",
+            )
+            + &format!(
+                "\n[[handler]]\ntype = \"filesystem\"\npath = {:?}\n",
+                files.display().to_string()
+            ),
+    )
+    .unwrap();
+    let daemon = Daemon::start(
+        "host",
+        &[],
+        &format!(
+            "[[service]]\nname = \"ch\"\nmanifest = {:?}\n",
+            manifest.display().to_string()
+        ),
+    );
+    daemon.until("ch", "running", |row| row[1] == "running");
+    let hash = daemon.ok(&["eval", "ch", "(sha256 \"hello from m3\")"]);
+    assert_eq!(hash.len(), 64, "{hash}");
+    assert_eq!(
+        daemon.ok(&["eval", "ch", "(round-trip \"m3.txt\" \"hello from m3\")"]),
+        // the package's result has its contract's type, (result string string)
+        format!("(ok string string \"{hash}\")")
+    );
+    // the package's start ran its unused define with an effect (in source order, as at load)
+    assert_eq!(
+        daemon.ok(&["eval", "ch", "(fs-read-text \"loaded.txt\")"]),
+        "(ok string (tuple) \"loaded\")"
+    );
+    // the package wrote the file through the actor's own filesystem grant
+    assert_eq!(
+        daemon.ok(&["eval", "ch", "(fs-read-text \"m3.txt\")"]),
+        "(ok string (tuple) \"hello from m3\")"
+    );
+    assert_eq!(daemon.ok(&["eval", "ch", "(present? \"m3.txt\")"]), "true");
+    assert_eq!(
+        daemon.ok(&["eval", "ch", "(present? \"absent.txt\")"]),
+        "false"
+    );
+    // a host record (fs-list's dir-entry) read in the package, by match as store.wisp's
+    // dir-names does and by its accessor, as the interpreter reads it (ivo)
+    daemon.ok(&["eval", "ch", "(fs-write \"m3b.txt\" \"y\")"]);
+    daemon.ok(&["eval", "ch", "(require list \"std/list.wisp\")"]);
+    let interpreted = daemon.ok(&[
+        "eval",
+        "ch",
+        "(match (fs-list \".\") ((ok es) (map (lambda (e) (match e ((dir-entry name dir) name))) es)) ((err e) e))",
+    ]);
+    assert!(interpreted.contains("m3b.txt"), "{interpreted}");
+    let by_match = daemon.ok(&["eval", "ch", "(names \".\")"]);
+    let by_accessor = daemon.ok(&["eval", "ch", "(names-by-accessor \".\")"]);
+    assert_eq!(by_match, by_accessor);
+    for name in ["m3.txt", "m3b.txt"] {
+        assert!(by_match.contains(name), "{by_match}");
+    }
+    // a loop of host calls in the package ends at the caller's step limit (lux); a small
+    // limit, so the test doesn't spend minutes on host calls reaching the default one
+    daemon.ok(&["eval", "ch", "(step-limit 20000)"]);
+    let looped = daemon.cli(&["eval", "ch", "(poll-forever \"m3.txt\")"]);
+    let looped = format!("{}{}", text(&looped.stdout), text(&looped.stderr));
+    assert!(looped.contains("evaluation step limit"), "{looped}");
+}
+
+/// Compiled Wisp M3 (lux, tova): every host verb store.wisp uses, given a bad argument, is
+/// refused the same way compiled as interpreted, because compiled code calls the same
+/// wrappers. One daemon runs the same bundle twice, hostbad compiled in one and interpreted
+/// in the other, with the same filesystem and keys grants; every call prints the same.
+#[test]
+fn bad_host_arguments_are_refused_the_same_compiled_and_interpreted() {
+    use wisp_interpreter_actor::bundle::{CompiledModule, Shape};
+    let actor = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/services-test")
+        .join(format!("{}-host-bad", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut sources = wisp_interpreter_actor::bundle::std_built_in();
+    sources.insert(
+        "app/hostbad.wisp".into(),
+        std::fs::read_to_string(actor.join("../../tests/fixtures/wisp-m2/hostbad.wisp")).unwrap(),
+    );
+    sources.insert(
+        "app/main.wisp".into(),
+        "(require hostbad \"./hostbad.wisp\")\n".into(),
+    );
+    let mut compiled = Shape::whole();
+    compiled.compile = vec![CompiledModule::parse(
+        "app/hostbad.wisp=theater:simple/filesystem,theater:simple/keys,theater:simple/message-server-host",
+    )];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/services-test")
+        .join(format!("{}-hostbad", std::process::id()));
+    let stock = std::fs::read_to_string(actor.join("manifest.toml")).unwrap();
+    let mut services = format!(
+        "[keys]\ndir = {:?}\n\n",
+        dir.join("keys").display().to_string()
+    );
+    for (name, shape) in [("hc", &compiled), ("hi", &Shape::whole())] {
+        let package =
+            wisp_interpreter_actor::bundle::build_built_in(&sources, &dir.join(name), shape)
+                .unwrap();
+        let manifest = dir.join(format!("{name}.toml"));
+        std::fs::write(
+            &manifest,
+            stock
+                .replace(
+                    "package = \"./actor.wasm\"",
+                    &format!("package = \"{}\"", package.display()),
+                )
+                .replace(
+                    "name = \"wisp-interpreter\"",
+                    &format!("name = \"{name}\"\ninitial_state = \"start app/main.wisp\""),
+                )
+                + &format!(
+                    "\n[[handler]]\ntype = \"filesystem\"\npath = {:?}\n",
+                    root.join("fs").display().to_string()
+                ),
+        )
+        .unwrap();
+        services.push_str(&format!(
+            "[[service]]\nname = \"{name}\"\nmanifest = {:?}\n\n",
+            manifest.display().to_string()
+        ));
+    }
+    std::fs::create_dir_all(dir.join("keys")).unwrap();
+    let daemon = Daemon::start("hostbad", &[], &services);
+    for name in ["hc", "hi"] {
+        daemon.until(name, "running", |row| row[1] == "running");
+    }
+    let both = |session: &str, form: &str| {
+        let out = daemon.cli(&["eval", session, form]);
+        format!("{}{}", text(&out.stdout), text(&out.stderr))
+    };
+    for f in [
+        "read-outside",
+        "write-outside",
+        "durable-outside",
+        "append-outside",
+        "mkdir-outside",
+        "list-outside",
+        "exists-outside",
+        "delete-outside",
+        "write-not-string",
+        "read-no-path",
+        "append-one-arg",
+        "key-new-escape",
+        "key-new-empty",
+        "key-public-missing",
+        "sign-missing",
+        "sign-not-string",
+        "sha256-number",
+        "verify-bad-hex",
+        "send-nobody",
+        "send-not-string",
+        "request-nobody",
+    ] {
+        let form = format!("({f})");
+        let (c, i) = (both("hc", &form), both("hi", &form));
+        eprintln!("{f}: {}", i.trim());
+        assert_eq!(c, i, "{f}: compiled and interpreted differ");
+    }
+}
+
+/// Compiled Wisp M3: a compiled module whose contracts name a record a module it requires
+/// declares (wrapper's parse answers eventmodel's event; author-of takes one). require
+/// declares that record here, so the event crosses out of the package and back in.
+#[test]
+fn a_required_modules_record_crosses_out_and_back() {
+    use wisp_interpreter_actor::bundle::{CompiledModule, Shape};
+    let actor = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let fixture = actor.join("../../tests/fixtures/wisp-m2/field-104");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/services-test")
+        .join(format!("{}-required-record", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut sources = wisp_interpreter_actor::bundle::std_built_in();
+    for f in ["eventmodel.wisp", "wrapper.wisp"] {
+        sources.insert(
+            format!("app/{f}"),
+            std::fs::read_to_string(fixture.join(f)).unwrap(),
+        );
+    }
+    let valid = std::fs::read_to_string(fixture.join("corpus/valid.txt")).unwrap();
+    sources.insert(
+        "app/main.wisp".into(),
+        format!(
+            "(require wrapper \"./wrapper.wisp\")\n(define valid \"{}\")\n",
+            valid.replace('\\', "\\\\").replace('\n', "\\n")
+        ),
+    );
+    let mut shape = Shape::whole();
+    shape.compile = vec![CompiledModule::parse("app/wrapper.wisp")];
+    let package =
+        wisp_interpreter_actor::bundle::build_built_in(&sources, &dir.join("pkg"), &shape).unwrap();
+    let stock = std::fs::read_to_string(actor.join("manifest.toml")).unwrap();
+    let manifest = dir.join("required.toml");
+    std::fs::write(
+        &manifest,
+        stock
+            .replace(
+                "package = \"./actor.wasm\"",
+                &format!("package = \"{}\"", package.display()),
+            )
+            .replace(
+                "name = \"wisp-interpreter\"",
+                "name = \"required\"\ninitial_state = \"start app/main.wisp\"",
+            ),
+    )
+    .unwrap();
+    let daemon = Daemon::start(
+        "required",
+        &[],
+        &format!(
+            "[[service]]\nname = \"rr\"\nmanifest = {:?}\n",
+            manifest.display().to_string()
+        ),
+    );
+    daemon.until("rr", "running", |row| row[1] == "running");
+    assert_eq!(
+        daemon.ok(&[
+            "eval",
+            "rr",
+            "(match (parse valid) ((ok e) (author-of e)) ((err why) why))"
+        ]),
+        "a".repeat(64)
+    );
+    // the event is a value of the type require declared
+    assert_eq!(
+        daemon.ok(&[
+            "eval",
+            "rr",
+            "(match (parse \"not an event\") ((ok e) \"parsed\") ((err why) why))"
+        ]),
+        "error: not a field 1 event"
+    );
+}
+
+/// Compiled Wisp M3, lux's differential before any node admits compiled: field's store (at
+/// 2009b96) compiled and interpreted, in two services of one daemon with the same keys, admits
+/// the same signed events (valid ones, a chain, duplicates, bad signatures, changed texts,
+/// missing parents, malformed headers, an id.* event, and seeded mutations, each signed) with
+/// the same answers, and stores the same bytes: each admitted event's file, and the ids tree.
+/// Seen events differ by design (each is stamped with the time), so they aren't compared.
+#[test]
+fn compiled_store_admits_as_the_interpreter_does() {
+    use sha2::{Digest, Sha256};
+    use wisp_interpreter_actor::bundle::{CompiledModule, Shape};
+    let actor = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let fixture = actor.join("../../tests/fixtures/wisp-m3/field-2009b96");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/services-test")
+        .join(format!("{}-admit-diff", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("keys")).unwrap();
+    let mut sources = wisp_interpreter_actor::bundle::std_built_in();
+    for f in [
+        "paths.wisp",
+        "idmodel.wisp",
+        "eventmodel.wisp",
+        "store.wisp",
+    ] {
+        sources.insert(
+            format!("app/{f}"),
+            std::fs::read_to_string(fixture.join(f)).unwrap(),
+        );
+    }
+    sources.insert(
+        "app/main.wisp".into(),
+        "(require store \"./store.wisp\")\n(define admit (lambda (sig text) (field-admit \"n\" sig text)))\n".into(),
+    );
+    let mut compiled = Shape::whole();
+    compiled.compile = vec![CompiledModule::parse(
+        "app/store.wisp=theater:simple/filesystem,theater:simple/keys,theater:simple/message-server-host,theater:simple/timer",
+    )];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/services-test")
+        .join(format!("{}-admitdiff", std::process::id()));
+    let stock = std::fs::read_to_string(actor.join("manifest.toml")).unwrap();
+    let mut services = format!(
+        "[keys]\ndir = {:?}\n\n",
+        dir.join("keys").display().to_string()
+    );
+    for (name, shape) in [("sc", &compiled), ("si", &Shape::whole())] {
+        let package =
+            wisp_interpreter_actor::bundle::build_built_in(&sources, &dir.join(name), shape)
+                .unwrap();
+        let manifest = dir.join(format!("{name}.toml"));
+        std::fs::write(
+            &manifest,
+            stock
+                .replace(
+                    "package = \"./actor.wasm\"",
+                    &format!("package = \"{}\"", package.display()),
+                )
+                .replace(
+                    "name = \"wisp-interpreter\"",
+                    &format!("name = \"{name}\"\ninitial_state = \"start app/main.wisp\""),
+                )
+                + &format!(
+                    "\n[[handler]]\ntype = \"filesystem\"\npath = {:?}\n",
+                    root.join("fs").join(name).display().to_string()
+                ),
+        )
+        .unwrap();
+        services.push_str(&format!(
+            "[[service]]\nname = \"{name}\"\nmanifest = {:?}\n\n",
+            manifest.display().to_string()
+        ));
+    }
+    let daemon = Daemon::start(
+        "admitdiff",
+        &[("sc/.keep", ""), ("si/.keep", "")],
+        &services,
+    );
+    for name in ["sc", "si"] {
+        daemon.until(name, "running", |row| row[1] == "running");
+    }
+    let wisp_string = |t: &str| {
+        format!(
+            "\"{}\"",
+            t.replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\n', "\\n")
+        )
+    };
+    let unquote = |s: String| s.trim().trim_matches('"').to_string();
+    for name in ["sc", "si"] {
+        daemon.ok(&["eval", name, "(field-start \"n\")"]);
+    }
+    let author = unquote(daemon.ok(&[
+        "eval",
+        "si",
+        "(match (key-new \"a\") ((ok p) p) ((err e) e))",
+    ]));
+    assert_eq!(author.len(), 64, "{author}");
+    let sign = |text: &str| {
+        let id: String = Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let sig = unquote(daemon.ok(&[
+            "eval",
+            "si",
+            &format!("(match (sign \"a\" \"{id}\") ((ok s) s) ((err e) e))"),
+        ]));
+        (id, sig)
+    };
+    let event = |scope: &str, kind: &str, parents: &[&str], body: &str| {
+        let mut t =
+            format!("field 1\nauthor {author}\nscope {scope}\nkind {kind}\ntime 1700000000000\n");
+        for p in parents {
+            t.push_str(&format!("parent {p}\n"));
+        }
+        t.push_str(&format!("body {}\n{body}", body.len()));
+        t
+    };
+    // (label, sig, text)
+    let mut cases: Vec<(String, String, String)> = Vec::new();
+    let first = event("x/a", "x.note", &[], "one");
+    let (first_id, first_sig) = sign(&first);
+    cases.push(("valid".into(), first_sig.clone(), first.clone()));
+    let child = event("x/a", "x.note", &[&first_id], "two");
+    let (_, child_sig) = sign(&child);
+    cases.push(("child".into(), child_sig, child));
+    cases.push(("duplicate".into(), first_sig.clone(), first.clone()));
+    cases.push((
+        "bad signature".into(),
+        "ab".repeat(64),
+        event("x/a", "x.note", &[], "three"),
+    ));
+    cases.push((
+        "changed after signing".into(),
+        first_sig,
+        first.replace("one", "ONE"),
+    ));
+    let gone = "cd".repeat(32);
+    for (label, text) in [
+        ("missing parent", event("x/a", "x.note", &[&gone], "four")),
+        ("bad scope", event("X/A", "x.note", &[], "five")),
+        ("empty kind", event("x/a", "", &[], "six")),
+        (
+            "id event",
+            event("id/alpha", "id.register", &[], "name alpha"),
+        ),
+        ("not an event", "hello".to_string()),
+    ] {
+        let (_, sig) = sign(&text);
+        cases.push((label.into(), sig, text));
+    }
+    // seeded mutations of a valid text, each signed as it is
+    let base = event("x/b", "x.note", &[], "mutate me");
+    let mut seed = 0x5eed_0306u64;
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    for k in 0..24 {
+        let mut lines: Vec<String> = base.split('\n').map(String::from).collect();
+        let i = next(lines.len());
+        match next(4) {
+            0 => {
+                lines.remove(i);
+            }
+            1 => {
+                let cut = next(lines[i].len() + 1);
+                lines[i].truncate(cut)
+            }
+            2 => lines[i] = format!("{}{}", lines[i], next(10)),
+            _ => lines.insert(i, ["parent ", "link x", "kind a", "time 1"][next(4)].into()),
+        }
+        let text = lines.join("\n");
+        let (_, sig) = sign(&text);
+        cases.push((format!("mutation {k}"), sig, text));
+    }
+    let both = |session: &str, form: &str| {
+        let out = daemon.cli(&["eval", session, form]);
+        format!("{}{}", text(&out.stdout), text(&out.stderr))
+    };
+    let mut admitted = Vec::new();
+    for (label, sig, text) in &cases {
+        let form = format!("(admit \"{sig}\" {})", wisp_string(text));
+        let (c, i) = (both("sc", &form), both("si", &form));
+        assert_eq!(c, i, "{label}: compiled and interpreted answer differently");
+        let answer = unquote(i);
+        if answer.len() == 64 && !answer.contains(' ') {
+            admitted.push(answer);
+        }
+    }
+    assert!(admitted.len() >= 3, "too few admitted: {admitted:?}");
+    // the same stored bytes: each admitted event's file, and the ids tree
+    let fs = root.join("fs");
+    for id in &admitted {
+        let rel = format!("field/events/{}/{}", &id[..2], &id[2..]);
+        let (c, i) = (
+            std::fs::read(fs.join("sc").join(&rel)),
+            std::fs::read(fs.join("si").join(&rel)),
+        );
+        assert!(c.is_ok(), "{rel} missing compiled");
+        assert_eq!(c.unwrap(), i.unwrap(), "{rel}");
+    }
+    let tree = |d: &Path| {
+        let mut out = std::collections::BTreeMap::new();
+        let mut stack = vec![d.to_path_buf()];
+        while let Some(p) = stack.pop() {
+            for e in std::fs::read_dir(&p).into_iter().flatten().flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    out.insert(
+                        path.strip_prefix(d).unwrap().to_path_buf(),
+                        std::fs::read(&path).unwrap(),
+                    );
+                }
+            }
+        }
+        out
+    };
+    assert_eq!(
+        tree(&fs.join("sc/field/ids")),
+        tree(&fs.join("si/field/ids")),
+        "the ids trees differ"
+    );
+    eprintln!("{} cases, {} admitted", cases.len(), admitted.len());
 }

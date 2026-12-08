@@ -49,6 +49,9 @@ pub struct WispPackage {
     pub callers: String,
     /// the records it provides, as runtime values of their `(record ...)` forms
     pub records: Vec<String>,
+    /// the records its contracts name that a module it requires declares: declared where
+    /// it is registered, so a value of one has a type there, but not provided
+    pub types: Vec<String>,
 }
 
 /// Compile `entry` for a bundle (see [`WispPackage`]).
@@ -66,15 +69,16 @@ pub fn wisp_package(
         ));
     }
     let mut callers = wisp_contract::steps_import(&m.name);
+    let visible = wisp_emit::visible_records(&m, roots)?;
     callers.push_str(&wisp_contract::records_decl(
         &m.name,
-        &m.records,
+        &visible,
         &m.contracts,
     )?);
     for (name, contract) in &m.contracts {
         callers.push('\n');
         callers.push_str(&wisp_contract::contract_caller(
-            &m.name, &m.records, name, contract,
+            &m.name, &visible, name, contract,
         )?);
     }
     let mut records = Vec::new();
@@ -94,8 +98,17 @@ pub fn wisp_package(
         }
         records.push(seq(form));
     }
+    let mut types = Vec::new();
+    for (_, rname, fields) in visible.iter().filter(|(owner, _, _)| *owner != m.name) {
+        let mut form = vec![sym("record"), sym(rname)];
+        for (f, t) in fields {
+            form.push(seq(vec![sym(f), wisp_emit::quote_value(t)?]));
+        }
+        types.push(seq(form));
+    }
     Ok(WispPackage {
         records,
+        types,
         source,
         module: m.name.clone(),
         provides: m.contracts.iter().map(|(n, _)| n.clone()).collect(),
@@ -142,6 +155,20 @@ pub fn compiled_wisp_file(packages: &[WispPackage]) -> String {
     }
     out.push_str(&format!(
         "(fn compiled-module-records ((name string)) (list value)\n{table}    (list-new value){closing})\n\n"
+    ));
+    let mut table = String::new();
+    for p in packages {
+        let mut list = String::from("(list-new value)");
+        for r in &p.types {
+            list = format!("(list-push {list} {r})");
+        }
+        table.push_str(&format!(
+            "    (if (string=? name {}) {list}\n",
+            quote(&p.module)
+        ));
+    }
+    out.push_str(&format!(
+        "(fn compiled-module-types ((name string)) (list value)\n{table}    (list-new value){closing})\n\n"
     ));
     let mut dispatch = String::new();
     let mut n = 0;

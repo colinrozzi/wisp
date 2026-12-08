@@ -26,8 +26,10 @@
 use super::*;
 use std::collections::BTreeSet;
 
-/// A module's records: each name and its fields, in order.
-pub(crate) type Records = [(String, Vec<(String, SExpr)>)];
+/// The records a module's contracts may name: each its owner (the module that declares
+/// it: the entry module's own, or a required module's provided one), its name and its
+/// fields, in order.
+pub(crate) type Records = [(String, String, Vec<(String, SExpr)>)];
 
 /// Which side of the boundary the code is for: it decides a record's type id.
 #[derive(Clone, Copy, PartialEq)]
@@ -69,7 +71,19 @@ impl<'a> Boundary<'a> {
     }
 
     fn record(&self, name: &str) -> Option<&'a Vec<(String, SExpr)>> {
-        self.records.iter().find(|(n, _)| n == name).map(|(_, f)| f)
+        self.records
+            .iter()
+            .find(|(_, n, _)| n == name)
+            .map(|(_, _, f)| f)
+    }
+
+    /// The module that declares record `name`.
+    fn owner(&self, name: &str) -> &'a str {
+        self.records
+            .iter()
+            .find(|(_, n, _)| n == name)
+            .map(|(o, _, _)| o.as_str())
+            .unwrap_or(self.module)
     }
 
     fn next(&mut self) -> usize {
@@ -83,7 +97,9 @@ impl<'a> Boundary<'a> {
             SExpr::Sym(s, _) => match s.as_str() {
                 "s32" | "s64" | "bool" | "string" => Ok(s.clone()),
                 "bytes" => Err("bytes contracts aren't in the compiled boundary yet".into()),
-                other if self.record(other).is_some() => Ok(granite_record(self.module, other)),
+                other if self.record(other).is_some() => {
+                    Ok(granite_record(self.owner(other), other))
+                }
                 other => Err(format!(
                     "contract {other} has no Pack type in the compiled boundary"
                 )),
@@ -134,7 +150,10 @@ impl<'a> Boundary<'a> {
     /// A record's type id on this side.
     fn record_id(&self, name: &str) -> String {
         match self.side {
-            Side::Package => format!("({})", super::wisp_emit::record_id_fn(self.module, name)),
+            Side::Package => format!(
+                "({})",
+                super::wisp_emit::record_id_fn(self.owner(name), name)
+            ),
             Side::Actor => format!("(type-index \"{name}\")"),
         }
     }
@@ -337,7 +356,7 @@ fn arrow<'c>(
 fn used_records(c: &SExpr, records: &Records, out: &mut Vec<String>) {
     match c {
         SExpr::Sym(s, _) => {
-            if let Some((_, fields)) = records.iter().find(|(n, _)| n == s)
+            if let Some((_, _, fields)) = records.iter().find(|(_, n, _)| n == s)
                 && !out.contains(s)
             {
                 out.push(s.clone());
@@ -374,7 +393,7 @@ pub(crate) fn records_decl(
         if !done.insert(r.clone()) {
             continue;
         }
-        let mut decl = format!("(record {}", granite_record(module, r));
+        let mut decl = format!("(record {}", granite_record(b.owner(r), r));
         for (f, ft) in b.record(r).unwrap() {
             let t = b
                 .contract_type(ft)
@@ -416,7 +435,7 @@ pub(crate) fn contract_export(
         contract_text(result)
     );
     let export = format!(
-        "(export \"wisp:module/{module}.wisp-pkg--{m}--{n}\" (fn wisp-export-{m}--{n} ({params}) (result {rt} string)\n  (begin\n    (wisp-start)\n    (global.set $wisp-steps wisp-budget)\n    (let (r ({target_fn} {values}))\n      (begin\n        (global.set $wisp-used (i32.sub wisp-budget (global.get $wisp-steps)))\n        (value-case r\n          ((failure why) (err {rt} string why))\n          (else (match ({check} r)\n            ((ok x) (ok {rt} string x))\n            ((err expected) (err {rt} string \"{blame}\"))))))))))",
+        "(export \"wisp:module/{module}.wisp-pkg--{m}--{n}\" (fn wisp-export-{m}--{n} ({params}) (result {rt} string)\n  (begin\n    (wisp-start)\n    (global.set $wisp-steps wisp-budget)\n    (let (r (let (init (wisp-init)) (if (failed? init) init ({target_fn} {values}))))\n      (begin\n        (global.set $wisp-used (i32.sub wisp-budget (global.get $wisp-steps)))\n        (value-case r\n          ((failure why) (err {rt} string why))\n          (else (match ({check} r)\n            ((ok x) (ok {rt} string x))\n            ((err expected) (err {rt} string \"{blame}\"))))))))))",
         m = module_ident(module),
         n = module_ident(name),
         params = params.join(" "),

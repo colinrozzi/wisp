@@ -46,11 +46,6 @@
       (let (s (string-from-addr buf))
         (begin (heap-free buf) s)))))
 
-; The value of hex digit `c` (0-9, a-f, A-F), or -1.
-(fn hex-digit ((c s32)) s32
-  (if (digit? c) (i32.sub c 48)
-    (if (i32.and (i32.ge_s c 97) (i32.le_s c 102)) (i32.sub c 87)
-      (if (i32.and (i32.ge_s c 65) (i32.le_s c 70)) (i32.sub c 55) -1))))
 
 ; The byte that the one-letter escape `\e` stands for, or -1 if it is unknown.
 ; \x is not here: it reads two more characters (see read-hex-escape).

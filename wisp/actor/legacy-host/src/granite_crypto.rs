@@ -60,7 +60,25 @@ pub fn compose_all(
             export_name: format!("{INTERFACE}.{name}"),
         })
         .collect();
-    if !names.is_empty() {
+    // a compiled package's own granite-crypto imports (M3: its sha256, verify), linked the
+    // same way: computation stays composed in, never a host call. Merging drops an import
+    // nothing calls and keeps each called one as its own import beside the actor's, so a
+    // package gets a link for each crypto import its code calls (a link wires the next
+    // still-unwired import of that name; every such link reaches the same export).
+    let mut need_crypto = !names.is_empty();
+    for p in packages {
+        for name in called_crypto_imports(&p.wasm)? {
+            need_crypto = true;
+            links.push(pack::compose::GraphLink {
+                consumer: p.name.clone(),
+                import_module: INTERFACE.into(),
+                import_name: name.clone(),
+                provider: "granite-crypto".into(),
+                export_name: format!("{INTERFACE}.{name}"),
+            });
+        }
+    }
+    if need_crypto {
         components.push(pack::compose::Component {
             name: "granite-crypto".into(),
             wasm: component.to_vec(),
@@ -90,6 +108,76 @@ pub fn compose_all(
         bail!("the composed actor still imports {INTERFACE}: {left:?}");
     }
     Ok(composed)
+}
+
+/// The names `wasm` imports from [`INTERFACE`] and its exports can reach by calls (a
+/// merge drops a function nothing reaches, and an import only it called).
+fn called_crypto_imports(wasm: &[u8]) -> Result<Vec<String>> {
+    let mut imports: Vec<Option<String>> = Vec::new();
+    let mut calls: Vec<Vec<u32>> = Vec::new();
+    let mut roots: Vec<u32> = Vec::new();
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        match payload? {
+            wasmparser::Payload::ImportSection(section) => {
+                for import in section {
+                    let import = import?;
+                    if let wasmparser::TypeRef::Func(_) = import.ty {
+                        imports.push((import.module == INTERFACE).then(|| import.name.to_string()));
+                    }
+                }
+            }
+            wasmparser::Payload::ExportSection(section) => {
+                for export in section {
+                    let export = export?;
+                    if export.kind == wasmparser::ExternalKind::Func {
+                        roots.push(export.index);
+                    }
+                }
+            }
+            wasmparser::Payload::StartSection { func, .. } => roots.push(func),
+            wasmparser::Payload::ElementSection(section) => {
+                for element in section {
+                    if let wasmparser::ElementItems::Functions(funcs) = element?.items {
+                        for f in funcs {
+                            roots.push(f?);
+                        }
+                    }
+                }
+            }
+            wasmparser::Payload::CodeSectionEntry(body) => {
+                let mut out = Vec::new();
+                let mut ops = body.get_operators_reader()?;
+                while !ops.eof() {
+                    match ops.read()? {
+                        wasmparser::Operator::Call { function_index }
+                        | wasmparser::Operator::ReturnCall { function_index }
+                        | wasmparser::Operator::RefFunc { function_index } => {
+                            out.push(function_index)
+                        }
+                        _ => {}
+                    }
+                }
+                calls.push(out);
+            }
+            _ => {}
+        }
+    }
+    let n = imports.len() as u32;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut called = std::collections::BTreeSet::new();
+    while let Some(f) = roots.pop() {
+        if !seen.insert(f) {
+            continue;
+        }
+        if f < n {
+            if let Some(Some(name)) = imports.get(f as usize) {
+                called.insert(name.clone());
+            }
+        } else if let Some(out) = calls.get((f - n) as usize) {
+            roots.extend(out);
+        }
+    }
+    Ok(called.into_iter().collect())
 }
 
 /// The names `wasm` imports from [`INTERFACE`].

@@ -746,3 +746,141 @@ fn compiled_nonfinite_literals_are_the_readers() {
         );
     }
 }
+
+/// Compiled Wisp M3: a module calling host functions compiles to a package whose imports are
+/// exactly the interfaces it calls (the filesystem, and granite-crypto, composed in at build
+/// time): host-filesystem.wisp and host-crypto.wisp are included, host-keys.wisp is not.
+#[test]
+fn m3_a_package_imports_exactly_the_interfaces_it_calls() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let source = compiler::emit_wisp_module(
+        &root.join("tests/fixtures/wisp-m2/hostcalls.wisp"),
+        &[root.join("wisp")],
+        &root.join("wisp/interpreter/runtime.wisp"),
+    )
+    .expect("emit");
+    let dir = std::env::temp_dir().join(format!("wisp_m3_{}_imports", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("program.wisp");
+    std::fs::write(&file, &source).unwrap();
+    let out = dir.join("program");
+    let wasm = compile_big(&file, &out);
+    let engine = Engine::new(Config::new().wasm_tail_call(true)).unwrap();
+    let module = Module::new(&engine, std::fs::read(wasm).unwrap()).unwrap();
+    let interfaces: std::collections::BTreeSet<String> =
+        module.imports().map(|i| i.module().to_string()).collect();
+    assert_eq!(
+        interfaces.into_iter().collect::<Vec<_>>(),
+        ["granite:crypto/core", "theater:simple/filesystem"],
+        "the package imports only what it calls"
+    );
+}
+
+/// Compiled Wisp M3: a contract may name a record a required module declares (eventmodel's
+/// event, as store.wisp's contracts will). It crosses as eventmodel's Granite record, both
+/// ways: parse answers one, author-of takes one back.
+#[test]
+fn m3_a_required_modules_record_crosses_the_boundary() {
+    use pack::abi::Value;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dir = root.join("tests/fixtures/wisp-m2/field-104");
+    let source = compiler::emit_wisp_module(
+        &dir.join("wrapper.wisp"),
+        &[root.join("wisp")],
+        &root.join("wisp/interpreter/runtime.wisp"),
+    )
+    .expect("emit");
+    let mut pkg = Package::compile(&source, "wrapper");
+    let text = std::fs::read_to_string(dir.join("corpus/valid.txt")).unwrap();
+    let b = Value::S32(10_000_000);
+    let event = match pkg.call(
+        "wisp:module/wrapper.wisp-pkg--wrapper--parse",
+        Value::Tuple(vec![b.clone(), Value::String(text)]),
+    ) {
+        Value::Result { value: Ok(r), .. } => match *r {
+            Value::Result { value: Ok(e), .. } => *e,
+            other => panic!("not an event: {other:?}"),
+        },
+        other => panic!("refused: {other:?}"),
+    };
+    assert!(
+        matches!(&event, Value::Record { type_name, .. } if type_name == "wr--eventmodel--event"),
+        "{event:?}"
+    );
+    assert_eq!(
+        pkg.call(
+            "wisp:module/wrapper.wisp-pkg--wrapper--author-of",
+            Value::Tuple(vec![b, event]),
+        ),
+        Value::Result {
+            ok_type: pack::abi::ValueType::String,
+            err_type: pack::abi::ValueType::String,
+            value: Ok(Box::new(Value::String("a".repeat(64)))),
+        }
+    );
+}
+
+/// A non-lambda define is one value, evaluated once (as the interpreter does at load): module
+/// state a function changes is seen by the next call. field's paths.wisp keeps its store
+/// directory this way; a fresh value each use lost it.
+#[test]
+fn a_defines_value_is_kept_across_calls() {
+    use pack::abi::Value;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let source = compiler::emit_wisp_module(
+        &root.join("tests/fixtures/wisp-m2/state.wisp"),
+        &[root.join("wisp")],
+        &root.join("wisp/interpreter/runtime.wisp"),
+    )
+    .expect("emit");
+    let mut pkg = Package::compile(&source, "state");
+    let b = Value::S32(1_000_000);
+    let ok = |v: Value| match v {
+        Value::Result { value: Ok(x), .. } => *x,
+        other => panic!("{other:?}"),
+    };
+    let dir = |pkg: &mut Package| {
+        ok(pkg.call(
+            "wisp:module/state.wisp-pkg--state--dir",
+            Value::Tuple(vec![b.clone()]),
+        ))
+    };
+    assert_eq!(dir(&mut pkg), Value::String("field".into()));
+    ok(pkg.call(
+        "wisp:module/state.wisp-pkg--state--set-dir",
+        Value::Tuple(vec![b.clone(), Value::String("var/node".into())]),
+    ));
+    assert_eq!(dir(&mut pkg), Value::String("var/node".into()));
+}
+
+/// A define that fails as the package starts fails it for good, as a failing define fails the
+/// interpreter's require: every export answers the load's failure, every time, even one that
+/// doesn't touch the define (lux).
+#[test]
+fn a_failing_define_fails_the_whole_package() {
+    use pack::abi::Value;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let source = compiler::emit_wisp_module(
+        &root.join("tests/fixtures/wisp-m2/brokendef.wisp"),
+        &[root.join("wisp")],
+        &root.join("wisp/interpreter/runtime.wisp"),
+    )
+    .expect("emit");
+    let mut pkg = Package::compile(&source, "brokendef");
+    for _ in 0..2 {
+        match pkg.call(
+            "wisp:module/brokendef.wisp-pkg--brokendef--fine",
+            Value::Tuple(vec![Value::S32(1_000_000), Value::S32(7)]),
+        ) {
+            Value::Result {
+                value: Err(why), ..
+            } => assert_eq!(
+                *why,
+                Value::String(
+                    "cannot load module brokendef: car/cdr expects a nonempty list".into()
+                )
+            ),
+            other => panic!("a broken package answered {other:?}"),
+        }
+    }
+}

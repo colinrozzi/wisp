@@ -3786,6 +3786,9 @@ pub(crate) fn generate_pack_wrapper(
             let param = &func.params[0];
             // The small scalars have no arm in generate_cgrf_decode_param (they
             // decoded as 0); the recursive decoder reads them.
+            // A record too: generate_cgrf_decode_param's record arm reads only scalar
+            // fields at fixed offsets (a string field decoded empty); the recursive
+            // decoder's reads its node.
             let use_recursive = matches!(
                 param.ty,
                 Type::Option(_)
@@ -3796,7 +3799,8 @@ pub(crate) fn generate_pack_wrapper(
                     | Type::U8
                     | Type::U16
                     | Type::U32
-            );
+            ) || (matches!(param.ty, Type::Record(_))
+                && decodes_by_index(&param.ty));
             if use_recursive {
                 // Read root_index from CGRF header
                 out.push_str("    local.get $in_ptr\n");
@@ -4637,7 +4641,20 @@ pub(crate) fn generate_import_wrapper(out: &mut String, import: &Import) {
         for (i, param) in import.params.iter().enumerate() {
             out.push_str(&format!("    ;; Encode param {} ({})\n", i, param.name));
             let param_local = format!("${}", param.name);
+            // A tuple or record argument's encoder sets the tuple locals to its own
+            // node's (and restores them only for its own children), so this wrapper's
+            // tuple state is saved around it, or the next index lands in the
+            // argument's array and the root becomes the argument (a cyclic graph).
+            let save = codec_reaches(&param.ty, &|t| {
+                matches!(t, Type::Tuple(_) | Type::Record(_))
+            });
+            if save {
+                emit_codec_push(out, &IMPORT_TUPLE_LOCALS);
+            }
             generate_cgrf_encode_recursive(out, &param.ty, &param_local);
+            if save {
+                emit_codec_pop(out, &IMPORT_TUPLE_LOCALS);
+            }
 
             // Write child's node index to child_indices[i]
             out.push_str("    local.get $out_ptr\n");
@@ -5392,6 +5409,8 @@ const DEC_LIST_LOCALS: [&str; 5] = [
     "dec_list_node_offset",
 ];
 const DEC_TUPLE_LOCALS: [&str; 2] = ["dec_tuple_ptr", "dec_tuple_node_offset"];
+/// An import wrapper's own argument tuple, kept across a tuple or record argument's encoding.
+const IMPORT_TUPLE_LOCALS: [&str; 3] = ["enc_tuple_header", "enc_tuple_ci_pos", "enc_save_root"];
 /// Option and result decoding share this local.
 const DEC_OPT_LOCALS: [&str; 1] = ["dec_opt_ptr"];
 
@@ -6077,21 +6096,49 @@ pub(crate) fn generate_cgrf_encode_recursive(out: &mut String, ty: &Type, value_
 /// recursive decoder reads. Records, variants, `any`, resources and `u64` keep
 /// the older positional path.
 fn decodes_by_index(ty: &Type) -> bool {
+    decodes_by_index_through(ty, &mut Vec::new())
+}
+
+/// `decodes_by_index`, through a record's fields (the recursive decoder's record arm reads
+/// any record node); `seen` keeps a record that contains itself from looping.
+fn decodes_by_index_through(ty: &Type, seen: &mut Vec<String>) -> bool {
     match ty {
-        Type::S32
-        | Type::S64
-        | Type::F32
-        | Type::F64
-        | Type::Bool
-        | Type::U8
-        | Type::U16
-        | Type::U32 => true,
-        Type::Str => true,
-        Type::List(t) | Type::Option(t) => decodes_by_index(t),
-        Type::Result(t, e) => decodes_by_index(t) && decodes_by_index(e),
-        Type::Tuple(ts) => ts.iter().all(decodes_by_index),
-        _ => false,
+        Type::Record(name) => {
+            if seen.contains(name) {
+                return true;
+            }
+            seen.push(name.clone());
+            let fields: Option<Vec<Type>> = ENC_RECORDS.with(|t| {
+                t.borrow()
+                    .get(name)
+                    .map(|d| d.fields.iter().map(|f| f.ty.clone()).collect())
+            });
+            // a 64-bit field is stored at its own width (emit_store_payload, 3ceba0ec)
+            fields.is_some_and(|fs| fs.iter().all(|f| decodes_by_index_through(f, seen)))
+        }
+        Type::List(t) | Type::Option(t) => decodes_by_index_through(t, seen),
+        Type::Result(t, e) => {
+            decodes_by_index_through(t, seen) && decodes_by_index_through(e, seen)
+        }
+        Type::Tuple(ts) => ts.iter().all(|t| decodes_by_index_through(t, seen)),
+        other => decodes_by_index_scalar(other),
     }
+}
+
+/// The scalars and strings the recursive decoder reads by index.
+fn decodes_by_index_scalar(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::S32
+            | Type::S64
+            | Type::F32
+            | Type::F64
+            | Type::Bool
+            | Type::U8
+            | Type::U16
+            | Type::U32
+            | Type::Str
+    )
 }
 
 /// Generate WAT to scan from offset 16 to find node at index $dec_child_idx.
