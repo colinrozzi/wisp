@@ -696,16 +696,28 @@ pub(crate) fn check_expr(
         }
         Expr::Match { expr, cases } => {
             let expr_ty = check_expr(expr, env, signatures, globals, records, variants)?;
-            // Desugar a `_` wildcard into explicit arms before checking coverage.
-            let effective = expand_match_wildcard(cases, &expr_ty, variants);
-            let cases = &effective;
+            // A `_` wildcard is one arm (match_arms): its body is checked once, here, and
+            // it covers every case the concrete arms leave.
+            let effective = match_arms(cases, &expr_ty, variants);
+            let wild = effective.iter().find(|a| a.case_name == "_");
+            let wild_ty = match wild {
+                Some(w) => Some(check_expr(
+                    &w.body, env, signatures, globals, records, variants,
+                )?),
+                None => None,
+            };
+            let cases: Vec<&MatchArm> = effective
+                .iter()
+                .copied()
+                .filter(|a| a.case_name != "_")
+                .collect();
 
             // Handle Option and Result types specially
             match &expr_ty {
                 Type::Option(inner_ty) => {
                     // Option can match on 'some' and 'none'
-                    let mut result_ty: Option<Type> = None;
-                    for arm in cases {
+                    let mut result_ty: Option<Type> = wild_ty.clone();
+                    for arm in &cases {
                         // Validate case names and bindings for option
                         let expected_bindings = match arm.case_name.as_str() {
                             "some" => 1,
@@ -748,7 +760,7 @@ pub(crate) fn check_expr(
                     }
                     // Exhaustiveness: both 'some' and 'none' must be covered.
                     for req in ["some", "none"] {
-                        if !cases.iter().any(|a| a.case_name == req) {
+                        if wild.is_none() && !cases.iter().any(|a| a.case_name == req) {
                             bail!("non-exhaustive match on option: missing '{}' case", req);
                         }
                     }
@@ -756,8 +768,8 @@ pub(crate) fn check_expr(
                 }
                 Type::Result(ok_ty, err_ty) => {
                     // Result can match on 'ok' and 'err'
-                    let mut result_ty: Option<Type> = None;
-                    for arm in cases {
+                    let mut result_ty: Option<Type> = wild_ty.clone();
+                    for arm in &cases {
                         // Validate case names and bindings for result
                         let (expected_bindings, payload_ty) = match arm.case_name.as_str() {
                             "ok" => (1, (**ok_ty).clone()),
@@ -800,7 +812,7 @@ pub(crate) fn check_expr(
                     }
                     // Exhaustiveness: both 'ok' and 'err' must be covered.
                     for req in ["ok", "err"] {
-                        if !cases.iter().any(|a| a.case_name == req) {
+                        if wild.is_none() && !cases.iter().any(|a| a.case_name == req) {
                             bail!("non-exhaustive match on result: missing '{}' case", req);
                         }
                     }
@@ -813,8 +825,8 @@ pub(crate) fn check_expr(
                         .ok_or_else(|| anyhow!("unknown variant type '{}'", variant_name))?;
 
                     // Check that all cases exist and have correct bindings
-                    let mut result_ty: Option<Type> = None;
-                    for arm in cases {
+                    let mut result_ty: Option<Type> = wild_ty.clone();
+                    for arm in &cases {
                         let (_, case) = variant_def.find_case(&arm.case_name).ok_or_else(|| {
                             anyhow!("variant '{}' has no case '{}'", variant_name, arm.case_name)
                         })?;
@@ -854,7 +866,7 @@ pub(crate) fn check_expr(
                         .cases
                         .iter()
                         .map(|c| c.name.as_str())
-                        .filter(|n| !cases.iter().any(|a| a.case_name == *n))
+                        .filter(|n| wild.is_none() && !cases.iter().any(|a| a.case_name == *n))
                         .collect();
                     if !missing.is_empty() {
                         bail!(

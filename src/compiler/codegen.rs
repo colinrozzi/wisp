@@ -551,44 +551,44 @@ pub(crate) fn gen_expr(
             let value_ptr = env.declare_local(Type::S32);
             out.push_str(&format!("{}local.set {}\n", pad, value_ptr));
 
-            // Desugar a `_` wildcard the same way the checker did. Arms written in
-            // the source are used as they are (RC's analysis knows those nodes);
-            // the arms a wildcard expands to are clones, analysed here.
-            let effective = expand_match_wildcard(cases, &expr_ty, variants);
-            let arm_refs: Vec<&MatchArm> = effective
-                .iter()
-                .map(|a| {
-                    cases
-                        .iter()
-                        .find(|o| o.case_name == a.case_name)
-                        .unwrap_or(a)
-                })
-                .collect();
-            let synthesized: Vec<&MatchArm> = arm_refs
-                .iter()
-                .copied()
-                .filter(|a| !cases.iter().any(|o| std::ptr::eq(o, *a)))
-                .collect();
-            let overlay = rc_on() && !synthesized.is_empty();
-            if overlay {
-                rc_push_overlay(expr, &synthesized);
-            }
-            let cases = &arm_refs;
+            // A `_` wildcard is one arm, last (match_arms, as the checker sees it), emitted
+            // once as the dispatch's final else. Every arm is the source's own node, so
+            // RC's analysis of the function covers it.
+            let effective = match_arms(cases, &expr_ty, variants);
+            let cases = &effective;
             // RC: per arm, the outer bindings that die at its start.
             let arm_bodies: Vec<&Expr> = cases.iter().map(|a| &a.body).collect();
             let arm_names: Vec<&[String]> = cases.iter().map(|a| a.bindings.as_slice()).collect();
             let arm_drops = rc_branch_drops(&arm_bodies, &arm_names);
 
             // Handle Option, Result, and Variant types
-            let match_result = match &expr_ty {
+            match &expr_ty {
                 Type::Option(inner_ty) => {
                     // Option: discriminant 0 = none, 1 = some
-                    // Load discriminant
-                    out.push_str(&format!("{}local.get {}\n", pad, value_ptr));
-                    out.push_str(&format!("{}i32.load\n", pad));
+                    // Load discriminant (none to test when the only arm is a wildcard)
+                    if cases.len() > 1 {
+                        out.push_str(&format!("{}local.get {}\n", pad, value_ptr));
+                        out.push_str(&format!("{}i32.load\n", pad));
+                    }
 
                     let num_cases = cases.len();
                     for (i, arm) in cases.iter().enumerate() {
+                        if arm.case_name == "_" {
+                            // the wildcard, last: the chain's final else, emitted once
+                            emit_drop_names(out, &format!("{pad}    "), env, &arm_drops[i]);
+                            gen_expr(
+                                &arm.body,
+                                out,
+                                indent + 4,
+                                env,
+                                signatures,
+                                globals,
+                                records,
+                                variants,
+                                is_tail,
+                            );
+                            continue;
+                        }
                         let case_idx = match arm.case_name.as_str() {
                             "none" => 0,
                             "some" => 1,
@@ -697,12 +697,30 @@ pub(crate) fn gen_expr(
                 }
                 Type::Result(ok_ty, err_ty) => {
                     // Result: discriminant 0 = ok, 1 = err
-                    // Load discriminant
-                    out.push_str(&format!("{}local.get {}\n", pad, value_ptr));
-                    out.push_str(&format!("{}i32.load\n", pad));
+                    // Load discriminant (none to test when the only arm is a wildcard)
+                    if cases.len() > 1 {
+                        out.push_str(&format!("{}local.get {}\n", pad, value_ptr));
+                        out.push_str(&format!("{}i32.load\n", pad));
+                    }
 
                     let num_cases = cases.len();
                     for (i, arm) in cases.iter().enumerate() {
+                        if arm.case_name == "_" {
+                            // the wildcard, last: the chain's final else, emitted once
+                            emit_drop_names(out, &format!("{pad}    "), env, &arm_drops[i]);
+                            gen_expr(
+                                &arm.body,
+                                out,
+                                indent + 4,
+                                env,
+                                signatures,
+                                globals,
+                                records,
+                                variants,
+                                is_tail,
+                            );
+                            continue;
+                        }
                         let (case_idx, payload_ty) = match arm.case_name.as_str() {
                             "ok" => (0, (**ok_ty).clone()),
                             "err" => (1, (**err_ty).clone()),
@@ -824,6 +842,22 @@ pub(crate) fn gen_expr(
                     }
 
                     for (i, arm) in cases.iter().enumerate() {
+                        if arm.case_name == "_" {
+                            // the wildcard, last: the chain's final else, emitted once
+                            emit_drop_names(out, &format!("{pad}    "), env, &arm_drops[i]);
+                            gen_expr(
+                                &arm.body,
+                                out,
+                                indent + 4,
+                                env,
+                                signatures,
+                                globals,
+                                records,
+                                variants,
+                                is_tail,
+                            );
+                            continue;
+                        }
                         let (case_idx, case) = variant_def
                             .find_case(&arm.case_name)
                             .expect("case should exist");
@@ -986,11 +1020,7 @@ pub(crate) fn gen_expr(
                     result_ty
                 }
                 _ => panic!("match expression must be variant, option, or result"),
-            };
-            if overlay {
-                rc_pop_overlay();
             }
-            match_result
         }
         // Option: some - allocate, store discriminant 1, store value
         Expr::Some { inner_type, value } => {

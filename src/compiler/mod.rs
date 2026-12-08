@@ -990,53 +990,35 @@ pub struct MatchArm {
     body: Expr,
 }
 
-/// Expand a `_` wildcard arm into explicit arms for every case the concrete arms
-/// don't cover — each with fresh, unused bindings matching that case's payload
-/// arity and the wildcard's body. Non-wildcard matches pass through unchanged.
-/// Both the type checker and codegen call this so they see the same arm set, and
-/// the gnarly discriminant codegen needs no special wildcard handling.
-fn expand_match_wildcard(
-    cases: &[MatchArm],
+/// The arms a match runs: the concrete arms as written, then a `_` wildcard's arm, once
+/// and last, if any case is left for it (a `_` that covers nothing is dropped). The
+/// wildcard stays one arm: the checker checks its body once and codegen emits it once,
+/// as the dispatch's final else. Expanding it into an arm per uncovered case copied its
+/// body each time, so value-cases nested in each other's else grew exponentially (0328).
+/// Both the type checker and codegen call this so they see the same arm set.
+fn match_arms<'a>(
+    cases: &'a [MatchArm],
     expr_ty: &Type,
     variants: &HashMap<String, VariantDef>,
-) -> Vec<MatchArm> {
+) -> Vec<&'a MatchArm> {
     let Some(wild) = cases.iter().find(|a| a.case_name == "_") else {
-        return cases.to_vec();
+        return cases.iter().collect();
     };
-    let covered: std::collections::HashSet<&str> = cases
-        .iter()
-        .filter(|a| a.case_name != "_")
-        .map(|a| a.case_name.as_str())
-        .collect();
-    let full: Vec<(String, usize)> = match expr_ty {
-        Type::Option(_) => vec![("some".to_string(), 1), ("none".to_string(), 0)],
-        Type::Result(_, _) => vec![("ok".to_string(), 1), ("err".to_string(), 1)],
+    let full: Vec<String> = match expr_ty {
+        Type::Option(_) => vec!["some".to_string(), "none".to_string()],
+        Type::Result(_, _) => vec!["ok".to_string(), "err".to_string()],
         Type::Variant(name) => match variants.get(name) {
-            Some(v) => v
-                .cases
-                .iter()
-                .map(|c| (c.name.clone(), c.payload.len()))
-                .collect(),
-            None => return cases.to_vec(),
+            Some(v) => v.cases.iter().map(|c| c.name.clone()).collect(),
+            None => return cases.iter().collect(),
         },
-        _ => return cases.to_vec(),
+        _ => return cases.iter().collect(),
     };
-    let mut out: Vec<MatchArm> = cases
+    let mut out: Vec<&MatchArm> = cases.iter().filter(|a| a.case_name != "_").collect();
+    if full
         .iter()
-        .filter(|a| a.case_name != "_")
-        .cloned()
-        .collect();
-    for (name, arity) in full {
-        if !covered.contains(name.as_str()) {
-            let bindings: Vec<String> = (0..arity).map(|i| format!("_wild_{name}_{i}")).collect();
-            let binding_mult = vec![Multiplicity::Un; bindings.len()];
-            out.push(MatchArm {
-                case_name: name,
-                bindings,
-                binding_mult,
-                body: wild.body.clone(),
-            });
-        }
+        .any(|name| !out.iter().any(|a| a.case_name == *name))
+    {
+        out.push(wild);
     }
     out
 }

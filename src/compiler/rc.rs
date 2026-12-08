@@ -180,8 +180,7 @@ impl Liveness {
 
 struct RcState {
     debug: bool,
-    /// The function being emitted; then overlays for match arms synthesized from a
-    /// `_` wildcard (codegen clones those, so they are analysed when emitted).
+    /// The function being emitted.
     liveness: Vec<Liveness>,
     /// Drop functions to emit, by mangled name.
     drops: BTreeMap<String, Type>,
@@ -247,28 +246,6 @@ pub(crate) fn rc_enter_function(body: &Expr) {
         s.liveness = vec![l];
         s.addr_frames = vec![Vec::new()];
     });
-}
-
-/// Analyse match arms that codegen synthesized (cloned) for a `_` wildcard, in
-/// the context of `match_expr`. Pop with `rc_pop_overlay` after the match.
-pub(crate) fn rc_push_overlay(match_expr: &Expr, arms: &[&MatchArm]) {
-    with_rc(|s| {
-        let after = s
-            .liveness
-            .iter()
-            .rev()
-            .find_map(|l| l.match_after.get(&(match_expr as *const Expr)).cloned())
-            .unwrap_or_default();
-        let mut l = Liveness::default();
-        for arm in arms {
-            l.body(&arm.body, &arm.bindings, &after);
-        }
-        s.liveness.push(l);
-    });
-}
-
-pub(crate) fn rc_pop_overlay() {
-    with_rc(|s| s.liveness.pop());
 }
 
 /// Whether this `Var` node is the last use of its binding on its path.
