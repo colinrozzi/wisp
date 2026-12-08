@@ -863,3 +863,35 @@ fn a_defines_value_is_kept_across_calls() {
     ));
     assert_eq!(dir(&mut pkg), Value::String("var/node".into()));
 }
+
+/// A define that fails as the package starts fails it for good, as a failing define fails the
+/// interpreter's require: every export answers the load's failure, every time, even one that
+/// doesn't touch the define (lux).
+#[test]
+fn a_failing_define_fails_the_whole_package() {
+    use pack::abi::Value;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let source = compiler::emit_wisp_module(
+        &root.join("tests/fixtures/wisp-m2/brokendef.wisp"),
+        &[root.join("wisp")],
+        &root.join("wisp/interpreter/runtime.wisp"),
+    )
+    .expect("emit");
+    let mut pkg = Package::compile(&source, "brokendef");
+    for _ in 0..2 {
+        match pkg.call(
+            "wisp:module/brokendef.wisp-pkg--brokendef--fine",
+            Value::Tuple(vec![Value::S32(1_000_000), Value::S32(7)]),
+        ) {
+            Value::Result {
+                value: Err(why), ..
+            } => assert_eq!(
+                *why,
+                Value::String(
+                    "cannot load module brokendef: car/cdr expects a nonempty list".into()
+                )
+            ),
+            other => panic!("a broken package answered {other:?}"),
+        }
+    }
+}

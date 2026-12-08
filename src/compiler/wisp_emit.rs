@@ -1263,7 +1263,7 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
     );
     out.push_str(MATCH_SUPPORT);
     // every value define, in module and source order (wisp-init)
-    let mut value_defines: Vec<String> = Vec::new();
+    let mut value_defines: Vec<(String, String)> = Vec::new();
     for m in &modules {
         for (rname, fields) in &m.records {
             let id = record_id_fn(&m.name, rname);
@@ -1321,7 +1321,7 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
                     let e = em
                         .expr(value, &[])
                         .map_err(|e| format!("{}.{}: {e}", m.name, name))?;
-                    value_defines.push(granite.clone());
+                    value_defines.push((granite.clone(), m.name.clone()));
                     // evaluated once, on first use, and kept: the interpreter evaluates a
                     // define once at load, so module state (a vector paths.wisp changes with
                     // vector-set!, say) is one value, not a fresh one each use
@@ -1341,13 +1341,20 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
     // the package's start: every value define, in module and source order, as the interpreter
     // evaluates them when it loads the modules, so a define with an effect (an fs-mkdir, a
     // key-new) runs, and in order (lux). Each is then kept (the nullary fn above). Every export
-    // calls this first, under its budget; the first call does it, once.
-    let mut init = String::new();
-    for g in &value_defines {
-        init.push_str(&format!("\n      ({g})"));
+    // calls this first, under its budget; the first call does it, once. Like a load, it stops
+    // at the first define that fails, and that failure is the package's for good: every export
+    // answers it (fail closed, as the interpreter's require fails and nothing of the module
+    // runs; lux).
+    let mut init = String::from("(nil)");
+    for (g, module) in value_defines.iter().rev() {
+        let v = format!("v-{g}");
+        init = format!(
+            "(let ({v} ({g}))\n        (value-case {v}\n          ((failure why) (failure (string-append {} why)))\n          (else {init})))",
+            granite_string(&format!("cannot load module {module}: "))
+        );
     }
     out.push_str(&format!(
-        "(global $wisp-inited s32 mut 0)\n(fn wisp-init () s32\n  (if (global.get $wisp-inited) 0\n    (begin\n      (global.set $wisp-inited 1){init}\n      0)))\n\n"
+        "(global $wisp-inited s32 mut 0)\n(global $wisp-init-result value mut 0)\n(fn wisp-init () value\n  (if (global.get $wisp-inited) (global.get $wisp-init-result)\n    (begin\n      (global.set $wisp-inited 1)\n      (let (r {init})\n        (begin (global.set $wisp-init-result r) r)))))\n\n"
     ));
     let mut all = adapters;
     all.append(&mut em.lifted);
