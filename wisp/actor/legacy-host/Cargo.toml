@@ -23,28 +23,28 @@ clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
-theater = { git = "https://github.com/colinrozzi/theater.git", rev = "8ec7f5365f3f7de2f4d2a4f25a3ce8cb16de8d28" }
-theater-native = { git = "https://github.com/colinrozzi/theater.git", rev = "8ec7f5365f3f7de2f4d2a4f25a3ce8cb16de8d28" }
-theater-handler-rpc = { git = "https://github.com/colinrozzi/theater.git", rev = "8ec7f5365f3f7de2f4d2a4f25a3ce8cb16de8d28" }
-theater-handler-self = { git = "https://github.com/colinrozzi/theater.git", rev = "8ec7f5365f3f7de2f4d2a4f25a3ce8cb16de8d28" }
-theater-handler-store = { git = "https://github.com/colinrozzi/theater.git", rev = "8ec7f5365f3f7de2f4d2a4f25a3ce8cb16de8d28" }
-theater-handler-keys = { git = "https://github.com/colinrozzi/theater.git", rev = "8ec7f5365f3f7de2f4d2a4f25a3ce8cb16de8d28" }
-theater-handler-random = { git = "https://github.com/colinrozzi/theater.git", rev = "8ec7f5365f3f7de2f4d2a4f25a3ce8cb16de8d28" }
-theater-handler-runtime = { git = "https://github.com/colinrozzi/theater.git", rev = "8ec7f5365f3f7de2f4d2a4f25a3ce8cb16de8d28" }
-theater-handler-message-server = { git = "https://github.com/colinrozzi/theater.git", rev = "8ec7f5365f3f7de2f4d2a4f25a3ce8cb16de8d28" }
-theater-handler-timer = { git = "https://github.com/colinrozzi/theater.git", rev = "8ec7f5365f3f7de2f4d2a4f25a3ce8cb16de8d28" }
-theater-handler-assembler = { git = "https://github.com/colinrozzi/theater.git", rev = "8ec7f5365f3f7de2f4d2a4f25a3ce8cb16de8d28" }
-theater-handler-filesystem = { git = "https://github.com/colinrozzi/theater.git", rev = "8ec7f5365f3f7de2f4d2a4f25a3ce8cb16de8d28" }
-theater-handler-terminal = { git = "https://github.com/colinrozzi/theater.git", rev = "8ec7f5365f3f7de2f4d2a4f25a3ce8cb16de8d28" }
-theater-handler-http-client = { git = "https://github.com/colinrozzi/theater.git", rev = "8ec7f5365f3f7de2f4d2a4f25a3ce8cb16de8d28" }
-theater-handler-tcp = { git = "https://github.com/colinrozzi/theater.git", rev = "8ec7f5365f3f7de2f4d2a4f25a3ce8cb16de8d28" }
-theater-handler-udp = { git = "https://github.com/colinrozzi/theater.git", rev = "8ec7f5365f3f7de2f4d2a4f25a3ce8cb16de8d28" }
-theater-handler-process = { git = "https://github.com/colinrozzi/theater.git", rev = "8ec7f5365f3f7de2f4d2a4f25a3ce8cb16de8d28" }
-theater-handler-podman = { git = "https://github.com/colinrozzi/theater.git", rev = "8ec7f5365f3f7de2f4d2a4f25a3ce8cb16de8d28" }
-theater-handler-lifecycle = { git = "https://github.com/colinrozzi/theater.git", rev = "8ec7f5365f3f7de2f4d2a4f25a3ce8cb16de8d28" }
+theater = { git = "https://github.com/colinrozzi/theater.git", rev = "82a410697ff0eadd7973e90a47d009e931a4add6" }
+theater-native = { git = "https://github.com/colinrozzi/theater.git", rev = "82a410697ff0eadd7973e90a47d009e931a4add6" }
+theater-handler-rpc = { git = "https://github.com/colinrozzi/theater.git", rev = "82a410697ff0eadd7973e90a47d009e931a4add6" }
+theater-handler-self = { git = "https://github.com/colinrozzi/theater.git", rev = "82a410697ff0eadd7973e90a47d009e931a4add6" }
+theater-handler-store = { git = "https://github.com/colinrozzi/theater.git", rev = "82a410697ff0eadd7973e90a47d009e931a4add6" }
+theater-handler-keys = { git = "https://github.com/colinrozzi/theater.git", rev = "82a410697ff0eadd7973e90a47d009e931a4add6" }
+theater-handler-random = { git = "https://github.com/colinrozzi/theater.git", rev = "82a410697ff0eadd7973e90a47d009e931a4add6" }
+theater-handler-runtime = { git = "https://github.com/colinrozzi/theater.git", rev = "82a410697ff0eadd7973e90a47d009e931a4add6" }
+theater-handler-message-server = { git = "https://github.com/colinrozzi/theater.git", rev = "82a410697ff0eadd7973e90a47d009e931a4add6" }
+theater-handler-timer = { git = "https://github.com/colinrozzi/theater.git", rev = "82a410697ff0eadd7973e90a47d009e931a4add6" }
+theater-handler-assembler = { git = "https://github.com/colinrozzi/theater.git", rev = "82a410697ff0eadd7973e90a47d009e931a4add6" }
+theater-handler-filesystem = { git = "https://github.com/colinrozzi/theater.git", rev = "82a410697ff0eadd7973e90a47d009e931a4add6" }
+theater-handler-terminal = { git = "https://github.com/colinrozzi/theater.git", rev = "82a410697ff0eadd7973e90a47d009e931a4add6" }
+theater-handler-http-client = { git = "https://github.com/colinrozzi/theater.git", rev = "82a410697ff0eadd7973e90a47d009e931a4add6" }
+theater-handler-tcp = { git = "https://github.com/colinrozzi/theater.git", rev = "82a410697ff0eadd7973e90a47d009e931a4add6" }
+theater-handler-udp = { git = "https://github.com/colinrozzi/theater.git", rev = "82a410697ff0eadd7973e90a47d009e931a4add6" }
+theater-handler-process = { git = "https://github.com/colinrozzi/theater.git", rev = "82a410697ff0eadd7973e90a47d009e931a4add6" }
+theater-handler-podman = { git = "https://github.com/colinrozzi/theater.git", rev = "82a410697ff0eadd7973e90a47d009e931a4add6" }
+theater-handler-lifecycle = { git = "https://github.com/colinrozzi/theater.git", rev = "82a410697ff0eadd7973e90a47d009e931a4add6" }
 tokio = { version = "1", features = ["full"] }
 # Pack's compose: the actor with granite-crypto composed in (src/granite_crypto.rs)
-pack = { package = "packr", version = "=0.25.0" }
+pack = { package = "packr", version = "=0.25.1" }
 wasmparser = "0.219"
 sha2 = "0.10"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -58,7 +58,7 @@ debug = 0
 granite = { path = "../../.." }
 # build.rs checks granite-crypto.wasm against its pin and composes it into the actor
 anyhow = "1"
-pack = { package = "packr", version = "=0.25.0" }
+pack = { package = "packr", version = "=0.25.1" }
 sha2 = "0.10"
 toml = "0.8"
 wasmparser = "0.219"
@@ -74,15 +74,3 @@ p256 = { version = "0.13", features = ["pem", "pkcs8"] }
 hmac = "0.12"
 sha1 = "0.10"
 wat = "1.242.0"
-
-
-# packr 0.25.0 with pack#136 and #137 (pack main): compose's wasm-merge enables bulk memory
-# and tail calls, which the Granite-compiled actor uses, and keeps the actor's interface hashes
-# and order. Until a packr release has them. The whole family, from the
-# one commit, so theater and this crate share one packr-core.
-[patch.crates-io]
-packr = { git = "https://github.com/colinrozzi/pack.git", rev = "28d6a00" }
-packr-abi = { git = "https://github.com/colinrozzi/pack.git", rev = "28d6a00" }
-packr-core = { git = "https://github.com/colinrozzi/pack.git", rev = "28d6a00" }
-packr-derive = { git = "https://github.com/colinrozzi/pack.git", rev = "28d6a00" }
-packr-wasmtime = { git = "https://github.com/colinrozzi/pack.git", rev = "28d6a00" }
