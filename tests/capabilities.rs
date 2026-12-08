@@ -187,3 +187,70 @@ fn test_owned_capability_close_compiles() {
 "#;
     assert_eq!(compile_and_run(source), 0);
 }
+
+// A capability carried in a variant stays linear through a match: the arm's binding
+// takes its multiplicity from the payload's type, not only from a written `(lin T)`.
+const HOLDER: &str = "(capability Store)\n(variant holder (has Store) (empty))";
+
+#[test]
+fn test_capability_in_variant_dropped_through_named_arm_rejected() {
+    let err = compile_error(&format!(
+        "{HOLDER}
+(fn f ((h holder)) s32 (match h ((has c) (i32.const 0)) ((empty) (i32.const 0))))
+(export (fn test-func () s32 (i32.const 0)))"
+    ));
+    assert!(
+        err.contains("match binding 'c' is linear"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn test_capability_in_variant_duplicated_through_named_arm_rejected() {
+    let err = compile_error(&format!(
+        "{HOLDER}
+(fn f ((h holder)) s32
+  (match h ((has c) (i32.add (release-cap c) (release-cap c))) ((empty) (i32.const 0))))
+(export (fn test-func () s32 (i32.const 0)))"
+    ));
+    assert!(
+        err.contains("match binding 'c' is linear"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn test_capability_in_variant_dropped_through_wildcard_rejected() {
+    let err = compile_error(&format!(
+        "{HOLDER}
+(fn f ((h holder)) s32 (match h ((empty) (i32.const 0)) ((_) (i32.const 1))))
+(export (fn test-func () s32 (i32.const 0)))"
+    ));
+    assert!(err.contains("'_' covers 'has'"), "unexpected error: {err}");
+}
+
+#[test]
+fn test_capability_in_variant_used_once_compiles() {
+    let source = format!(
+        "{HOLDER}
+(fn f ((h holder)) s32 (match h ((has c) (release-cap c)) ((empty) (i32.const 0))))
+(export (fn test-func () s32 (i32.const 0)))"
+    );
+    assert_eq!(compile_and_run(&source), 0);
+}
+
+// Type-state: a linear variant carried in another variant, with no `lin` written on
+// the outer payload, is still linear when bound.
+#[test]
+fn test_linear_variant_in_variant_dropped_through_named_arm_rejected() {
+    let err = compile_error(
+        "(variant box (full (lin s32)) (empty))
+(variant crate (holds box) (bare))
+(fn f ((k crate)) s32 (match k ((holds b) (i32.const 0)) ((bare) (i32.const 0))))
+(export (fn test-func () s32 (i32.const 0)))",
+    );
+    assert!(
+        err.contains("match binding 'b' is linear"),
+        "unexpected error: {err}"
+    );
+}
