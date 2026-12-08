@@ -311,6 +311,46 @@ fn host_builtin(name: &str) -> Option<(String, &'static str)> {
     Some((format!("apply-{name}"), file))
 }
 
+/// The host files host_builtin draws on, beside runtime.wisp.
+const HOST_FILES: [&str; 3] = ["host-filesystem.wisp", "host-keys.wisp", "host-crypto.wisp"];
+
+/// The records the host files declare (dir-entry, file-metadata): what their verbs answer.
+/// Read from the files themselves, so a package knows them exactly as marshal registers them.
+fn host_records(dir: &Path) -> Result<BTreeMap<String, (&'static str, Fields)>, String> {
+    let mut out = BTreeMap::new();
+    for file in HOST_FILES {
+        let path = dir.join(file);
+        if !path.exists() {
+            continue;
+        }
+        for form in read_forms(&path)? {
+            let Some(f) = items(&form) else { continue };
+            if f.first().and_then(sym) != Some("record") {
+                continue;
+            }
+            let name = f.get(1).and_then(sym).ok_or("a host record needs a name")?;
+            let mut fields = Vec::new();
+            for field in &f[2..] {
+                match items(field) {
+                    Some([n, t]) => fields.push((sym(n).unwrap_or("").to_string(), t.clone())),
+                    _ => return Err(format!("{file}: record {name}: fields are (name type)")),
+                }
+            }
+            out.insert(name.to_string(), (file, fields));
+        }
+    }
+    Ok(out)
+}
+
+/// A record's fields: each name and its type.
+type Fields = Vec<(String, SExpr)>;
+
+/// The Granite fn giving a host record its type id: the one marshal registered for it by
+/// name, or entered on first use (marshal then finds it the same way).
+fn host_record_id_fn(name: &str) -> String {
+    format!("wisp-host-rec--{}", mangle(name))
+}
+
 /// Whether the Wisp reader reads `s` as a number (the runtime's numeric-token?): a digit or
 /// a dot after an optional sign, or inf, infinity or nan with an f32/f64 suffix. Granite's
 /// tokenizer reads only plain integers and the s64/f32/f64 suffixes as numbers, so a
@@ -441,6 +481,9 @@ struct Emitter {
     builtin_values: BTreeSet<String>,
     /// the host files (host_builtin) the program's host calls need
     host_files: BTreeSet<&'static str>,
+    /// the host files' records (host_records), and those the program names
+    host_records: BTreeMap<String, (&'static str, Fields)>,
+    used_host_records: BTreeSet<String>,
     next_id: usize,
     next_var: usize,
     module: String,
@@ -458,6 +501,38 @@ impl Emitter {
             .and_then(|g| g.get(name))
             .or_else(|| self.imports.get(&self.module).and_then(|g| g.get(name)))
             .cloned()
+    }
+
+    /// A host record's constructor or accessor (`dir-entry`, `dir-entry.name`), for a name
+    /// no module defines: the record's file is included and its id fn emitted.
+    fn host_record_global(&mut self, name: &str) -> Option<Global> {
+        let (rname, field) = match self.host_records.get(name) {
+            Some(_) => (name.to_string(), None),
+            None => {
+                let (r, f) = name.rsplit_once('.')?;
+                (r.to_string(), Some(f.to_string()))
+            }
+        };
+        let (file, fields) = self.host_records.get(&rname)?.clone();
+        let g = match field {
+            None => {
+                let types: Result<Vec<String>, String> =
+                    fields.iter().map(|(_, t)| Emitter::quote(t)).collect();
+                Global::Ctor {
+                    name: rname.clone(),
+                    id: host_record_id_fn(&rname),
+                    types: Emitter::list_of(&types.ok()?),
+                }
+            }
+            Some(f) => Global::Field {
+                name: rname.clone(),
+                id: host_record_id_fn(&rname),
+                index: fields.iter().position(|(n, _)| *n == f)?,
+            },
+        };
+        self.host_files.insert(file);
+        self.used_host_records.insert(rname);
+        Some(g)
     }
 
     /// A list<value> of already-emitted value expressions.
@@ -548,7 +623,11 @@ impl Emitter {
             "false" => return Ok("(boolean 0)".into()),
             _ => {}
         }
-        Ok(match self.lookup_global(s) {
+        let found = match self.lookup_global(s) {
+            Some(g) => Some(g),
+            None => self.host_record_global(s),
+        };
+        Ok(match found {
             Some(Global::Value { granite }) => format!("({granite})"),
             Some(Global::Fn { adapter, .. }) => {
                 format!(
@@ -576,7 +655,11 @@ impl Emitter {
             if SPECIAL.contains(&h) {
                 return self.special(h, v, locals);
             }
-            if let Some(g) = self.lookup_global(h) {
+            let found = match self.lookup_global(h) {
+                Some(g) => Some(g),
+                None => self.host_record_global(h),
+            };
+            if let Some(g) = found {
                 match g {
                     Global::Fn { granite, arity, .. } => {
                         if v.len() - 1 != arity {
@@ -1001,6 +1084,8 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
         records: BTreeMap::new(),
         builtin_values: BTreeSet::new(),
         host_files: BTreeSet::new(),
+        host_records: host_records(runtime.parent().unwrap_or(Path::new(".")))?,
+        used_host_records: BTreeSet::new(),
         next_id: 0,
         next_var: 0,
         module: String::new(),
@@ -1279,6 +1364,24 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
                 &target,
             )?);
         }
+    }
+    // the host records the program names: the type marshal registered for the name, or entered here
+    for rname in em.used_host_records.clone() {
+        let (file, fields) = em.host_records[&rname].clone();
+        let id = host_record_id_fn(&rname);
+        let mut schema = Vec::new();
+        for (fname, t) in &fields {
+            schema.push(format!(
+                "(sequence (list-push (list-push (list-new value) (symbol {})) {}))",
+                granite_string(fname),
+                Emitter::quote(t)?
+            ));
+        }
+        out.push_str(&format!(
+            "\n; host record {rname} ({file}): the id marshal registered for it by name, or entered here\n(global ${id} s32 mut -1)\n(fn {id} () s32\n  (if (i32.ge_s (global.get ${id}) 0) (global.get ${id})\n    (let (found (type-index {n}))\n      (let (id (if (i32.ge_s found 0) found (list-len (global.get $types))))\n        (begin\n          (if (i32.lt_s found 0)\n            (begin (global.set $types (list-push (global.get $types) (named-type {n} id 0 {schema}))) 0)\n            0)\n          (global.set ${id} id)\n          id)))))\n",
+            n = granite_string(&rname),
+            schema = Emitter::list_of(&schema)
+        ));
     }
     // host calls: the interpreter's own wrappers and marshal, and the files holding exactly
     // the interfaces the program calls (host_builtin), beside the runtime

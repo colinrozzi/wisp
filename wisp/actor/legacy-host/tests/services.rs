@@ -982,6 +982,22 @@ fn a_compiled_module_calls_host_functions_its_list_and_manifest_allow() {
         daemon.ok(&["eval", "ch", "(present? \"absent.txt\")"]),
         "false"
     );
+    // a host record (fs-list's dir-entry) read in the package, by match as store.wisp's
+    // dir-names does and by its accessor, as the interpreter reads it (ivo)
+    daemon.ok(&["eval", "ch", "(fs-write \"m3b.txt\" \"y\")"]);
+    daemon.ok(&["eval", "ch", "(require list \"std/list.wisp\")"]);
+    let interpreted = daemon.ok(&[
+        "eval",
+        "ch",
+        "(match (fs-list \".\") ((ok es) (map (lambda (e) (match e ((dir-entry name dir) name))) es)) ((err e) e))",
+    ]);
+    assert!(interpreted.contains("m3b.txt"), "{interpreted}");
+    let by_match = daemon.ok(&["eval", "ch", "(names \".\")"]);
+    let by_accessor = daemon.ok(&["eval", "ch", "(names-by-accessor \".\")"]);
+    assert_eq!(by_match, by_accessor);
+    for name in ["m3.txt", "m3b.txt"] {
+        assert!(by_match.contains(name), "{by_match}");
+    }
     // a loop of host calls in the package ends at the caller's step limit (lux); a small
     // limit, so the test doesn't spend minutes on host calls reaching the default one
     daemon.ok(&["eval", "ch", "(step-limit 20000)"]);
