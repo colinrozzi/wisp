@@ -6345,12 +6345,8 @@ pub(crate) fn generate_cgrf_decode_recursive(out: &mut String, ty: &Type) {
                 emit_codec_pop(out, &DEC_OPT_LOCALS);
             }
 
-            // Store decoded value at $dec_opt_ptr + 4
-            out.push_str("        local.get $dec_opt_ptr\n");
-            out.push_str("        i32.const 4\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        local.get $dec_result\n");
-            out.push_str("        i32.store\n");
+            // Store decoded value at $dec_opt_ptr + 4 (a 64-bit one at its own width)
+            emit_store_payload(out, inner_ty, "$dec_opt_ptr", 4);
 
             out.push_str("      )\n");
             out.push_str("      (else\n");
@@ -6508,24 +6504,8 @@ pub(crate) fn generate_cgrf_decode_recursive(out: &mut String, ty: &Type) {
                 // Find child node
                 generate_dec_find_node_by_index(out);
 
-                // Decode child
-                let save = codec_reaches(elem_ty, &uses_dec_tuple_locals);
-                if save {
-                    emit_codec_push(out, &DEC_TUPLE_LOCALS);
-                }
-                generate_cgrf_decode_recursive(out, elem_ty);
-                if save {
-                    emit_codec_pop(out, &DEC_TUPLE_LOCALS);
-                }
-
-                // Store decoded value at tuple_ptr + field_offset
-                out.push_str("    local.get $dec_tuple_ptr\n");
-                if field_offset > 0 {
-                    out.push_str(&format!("    i32.const {}\n", field_offset));
-                    out.push_str("    i32.add\n");
-                }
-                out.push_str("    local.get $dec_result\n"); // child's decoded value
-                out.push_str("    i32.store\n");
+                // Decode child into tuple_ptr + field_offset
+                emit_dec_field(out, elem_ty, field_offset);
 
                 field_offset += type_size(elem_ty);
             }
@@ -6601,6 +6581,12 @@ pub(crate) fn generate_cgrf_decode_recursive(out: &mut String, ty: &Type) {
             if save {
                 emit_codec_push(out, &DEC_OPT_LOCALS);
             }
+            // with a 64-bit side, the store below goes by the tag again: keep it across a
+            // nested decode (a load from the struct would be checked as an input read, #184)
+            let wide = wide_scalar(ok_ty) || wide_scalar(err_ty);
+            if wide {
+                emit_codec_push(out, &["dec_tmp"]);
+            }
             out.push_str("        local.get $dec_tmp\n"); // tag
             out.push_str("        (if\n");
             out.push_str("          (then\n");
@@ -6612,16 +6598,24 @@ pub(crate) fn generate_cgrf_decode_recursive(out: &mut String, ty: &Type) {
             generate_cgrf_decode_recursive(out, ok_ty);
             out.push_str("          )\n");
             out.push_str("        )\n");
+            if wide {
+                emit_codec_pop(out, &["dec_tmp"]);
+            }
             if save {
                 emit_codec_pop(out, &DEC_OPT_LOCALS);
             }
 
-            // Store payload at result_ptr + 4
-            out.push_str("        local.get $dec_opt_ptr\n");
-            out.push_str("        i32.const 4\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        local.get $dec_result\n");
-            out.push_str("        i32.store\n");
+            // Store payload at result_ptr + 4. With a 64-bit side, by the tag (kept above):
+            // that side at its own width, the other as i32.
+            if wide {
+                out.push_str("        local.get $dec_tmp\n        (if\n          (then\n");
+                emit_store_payload(out, err_ty, "$dec_opt_ptr", 4);
+                out.push_str("          )\n          (else\n");
+                emit_store_payload(out, ok_ty, "$dec_opt_ptr", 4);
+                out.push_str("          )\n        )\n");
+            } else {
+                emit_store_payload(out, ok_ty, "$dec_opt_ptr", 4);
+            }
 
             out.push_str("      )\n");
             out.push_str("    )\n");
@@ -6703,22 +6697,7 @@ pub(crate) fn generate_cgrf_decode_recursive(out: &mut String, ty: &Type) {
                 out.push_str("    i32.load\n");
                 out.push_str("    local.set $dec_child_idx\n");
                 generate_dec_find_node_by_index(out);
-                let save = codec_reaches(fty, &uses_dec_tuple_locals);
-                if save {
-                    emit_codec_push(out, &DEC_TUPLE_LOCALS);
-                }
-                generate_cgrf_decode_recursive(out, fty);
-                if save {
-                    emit_codec_pop(out, &DEC_TUPLE_LOCALS);
-                }
-                out.push_str("    local.get $dec_tuple_ptr\n");
-                if field_offset > 0 {
-                    out.push_str(&format!("    i32.const {field_offset}\n"));
-                    out.push_str("    i32.add\n");
-                }
-                out.push_str("    local.get $dec_result\n");
-                // as the tuple arm stores (an s64 is decoded to i32 here today)
-                out.push_str("    i32.store\n");
+                emit_dec_field(out, fty, field_offset);
                 field_offset += type_size(fty);
             }
             out.push_str("    local.get $dec_tuple_ptr\n");
@@ -6730,6 +6709,49 @@ pub(crate) fn generate_cgrf_decode_recursive(out: &mut String, ty: &Type) {
             out.push_str("    local.set $dec_result\n");
         }
     }
+}
+
+/// Store a decoded value of type `ty` at `dest + offset`. A 64-bit scalar is loaded again
+/// from its node's payload (`$dec_node_offset`, which nothing has moved since its decode
+/// found it) and stored at its own width: `$dec_result` is an i32, which truncated it
+/// (3ceba0ec). Anything else is `$dec_result`, stored as i32 (f32's bits included).
+fn emit_store_payload(out: &mut String, ty: &Type, dest: &str, offset: usize) {
+    out.push_str(&format!("    local.get {dest}\n"));
+    if offset > 0 {
+        out.push_str(&format!("    i32.const {offset}\n    i32.add\n"));
+    }
+    let wide = match ty {
+        Type::S64 | Type::U64 => Some(("i64.load", "i64.store")),
+        Type::F64 => Some(("f64.load", "f64.store")),
+        _ => None,
+    };
+    match wide {
+        Some((load, store)) => out.push_str(&format!(
+            "    local.get $in_ptr\n    local.get $dec_node_offset\n    i32.add\n    {load} offset=8\n    {store}\n"
+        )),
+        None => out.push_str("    local.get $dec_result\n    i32.store\n"),
+    }
+}
+
+/// Whether a value of `ty` is a 64-bit scalar stored in place (see emit_store_payload).
+fn wide_scalar(ty: &Type) -> bool {
+    matches!(ty, Type::S64 | Type::U64 | Type::F64)
+}
+
+/// Decode the node at `$dec_node_offset` (a tuple's or record's field of type `ty`) into
+/// `$dec_tuple_ptr + offset`, keeping the tuple locals across a nested tuple or record.
+fn emit_dec_field(out: &mut String, ty: &Type, offset: usize) {
+    if !wide_scalar(ty) {
+        let save = codec_reaches(ty, &uses_dec_tuple_locals);
+        if save {
+            emit_codec_push(out, &DEC_TUPLE_LOCALS);
+        }
+        generate_cgrf_decode_recursive(out, ty);
+        if save {
+            emit_codec_pop(out, &DEC_TUPLE_LOCALS);
+        }
+    }
+    emit_store_payload(out, ty, "$dec_tuple_ptr", offset);
 }
 
 /// Whether decoding `t` itself uses the tuple decoder's locals (a tuple or a record).
