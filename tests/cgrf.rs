@@ -828,9 +828,6 @@ fn an_export_taking_a_record_decodes_its_fields() {
 
 /// An import whose arguments include a record (after an s32) encodes a graph Pack reads as
 /// that tuple. The record's encoder took over the wrapper's own tuple state, so the next
-
-/// An import whose arguments include a record (after an s32) encodes a graph Pack reads as
-/// that tuple. The record's encoder took over the wrapper's own tuple state, so the next
 /// child index landed in the record's array and the root became the record (a cycle).
 #[test]
 fn an_import_with_a_record_argument_encodes_the_tuple() {
