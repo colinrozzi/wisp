@@ -989,3 +989,100 @@ fn a_compiled_module_calls_host_functions_its_list_and_manifest_allow() {
     let looped = format!("{}{}", text(&looped.stdout), text(&looped.stderr));
     assert!(looped.contains("evaluation step limit"), "{looped}");
 }
+
+/// Compiled Wisp M3 (lux, tova): every host verb store.wisp uses, given a bad argument, is
+/// refused the same way compiled as interpreted, because compiled code calls the same
+/// wrappers. One daemon runs the same bundle twice, hostbad compiled in one and interpreted
+/// in the other, with the same filesystem and keys grants; every call prints the same.
+#[test]
+fn bad_host_arguments_are_refused_the_same_compiled_and_interpreted() {
+    use wisp_interpreter_actor::bundle::{CompiledModule, Shape};
+    let actor = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/services-test")
+        .join(format!("{}-host-bad", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut sources = wisp_interpreter_actor::bundle::std_built_in();
+    sources.insert(
+        "app/hostbad.wisp".into(),
+        std::fs::read_to_string(actor.join("../../tests/fixtures/wisp-m2/hostbad.wisp")).unwrap(),
+    );
+    sources.insert(
+        "app/main.wisp".into(),
+        "(require hostbad \"./hostbad.wisp\")\n".into(),
+    );
+    let mut compiled = Shape::whole();
+    compiled.compile = vec![CompiledModule::parse(
+        "app/hostbad.wisp=theater:simple/filesystem,theater:simple/keys",
+    )];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/services-test")
+        .join(format!("{}-hostbad", std::process::id()));
+    let stock = std::fs::read_to_string(actor.join("manifest.toml")).unwrap();
+    let mut services = format!(
+        "[keys]\ndir = {:?}\n\n",
+        dir.join("keys").display().to_string()
+    );
+    for (name, shape) in [("hc", &compiled), ("hi", &Shape::whole())] {
+        let package =
+            wisp_interpreter_actor::bundle::build_built_in(&sources, &dir.join(name), shape)
+                .unwrap();
+        let manifest = dir.join(format!("{name}.toml"));
+        std::fs::write(
+            &manifest,
+            stock
+                .replace(
+                    "package = \"./actor.wasm\"",
+                    &format!("package = \"{}\"", package.display()),
+                )
+                .replace(
+                    "name = \"wisp-interpreter\"",
+                    &format!("name = \"{name}\"\ninitial_state = \"start app/main.wisp\""),
+                )
+                + &format!(
+                    "\n[[handler]]\ntype = \"filesystem\"\npath = {:?}\n",
+                    root.join("fs").display().to_string()
+                ),
+        )
+        .unwrap();
+        services.push_str(&format!(
+            "[[service]]\nname = \"{name}\"\nmanifest = {:?}\n\n",
+            manifest.display().to_string()
+        ));
+    }
+    std::fs::create_dir_all(dir.join("keys")).unwrap();
+    let daemon = Daemon::start("hostbad", &[], &services);
+    for name in ["hc", "hi"] {
+        daemon.until(name, "running", |row| row[1] == "running");
+    }
+    let both = |session: &str, form: &str| {
+        let out = daemon.cli(&["eval", session, form]);
+        format!("{}{}", text(&out.stdout), text(&out.stderr))
+    };
+    for f in [
+        "read-outside",
+        "write-outside",
+        "durable-outside",
+        "append-outside",
+        "mkdir-outside",
+        "list-outside",
+        "exists-outside",
+        "delete-outside",
+        "write-not-string",
+        "read-no-path",
+        "append-one-arg",
+        "key-new-escape",
+        "key-new-empty",
+        "key-public-missing",
+        "sign-missing",
+        "sign-not-string",
+        "sha256-number",
+        "verify-bad-hex",
+    ] {
+        let form = format!("({f})");
+        let (c, i) = (both("hc", &form), both("hi", &form));
+        eprintln!("{f}: {}", i.trim());
+        assert_eq!(c, i, "{f}: compiled and interpreted differ");
+    }
+}
