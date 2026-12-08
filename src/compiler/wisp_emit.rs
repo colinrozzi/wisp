@@ -3,7 +3,8 @@
 //! (wisp/interpreter/runtime.wisp), which Granite compiles to a Pack package.
 //!
 //! Every Wisp value is the runtime's `value`. A top-level `(define f (lambda ...))` becomes
-//! a Granite fn; any other top-level define becomes a nullary fn evaluated where it is used.
+//! a Granite fn; any other top-level define becomes a nullary fn giving its value, evaluated
+//! once on first use and kept (the interpreter evaluates it once, at load).
 //! A lambda used as a value becomes the runtime's closure variant with its body an
 //! `(integer id)`, its captured values in its parameter slot and its home `#compiled`; a
 //! generated dispatcher switches on the id (Granite has no indirect calls). A builtin is
@@ -1312,7 +1313,12 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
                     let e = em
                         .expr(value, &[])
                         .map_err(|e| format!("{}.{}: {e}", m.name, name))?;
-                    out.push_str(&format!("(fn {granite} () value {e})\n\n"));
+                    // evaluated once, on first use, and kept: the interpreter evaluates a
+                    // define once at load, so module state (a vector paths.wisp changes with
+                    // vector-set!, say) is one value, not a fresh one each use
+                    out.push_str(&format!(
+                        "(global ${granite}-set s32 mut 0)\n(global ${granite}-value value mut 0)\n(fn {granite} () value\n  (if (global.get ${granite}-set) (global.get ${granite}-value)\n    (let (v {e})\n      (begin\n        (global.set ${granite}-value v)\n        (global.set ${granite}-set 1)\n        v))))\n\n"
+                    ));
                 }
                 Global::Ctor { .. } | Global::Field { .. } => {
                     return Err(format!(

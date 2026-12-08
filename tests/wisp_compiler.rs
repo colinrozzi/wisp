@@ -830,3 +830,36 @@ fn m3_a_required_modules_record_crosses_the_boundary() {
         }
     );
 }
+
+/// A non-lambda define is one value, evaluated once (as the interpreter does at load): module
+/// state a function changes is seen by the next call. field's paths.wisp keeps its store
+/// directory this way; a fresh value each use lost it.
+#[test]
+fn a_defines_value_is_kept_across_calls() {
+    use pack::abi::Value;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let source = compiler::emit_wisp_module(
+        &root.join("tests/fixtures/wisp-m2/state.wisp"),
+        &[root.join("wisp")],
+        &root.join("wisp/interpreter/runtime.wisp"),
+    )
+    .expect("emit");
+    let mut pkg = Package::compile(&source, "state");
+    let b = Value::S32(1_000_000);
+    let ok = |v: Value| match v {
+        Value::Result { value: Ok(x), .. } => *x,
+        other => panic!("{other:?}"),
+    };
+    let dir = |pkg: &mut Package| {
+        ok(pkg.call(
+            "wisp:module/state.wisp-pkg--state--dir",
+            Value::Tuple(vec![b.clone()]),
+        ))
+    };
+    assert_eq!(dir(&mut pkg), Value::String("field".into()));
+    ok(pkg.call(
+        "wisp:module/state.wisp-pkg--state--set-dir",
+        Value::Tuple(vec![b.clone(), Value::String("var/node".into())]),
+    ));
+    assert_eq!(dir(&mut pkg), Value::String("var/node".into()));
+}
