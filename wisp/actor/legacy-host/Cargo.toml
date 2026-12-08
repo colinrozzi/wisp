@@ -44,7 +44,7 @@ theater-handler-podman = { git = "https://github.com/colinrozzi/theater.git", re
 theater-handler-lifecycle = { git = "https://github.com/colinrozzi/theater.git", rev = "82a410697ff0eadd7973e90a47d009e931a4add6" }
 tokio = { version = "1", features = ["full"] }
 # Pack's compose: the actor with granite-crypto composed in (src/granite_crypto.rs)
-pack = { package = "packr", version = "=0.25.1" }
+pack = { package = "packr", version = "=0.25.2" }
 wasmparser = "0.219"
 sha2 = "0.10"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -58,7 +58,7 @@ debug = 0
 granite = { path = "../../.." }
 # build.rs checks granite-crypto.wasm against its pin and composes it into the actor
 anyhow = "1"
-pack = { package = "packr", version = "=0.25.1" }
+pack = { package = "packr", version = "=0.25.2" }
 sha2 = "0.10"
 toml = "0.8"
 wasmparser = "0.219"
@@ -74,14 +74,3 @@ p256 = { version = "0.13", features = ["pem", "pkcs8"] }
 hmac = "0.12"
 sha1 = "0.10"
 wat = "1.242.0"
-
-# DRAFT ONLY (compiled Wisp M3): pack #140, compose bridges only a component's own host calls,
-# which a compiled package that imports the filesystem beside its actor needs. Until packr
-# 0.25.2 (pack #141) is on crates.io; then this goes and the pins above move to =0.25.2.
-# Never in a release. The whole family from the one commit, so theater shares one packr.
-[patch.crates-io]
-packr = { git = "https://github.com/colinrozzi/pack.git", rev = "0b5117839bf76f47d6c760de8de78f7b053ab108" }
-packr-abi = { git = "https://github.com/colinrozzi/pack.git", rev = "0b5117839bf76f47d6c760de8de78f7b053ab108" }
-packr-core = { git = "https://github.com/colinrozzi/pack.git", rev = "0b5117839bf76f47d6c760de8de78f7b053ab108" }
-packr-derive = { git = "https://github.com/colinrozzi/pack.git", rev = "0b5117839bf76f47d6c760de8de78f7b053ab108" }
-packr-wasmtime = { git = "https://github.com/colinrozzi/pack.git", rev = "0b5117839bf76f47d6c760de8de78f7b053ab108" }
