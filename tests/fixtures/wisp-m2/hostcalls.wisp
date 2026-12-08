@@ -12,4 +12,5 @@
         (match (fs-read-text path)
           ((ok back) (ok (sha256 back)))
           ((err e) (err "read failed")))))))
-  (define present? (lambda (path) (fs-exists path))))
+  (define present? (lambda (path)
+    (match (fs-exists path) ((ok b) b) ((err e) false)))))

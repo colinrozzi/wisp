@@ -969,12 +969,13 @@ fn a_compiled_module_calls_host_functions_its_list_and_manifest_allow() {
     assert_eq!(hash.len(), 64, "{hash}");
     assert_eq!(
         daemon.ok(&["eval", "ch", "(round-trip \"m3.txt\" \"hello from m3\")"]),
-        format!("(ok \"{hash}\")")
+        // the package's result has its contract's type, (result string string)
+        format!("(ok string string \"{hash}\")")
     );
     // the package wrote the file through the actor's own filesystem grant
     assert_eq!(
         daemon.ok(&["eval", "ch", "(fs-read-text \"m3.txt\")"]),
-        "(ok \"hello from m3\")"
+        "(ok string (tuple) \"hello from m3\")"
     );
     assert_eq!(daemon.ok(&["eval", "ch", "(present? \"m3.txt\")"]), "true");
     assert_eq!(
