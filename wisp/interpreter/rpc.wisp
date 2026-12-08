@@ -292,9 +292,7 @@
 
 ; timer: now() reads the clock (bare u64); set-interval/clear-interval drive the
 ; actor's tick callback.
-(import theater:simple/timer now () u64)
-(import theater:simple/timer set-interval ((name string) (interval-ms u64)) (result string string))
-(import theater:simple/timer clear-interval ((name string)) (result unit string))
+(include "host-timer.wisp")
 
 (include "host-filesystem.wisp")
 
@@ -1003,9 +1001,6 @@
     ((u64-value n) (u16-value (i32.wrap_i64 n)))
     ((u32-value n) (u16-value n))
     (else (u16-value (i32.const 0)))))
-(fn apply-timer-now ((args (list value))) value
-  (if (i32.ne (list-len args) 0) (failure "now expects no arguments")
-    (unmarshal (raw-invoke "theater:simple/timer" "now" (arg-tuple (list-new value))))))
 (fn apply-timer-set ((args (list value))) value
   (if (i32.ne (list-len args) 2) (failure "set-interval expects (set-interval name interval-ms)")
     (if (string-arg? (list-get args 0))
