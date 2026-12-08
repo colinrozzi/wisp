@@ -284,15 +284,7 @@
 ; message-server: inter-actor messaging. Clean string/list<u8>/result shapes; the
 ; message bodies cross as list<u8> via str->bytes. (send/request target ANOTHER
 ; actor, so they need a peer to exercise; register/list-requests are self-contained.)
-(import theater:simple/message-server-host register () (result unit string))
-(import theater:simple/message-server-host send ((actor-id string) (msg (list u8))) (result unit string))
-(import theater:simple/message-server-host request ((actor-id string) (msg (list u8))) (result (list u8) string))
-(import theater:simple/message-server-host list-outstanding-requests () (list string))
-(import theater:simple/message-server-host respond-to-request ((request-id string) (response (list u8))) (result unit string))
-(import theater:simple/message-server-host cancel-request ((request-id string)) (result unit string))
-(import theater:simple/message-server-host open-channel ((actor-id string) (initial-msg (list u8))) (result string string))
-(import theater:simple/message-server-host send-on-channel ((channel-id string) (msg (list u8))) (result unit string))
-(import theater:simple/message-server-host close-channel ((channel-id string)) (result unit string))
+(include "host-messages.wisp")
 
 ; assembler (wisp:assembler/runtime): compile WAT text to a wasm byte vector —
 ; directly useful inside a Wisp REPL.
@@ -931,16 +923,6 @@
 (fn apply-msg-list-requests ((args (list value))) value
   (if (i32.ne (list-len args) 0) (failure "msg-list-requests expects no arguments")
     (unmarshal (raw-invoke "theater:simple/message-server-host" "list-outstanding-requests" (arg-tuple (list-new value))))))
-(fn apply-msg-send ((args (list value))) value
-  (if (i32.ne (list-len args) 2) (failure "msg-send expects (msg-send actor-id message)")
-    (if (i32.and (string-arg? (list-get args 0)) (string-arg? (list-get args 1)))
-      (unmarshal (raw-invoke "theater:simple/message-server-host" "send" (str-bytes-tuple (list-get args 0) (list-get args 1))))
-      (failure "msg-send expects two strings: actor id and message"))))
-(fn apply-msg-request ((args (list value))) value
-  (if (i32.ne (list-len args) 2) (failure "msg-request expects (msg-request actor-id message)")
-    (if (i32.and (string-arg? (list-get args 0)) (string-arg? (list-get args 1)))
-      (unmarshal (raw-invoke "theater:simple/message-server-host" "request" (str-bytes-tuple (list-get args 0) (list-get args 1))))
-      (failure "msg-request expects two strings: actor id and message"))))
 (fn apply-msg-respond ((args (list value))) value
   (if (i32.ne (list-len args) 2) (failure "msg-respond expects (msg-respond request-id response)")
     (if (i32.and (string-arg? (list-get args 0)) (string-arg? (list-get args 1)))

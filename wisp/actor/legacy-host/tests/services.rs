@@ -1030,7 +1030,7 @@ fn bad_host_arguments_are_refused_the_same_compiled_and_interpreted() {
     );
     let mut compiled = Shape::whole();
     compiled.compile = vec![CompiledModule::parse(
-        "app/hostbad.wisp=theater:simple/filesystem,theater:simple/keys",
+        "app/hostbad.wisp=theater:simple/filesystem,theater:simple/keys,theater:simple/message-server-host",
     )];
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("target/services-test")
@@ -1095,6 +1095,9 @@ fn bad_host_arguments_are_refused_the_same_compiled_and_interpreted() {
         "sign-not-string",
         "sha256-number",
         "verify-bad-hex",
+        "send-nobody",
+        "send-not-string",
+        "request-nobody",
     ] {
         let form = format!("({f})");
         let (c, i) = (both("hc", &form), both("hi", &form));

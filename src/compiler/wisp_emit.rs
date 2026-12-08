@@ -321,7 +321,8 @@ fn direct_builtin(name: &str) -> Option<String> {
 /// A package that calls one includes that file, so its wasm imports are exactly the
 /// interfaces it uses; every check the interpreter makes on the arguments runs in it too.
 /// The interpreter's track-verb does nothing for these (it tracks timers, sockets,
-/// processes and channels, which no host file here offers).
+/// processes and channels, which no host file here offers: the message channels stay
+/// interpreter-only, in rpc.wisp).
 fn host_builtin(name: &str) -> Option<(String, &'static str)> {
     let file = match name {
         "fs-read" | "fs-read-text" | "fs-exists" | "fs-list" | "fs-meta" | "fs-delete"
@@ -331,13 +332,19 @@ fn host_builtin(name: &str) -> Option<(String, &'static str)> {
         | "p256-public" | "webpush-encrypt" | "x25519-key-new" | "x25519-public" | "seal"
         | "open" => "host-keys.wisp",
         "sha256" | "verify" | "scrypt-check" | "hmac-sha1" | "hmac-sha256" => "host-crypto.wisp",
+        "msg-send" | "msg-request" => "host-messages.wisp",
         _ => return None,
     };
     Some((format!("apply-{name}"), file))
 }
 
 /// The host files host_builtin draws on, beside runtime.wisp.
-const HOST_FILES: [&str; 3] = ["host-filesystem.wisp", "host-keys.wisp", "host-crypto.wisp"];
+const HOST_FILES: [&str; 4] = [
+    "host-filesystem.wisp",
+    "host-keys.wisp",
+    "host-crypto.wisp",
+    "host-messages.wisp",
+];
 
 /// The records the host files declare (dir-entry, file-metadata): what their verbs answer.
 /// Read from the files themselves, so a package knows them exactly as marshal registers them.
