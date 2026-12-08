@@ -37,6 +37,29 @@ pub(crate) struct WispModule {
     pub defines: Vec<(String, SExpr)>,
     /// `(record NAME (field type) ...)`: the name and its fields, in order
     pub records: Vec<(String, Vec<(String, SExpr)>)>,
+    /// the file it was read from
+    pub path: PathBuf,
+}
+
+impl WispModule {
+    /// Whether the module keeps state: a top-level define that isn't a lambda and builds a
+    /// vector or a map. Wisp has no set!, so a vector or a map is the only state a module can
+    /// hold; a module without one is the same however many copies of it run (a bundle may
+    /// embed it in a package and also load it interpreted), and one with one is not.
+    pub fn stateful(&self) -> bool {
+        fn builds(e: &SExpr) -> bool {
+            match e {
+                SExpr::List(v, _) => {
+                    matches!(v.first().and_then(sym), Some("vector" | "map"))
+                        || v.iter().any(builds)
+                }
+                _ => false,
+            }
+        }
+        self.defines.iter().any(|(_, v)| {
+            items(v).and_then(|f| f.first()).and_then(sym) != Some("lambda") && builds(v)
+        })
+    }
 }
 
 /// Read a Wisp source file into its top-level forms.
@@ -93,6 +116,7 @@ pub(crate) fn read_module(path: &Path, roots: &[PathBuf]) -> Result<WispModule, 
         requires: vec![],
         defines: vec![],
         records: vec![],
+        path: path.to_path_buf(),
     };
     for form in &parts[2..] {
         let f = items(form).ok_or_else(|| format!("{}: a bare atom at top level", m.name))?;
