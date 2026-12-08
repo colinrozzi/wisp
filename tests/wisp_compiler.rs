@@ -746,3 +746,43 @@ fn compiled_nonfinite_literals_are_the_readers() {
         );
     }
 }
+
+/// Compiled Wisp M3: a module calling host functions compiles to a package whose imports are
+/// exactly the interfaces it calls (the filesystem, and granite-crypto, composed in at build
+/// time): host-filesystem.wisp and host-crypto.wisp are included, host-keys.wisp is not.
+#[test]
+fn m3_a_package_imports_exactly_the_interfaces_it_calls() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let source = compiler::emit_wisp_module(
+        &root.join("tests/fixtures/wisp-m2/hostcalls.wisp"),
+        &[root.join("wisp")],
+        &root.join("wisp/interpreter/runtime.wisp"),
+    )
+    .expect("emit");
+    let dir = std::env::temp_dir().join(format!("wisp_m3_{}_imports", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("program.wisp");
+    std::fs::write(&file, &source).unwrap();
+    let out = dir.join("program");
+    let wasm = std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn_scoped(s, || {
+                compiler::compile(&file, &out, compiler::EmitOptions::default())
+                    .expect("compile")
+                    .wasm
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    });
+    let engine = Engine::new(Config::new().wasm_tail_call(true)).unwrap();
+    let module = Module::new(&engine, std::fs::read(wasm).unwrap()).unwrap();
+    let interfaces: std::collections::BTreeSet<String> =
+        module.imports().map(|i| i.module().to_string()).collect();
+    assert_eq!(
+        interfaces.into_iter().collect::<Vec<_>>(),
+        ["granite:crypto/core", "theater:simple/filesystem"],
+        "the package imports only what it calls"
+    );
+}

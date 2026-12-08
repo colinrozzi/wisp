@@ -291,6 +291,26 @@ fn direct_builtin(name: &str) -> Option<String> {
     }
 }
 
+/// A host builtin's wrapper (the interpreter's own, rpc.wisp's apply-host-verb reaches the
+/// same one) and the file beside runtime.wisp that holds it with its interface's imports.
+/// A package that calls one includes that file, so its wasm imports are exactly the
+/// interfaces it uses; every check the interpreter makes on the arguments runs in it too.
+/// The interpreter's track-verb does nothing for these (it tracks timers, sockets,
+/// processes and channels, which no host file here offers).
+fn host_builtin(name: &str) -> Option<(String, &'static str)> {
+    let file = match name {
+        "fs-read" | "fs-read-text" | "fs-exists" | "fs-list" | "fs-meta" | "fs-delete"
+        | "fs-mkdir" | "fs-rmdir" | "fs-write" | "fs-append" | "fs-sync" | "fs-sync-dir"
+        | "fs-rename" | "fs-write-durable" => "host-filesystem.wisp",
+        "key-new" | "key-public" | "key-list" | "totp-check" | "sign" | "p256-key-new"
+        | "p256-public" | "webpush-encrypt" | "x25519-key-new" | "x25519-public" | "seal"
+        | "open" => "host-keys.wisp",
+        "sha256" | "verify" | "scrypt-check" | "hmac-sha1" | "hmac-sha256" => "host-crypto.wisp",
+        _ => return None,
+    };
+    Some((format!("apply-{name}"), file))
+}
+
 /// Whether the Wisp reader reads `s` as a number (the runtime's numeric-token?): a digit or
 /// a dot after an optional sign, or inf, infinity or nan with an f32/f64 suffix. Granite's
 /// tokenizer reads only plain integers and the s64/f32/f64 suffixes as numbers, so a
@@ -419,6 +439,8 @@ struct Emitter {
     records: BTreeMap<String, BTreeSet<String>>,
     /// the builtin names the program uses as values, which `wisp-builtin` calls
     builtin_values: BTreeSet<String>,
+    /// the host files (host_builtin) the program's host calls need
+    host_files: BTreeSet<&'static str>,
     next_id: usize,
     next_var: usize,
     module: String,
@@ -585,6 +607,12 @@ impl Emitter {
                 // not a local, not a define: a builtin. One with its own runtime function
                 // is called directly (the interpreter routes its name there too, so the
                 // code and messages are the same); any other goes by name.
+                if let Some((wrapper, file)) = host_builtin(h) {
+                    self.host_files.insert(file);
+                    return self.with_args(&v[1..], locals, move |_, names| {
+                        format!("({wrapper} {})", Self::list_of(&names))
+                    });
+                }
                 if let Some(direct) = direct_builtin(h) {
                     return self.with_args(&v[1..], locals, move |_, names| {
                         format!("({direct} {})", Self::list_of(&names))
@@ -972,6 +1000,7 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
         lifted: vec![],
         records: BTreeMap::new(),
         builtin_values: BTreeSet::new(),
+        host_files: BTreeSet::new(),
         next_id: 0,
         next_var: 0,
         module: String::new(),
@@ -1197,15 +1226,19 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
     if em
         .builtin_values
         .iter()
-        .any(|n| direct_builtin(n).is_none())
+        .any(|n| direct_builtin(n).is_none() && host_builtin(n).is_none())
     {
         fallback = "(call-builtin name args)".into();
     }
     let mut builtins = fallback;
-    for n in em.builtin_values.iter().rev() {
-        let call = match direct_builtin(n) {
-            Some(direct) => format!("({direct} args)"),
-            None => "(call-builtin name args)".into(),
+    for n in em.builtin_values.clone().iter().rev() {
+        let call = match (host_builtin(n), direct_builtin(n)) {
+            (Some((wrapper, file)), _) => {
+                em.host_files.insert(file);
+                format!("({wrapper} args)")
+            }
+            (None, Some(direct)) => format!("({direct} args)"),
+            (None, None) => "(call-builtin name args)".into(),
         };
         builtins = format!(
             "(if (string=? name {}) {call} {builtins})",
@@ -1246,6 +1279,26 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
                 &target,
             )?);
         }
+    }
+    // host calls: the interpreter's own wrappers and marshal, and the files holding exactly
+    // the interfaces the program calls (host_builtin), beside the runtime
+    if !em.host_files.is_empty() {
+        let dir = runtime.parent().unwrap_or(Path::new("."));
+        let mut host = String::from(
+            "; host calls (wisp_emit's host_builtin): marshal, and the interfaces this package calls\n",
+        );
+        for f in ["marshal.wisp", "host-common.wisp"]
+            .into_iter()
+            .chain(em.host_files.iter().copied())
+        {
+            host.push_str(&format!(
+                "(include {})\n",
+                granite_string(&dir.join(f).display().to_string())
+            ));
+        }
+        host.push_str("; a record marshal registers needs no accessors here: compiled code reads fields its own way\n(fn record-registered ((name string) (id s32) (schema (list value))) value (nil))\n\n");
+        let at = out.find("\n\n").map(|k| k + 2).unwrap_or(0);
+        out.insert_str(at, &host);
     }
     Ok(out)
 }

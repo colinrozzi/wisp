@@ -675,14 +675,9 @@
     (failure "start-arg expects a key string")))
 
 ; store verbs (raw-CGRF convention). Each marshals its string args into a CGRF
-; tuple, calls the matching raw import, and unmarshals the compound result. The
-; import name passed to raw-invoke is a literal (Wasm imports are static), so each
-; verb has its own call site — otherwise identical.
-(fn all-strings? ((args (list value)) (i s32)) s32
-  (if (i32.ge_s i (list-len args)) 1
-    (if (string-arg? (list-get args i)) (all-strings? args (i32.add i (i32.const 1))) 0)))
-(fn arg-tuple ((args (list value))) any (marshal (sequence args)))
-
+; tuple (arg-tuple, host-common.wisp), calls the matching raw import, and unmarshals
+; the compound result. The import name passed to raw-invoke is a literal (Wasm imports
+; are static), so each verb has its own call site — otherwise identical.
 (fn apply-store-new ((args (list value))) value
   (if (i32.ne (list-len args) 0) (failure "store-new expects no arguments")
     (unmarshal (raw-invoke "theater:simple/store" "new" (arg-tuple (list-new value))))))
@@ -1116,9 +1111,9 @@
       (failure "http-get expects a string url"))))
 
 ; --- tcp -------------------------------------------------------------------
-; raw-invoke needs a literal import name, so one verb per import. one-str? and
-; two-str? guard the common arg shapes; send/receive handle list<u8> / u32.
-(fn one-str? ((args (list value))) s32 (if (i32.eq (list-len args) 1) (string-arg? (list-get args 0)) 0))
+; raw-invoke needs a literal import name, so one verb per import. one-str?
+; (host-common.wisp) and two-str? guard the common arg shapes; send/receive handle
+; list<u8> / u32.
 (fn two-str? ((args (list value))) s32 (i32.and (i32.eq (list-len args) 2) (all-strings? args 0)))
 (fn apply-tcp-connect ((args (list value))) value
   (if (one-str? args) (unmarshal (raw-invoke "theater:simple/tcp" "connect" (marshal (list-get args 0)))) (failure "tcp-connect expects an address")))
