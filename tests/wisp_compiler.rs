@@ -12,6 +12,27 @@ use wasmtime::{Config, Engine, Instance, Module, Store};
 
 /// Compile a fixture and call a nullary exported function returning s32, decoding the
 /// Pack CGRF result (s32 payload at +24: 16-byte CGRF header + 8-byte node header).
+/// Compile `source` to `out` on a 1 GiB stack, one compile at a time. A Granite compile of a
+/// module with the Wisp runtime takes a few GB at its peak; one per test thread in parallel took
+/// this test binary near 10 GB, and the kernel killed it (ticket 0327). The tests still run
+/// in parallel; only their compiles take turns.
+fn compile_big(source: &std::path::Path, out: &std::path::Path) -> PathBuf {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn_scoped(s, || {
+                compiler::compile(source, out, compiler::EmitOptions::default())
+                    .expect("compile")
+                    .wasm
+            })
+            .expect("spawn big-stack compile thread")
+            .join()
+            .expect("big-stack compile thread panicked")
+    })
+}
+
 fn compile_and_call_i32(fixture: &str, func: &str) -> i32 {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let source = root.join(fixture);
@@ -21,18 +42,7 @@ fn compile_and_call_i32(fixture: &str, func: &str) -> i32 {
         std::env::temp_dir().join(format!("wisp_compiler_{}_{func}", std::process::id()));
 
     // The value runtime recurses per expression node; build on a large stack.
-    let wasm_path = std::thread::scope(|s| {
-        std::thread::Builder::new()
-            .stack_size(1 << 30)
-            .spawn_scoped(s, || {
-                compiler::compile(&source, &out_base, compiler::EmitOptions::default())
-                    .expect("failed to compile fixture")
-                    .wasm
-            })
-            .expect("spawn big-stack compile thread")
-            .join()
-            .expect("big-stack compile thread panicked")
-    });
+    let wasm_path = compile_big(&source, &out_base);
     let wasm = std::fs::read(&wasm_path).expect("read compiled wasm");
 
     let mut config = Config::new();
@@ -172,18 +182,7 @@ impl Package {
         let file = dir.join("program.wisp");
         std::fs::write(&file, source).unwrap();
         let out = dir.join("program");
-        let wasm_path = std::thread::scope(|s| {
-            std::thread::Builder::new()
-                .stack_size(1 << 30)
-                .spawn_scoped(s, || {
-                    compiler::compile(&file, &out, compiler::EmitOptions::default())
-                        .expect("compile")
-                        .wasm
-                })
-                .unwrap()
-                .join()
-                .unwrap()
-        });
+        let wasm_path = compile_big(&file, &out);
         let mut config = Config::new();
         config.wasm_tail_call(true);
         let engine = Engine::new(&config).unwrap();
@@ -651,18 +650,7 @@ fn measure_compiled_package_sizes() {
         let file = dir.join("program.wisp");
         std::fs::write(&file, &source).unwrap();
         let out = dir.join("program");
-        let wasm = std::thread::scope(|s| {
-            std::thread::Builder::new()
-                .stack_size(1 << 30)
-                .spawn_scoped(s, || {
-                    compiler::compile(&file, &out, compiler::EmitOptions::default())
-                        .expect("compile")
-                        .wasm
-                })
-                .unwrap()
-                .join()
-                .unwrap()
-        });
+        let wasm = compile_big(&file, &out);
         let raw = std::fs::metadata(&wasm).unwrap().len();
         let opt = dir.join("opt.wasm");
         let optimized = std::process::Command::new("wasm-opt")
