@@ -1733,6 +1733,7 @@ fn a_compiled_modules_top_level_runs_at_require() {
 /// `bundle --compile` with a relative OUT: the compiled package includes the runtime by its
 /// scratch path, which an include resolves relative to the including file, so it must be
 /// absolute (a relative OUT failed with "include: cannot open out/x.actor-src.N/out/...").
+/// And the package is the same bytes from any OUT.
 #[test]
 fn a_compiled_bundle_builds_from_a_relative_out() {
     let actor = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -1756,4 +1757,26 @@ fn a_compiled_bundle_builds_from_a_relative_out() {
     let package =
         wisp_interpreter_actor::bundle::build_built_in(&sources, Path::new(&rel), &shape).unwrap();
     assert!(package.exists(), "{}", package.display());
+    // the same bytes from any OUT (lux, ivo): the scratch path, now absolute, doesn't reach the
+    // wasm, so a release rebuilt elsewhere (field's nix build) matches the published one
+    let other = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/services-test")
+        .join(format!("{}-relative-other/deeper/pkg", std::process::id()));
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    let again = wisp_interpreter_actor::bundle::build_built_in(&sources, &other, &shape).unwrap();
+    let (a, b) = (
+        std::fs::read(&package).unwrap(),
+        std::fs::read(&again).unwrap(),
+    );
+    assert!(
+        a == b,
+        "{} and {} differ",
+        package.display(),
+        again.display()
+    );
+    let scratch = format!("{}-relative", std::process::id());
+    assert!(
+        !a.windows(scratch.len()).any(|w| w == scratch.as_bytes()),
+        "the package names its build directory"
+    );
 }
