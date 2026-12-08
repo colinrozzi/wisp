@@ -385,6 +385,8 @@
     (if (module-loaded? name) (nil)
       (if (i32.gt_s (list-len (compiled-module-exports name)) 0)
         (register-compiled-module name (compiled-module-exports name) path)
+      (if (i32.gt_s (string-len (compiled-module-embedded name)) 0)
+        (failure (string-append "module " (string-append name (string-append " keeps its state inside the compiled package " (string-append (compiled-module-embedded name) ", which doesn't share it; loading it here would be a second copy")))))
       (if (i32.eq (string-len path) 0)
         (failure (string-append "module is not loaded; give its source like (require name \"path\"): " name))
         (if (name-member? (global.get $loading) 0 name) (failure (string-append "module dependency cycle: " name))
@@ -397,7 +399,7 @@
                   (let (problem (if (failed? loaded) loaded (loaded-module-problem name)))
                     (if (failed? problem)
                       (roll-back-load mark (failure (string-append "cannot load module " (string-append name (string-append ": " (failure-message problem))))))
-                      (set-module-source name path)))))))))))))
+                      (set-module-source name path))))))))))))))
 
 ; Why a load that evaluated cleanly still did not give a usable NAME, or nil.
 (fn loaded-module-problem ((name string)) value

@@ -435,7 +435,7 @@ pub(crate) fn contract_export(
         contract_text(result)
     );
     let export = format!(
-        "(export \"wisp:module/{module}.wisp-pkg--{m}--{n}\" (fn wisp-export-{m}--{n} ({params}) (result {rt} string)\n  (begin\n    (wisp-start)\n    (global.set $wisp-steps wisp-budget)\n    (let (r (let (init (wisp-init)) (if (failed? init) init ({target_fn} {values}))))\n      (begin\n        (global.set $wisp-used (i32.sub wisp-budget (global.get $wisp-steps)))\n        (value-case r\n          ((failure why) (err {rt} string why))\n          (else (match ({check} r)\n            ((ok x) (ok {rt} string x))\n            ((err expected) (err {rt} string \"{blame}\"))))))))))",
+        "(export \"wisp:module/{module}.wisp-pkg--{m}--{n}\" (fn wisp-export-{m}--{n} ({params}) (result {rt} string)\n  (begin\n    (wisp-start)\n    (global.set $wisp-steps wisp-budget)\n    (let (r (let (init (wisp-init--{m})) (if (failed? init) init ({target_fn} {values}))))\n      (begin\n        (global.set $wisp-used (i32.sub wisp-budget (global.get $wisp-steps)))\n        (value-case r\n          ((failure why) (err {rt} string why))\n          (else (match ({check} r)\n            ((ok x) (ok {rt} string x))\n            ((err expected) (err {rt} string \"{blame}\"))))))))))",
         m = module_ident(module),
         n = module_ident(name),
         params = params.join(" "),
@@ -449,7 +449,7 @@ pub(crate) fn contract_export(
     ))
 }
 
-fn module_ident(s: &str) -> String {
+pub(crate) fn module_ident(s: &str) -> String {
     s.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '-' {
@@ -459,6 +459,15 @@ fn module_ident(s: &str) -> String {
             }
         })
         .collect()
+}
+
+/// The step report for a module the package shares besides its entry (one copy per
+/// module): the same counter, under that module's own interface.
+pub(crate) fn steps_export_shared(module: &str) -> String {
+    format!(
+        "(export \"wisp:module/{module}.wisp-pkg-steps--{m}\" (fn wisp-steps-used--{m} () s32 (global.get $wisp-used)))\n",
+        m = module_ident(module)
+    )
 }
 
 /// The package's step report: the steps the last export call used.

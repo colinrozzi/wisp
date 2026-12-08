@@ -15,6 +15,11 @@
 ; but doesn't provide them.
 (fn compiled-module-types ((name string)) (list value) (list-new value))
 
+; The compiled package that holds module NAME's state, or "": a module that may keep state,
+; embedded in a package that doesn't share it. require refuses to load it interpreted (a source
+; read at run time, which the bundle couldn't see): that would be a second copy of its state.
+(fn compiled-module-embedded ((name string)) string "")
+
 ; Call MODULE/NAME in its package with ARGS.
 (fn package-call ((qualified string) (args (list value))) value
   (failure (string-append "no compiled module provides " qualified)))

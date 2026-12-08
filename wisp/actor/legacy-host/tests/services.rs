@@ -1417,32 +1417,38 @@ fn compiled_store_admits_as_the_interpreter_does() {
     eprintln!("{} cases, {} admitted", cases.len(), admitted.len());
 }
 
-/// A bundle never runs two copies of a module's state (lux, tova, ilse, ivo): a module that
+/// A bundle never runs two copies of a module's state (lux, tova, ilse, ivo). A module that
 /// may keep state (any non-lambda define beyond literals and pure builtins: a vector, a
-/// hash-map, a helper's result, a closure over one), embedded in a compiled package, is
-/// refused when the bundle also loads it interpreted or embeds it in a second package. A
-/// stateless module may be shared (it is the same in any number of copies).
+/// hash-map, a helper's result, a closure over one), embedded in a compiled package and also
+/// required interpreted, is shared: the package exports it, require binds to the package, and
+/// a value interpreted code sets is the one the package reads. Embedded in two packages, it is
+/// refused. A shared module provides only contracted functions (a value would cross as a
+/// copy). A stateless module may be copied freely.
 #[test]
-fn a_bundle_never_runs_two_copies_of_a_modules_state() {
+fn a_bundle_runs_one_copy_of_a_modules_state() {
     use wisp_interpreter_actor::bundle::{CompiledModule, Shape};
+    let actor = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("target/services-test")
-        .join(format!("{}-shared-state", std::process::id()));
+        .join(format!("{}-one-copy", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut sources = wisp_interpreter_actor::bundle::std_built_in();
     for (path, text) in [
         (
             "app/st.wisp",
-            "(module st (provide (contract-out (get (-> s32)))) (define S (vector 1)) (define get (lambda () (vector-ref S 0))))",
+            // like field's paths: set once, before first use; a set after use is refused
+            "(module st (provide (contract-out (st-set! (-> s32 s32)) (st-get (-> s32)))) (define S (vector 0 0)) (define st-set! (lambda (n) (if (= (vector-ref S 1) 1) -1 (begin (vector-set! S 0 n) n)))) (define st-get (lambda () (begin (vector-set! S 1 1) (vector-ref S 0)))))",
         ),
         (
             "app/user.wisp",
-            "(module user (provide (contract-out (peek (-> s32)))) (require st \"./st.wisp\") (define peek (lambda () (get))))",
+            // AT reads st at user's start, as field's store names (fpath "ids") as it loads;
+            // fresh makes a list of a record before any of it exists
+            "(module user (provide r (contract-out (peek (-> s32)) (at-load (-> s32)) (fresh (-> (list r))))) (require st \"./st.wisp\") (record r (a s32)) (define AT (st-get)) (define peek (lambda () (st-get))) (define at-load (lambda () AT)) (define fresh (lambda () (list-new r))))",
         ),
         (
             "app/user2.wisp",
-            "(module user2 (provide (contract-out (peek2 (-> s32)))) (require st \"./st.wisp\") (define peek2 (lambda () (get))))",
+            "(module user2 (provide (contract-out (peek2 (-> s32)))) (require st \"./st.wisp\") (define peek2 (lambda () (st-get))))",
         ),
         (
             "app/lib.wisp",
@@ -1451,6 +1457,14 @@ fn a_bundle_never_runs_two_copies_of_a_modules_state() {
         (
             "app/user3.wisp",
             "(module user3 (provide (contract-out (four (-> s32)))) (require lib \"./lib.wisp\") (define four (lambda () (twice 2))))",
+        ),
+        (
+            "app/stv.wisp",
+            "(module stv (provide (contract-out (N s32) (vget (-> s32)))) (define S (vector 1)) (define N 3) (define vget (lambda () (vector-ref S 0))))",
+        ),
+        (
+            "app/stu.wisp",
+            "(module stu (provide uget (contract-out (uget2 (-> s32)))) (define S (vector 1)) (define uget (lambda () 1)) (define uget2 (lambda () (vector-ref S 0))))",
         ),
     ] {
         sources.insert(path.into(), text.into());
@@ -1461,61 +1475,48 @@ fn a_bundle_never_runs_two_copies_of_a_modules_state() {
         let mut shape = Shape::whole();
         shape.compile = compile.iter().map(|c| CompiledModule::parse(c)).collect();
         wisp_interpreter_actor::bundle::build_built_in(&s, &dir.join(name), &shape)
-            .map(|_| ())
             .map_err(|e| format!("{e:#}"))
     };
-    // a stateful module embedded in a package and required interpreted: refused, named
-    let why = build(
-        "(require st \"./st.wisp\")\n(require user \"./user.wisp\")\n",
-        &["app/user.wisp"],
-        "interp",
-    )
-    .unwrap_err();
-    assert!(
-        why.contains("app/main.wisp requires st, which the compiled package user embeds"),
-        "{why}"
-    );
-    // state from any constructor or a helper counts too (lux, ivo): a module is stateless
-    // only if its non-lambda defines are literals or pure builtins over them
-    for (name, define) in [
-        ("hm", "(define T (hash-map))"),
-        ("mv", "(define T (make-vector 2 0))"),
+    // which modules may keep state: any constructor, a helper's result, a closure over one
+    // (lux, ivo); literals and pure builtins over them don't
+    let src = dir.join("judge");
+    for (name, define, stateful) in [
+        ("hm", "(define T (hash-map))", true),
+        ("mv", "(define T (make-vector 2 0))", true),
         (
             "helper",
             "(define fresh (lambda () (vector 0))) (define T (fresh))",
+            true,
         ),
         (
             "closure",
             "(define peek-t (let (T (hash-map)) (lambda () T)))",
+            true,
+        ),
+        (
+            "pure",
+            "(define B (string-ref \"\\n\" 0)) (define N 16384)",
+            false,
         ),
     ] {
-        let mut s2 = sources.clone();
-        s2.insert(
-            format!("app/{name}.wisp"),
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join(format!("{name}.wisp")),
             format!("(module {name} (provide (contract-out (one (-> s32)))) {define} (define one (lambda () 1)))"),
-        );
-        s2.insert(
-            format!("app/use-{name}.wisp"),
+        )
+        .unwrap();
+        std::fs::write(
+            src.join(format!("use-{name}.wisp")),
             format!("(module use-{name} (provide (contract-out (uses (-> s32)))) (require {name} \"./{name}.wisp\") (define uses (lambda () (one))))"),
-        );
-        s2.insert(
-            "app/main.wisp".into(),
-            format!(
-                "(require {name} \"./{name}.wisp\")\n(require use-{name} \"./use-{name}.wisp\")\n"
-            ),
-        );
-        let mut shape = Shape::whole();
-        shape.compile = vec![CompiledModule::parse(&format!("app/use-{name}.wisp"))];
-        let why = wisp_interpreter_actor::bundle::build_built_in(&s2, &dir.join(name), &shape)
-            .map(|_| ())
-            .map_err(|e| format!("{e:#}"))
-            .unwrap_err();
-        assert!(
-            why.contains(&format!(
-                "app/main.wisp requires {name}, which the compiled package use-{name} embeds"
-            )),
-            "{name}: {why}"
-        );
+        )
+        .unwrap();
+        let embedded = granite::compiler::wisp_embedded(
+            &src.join(format!("use-{name}.wisp")),
+            std::slice::from_ref(&src),
+        )
+        .unwrap();
+        let m = embedded.iter().find(|e| e.name == name).unwrap();
+        assert_eq!(m.stateful, stateful, "{name}");
     }
     // embedded in two packages: refused
     let why = build(
@@ -1529,11 +1530,122 @@ fn a_bundle_never_runs_two_copies_of_a_modules_state() {
             && why.contains("embedded in two compiled packages"),
         "{why}"
     );
-    // a stateless module shared the same way: allowed
+    // a shared module provides only contracted functions: a value would cross as a copy
+    for (module, needle) in [
+        (
+            "stv",
+            "stv/N: a contracted provide must be a (define N (lambda ...))",
+        ),
+        ("stu", "uget has none"),
+    ] {
+        let mut s = sources.clone();
+        s.insert(
+            format!("app/use-{module}.wisp"),
+            format!("(module use-{module} (provide (contract-out (u (-> s32)))) (require {module} \"./{module}.wisp\") (define u (lambda () 1)))"),
+        );
+        s.insert("app/main.wisp".into(), format!("(require {module} \"./{module}.wisp\")\n(require use-{module} \"./use-{module}.wisp\")\n"));
+        let mut shape = Shape::whole();
+        shape.compile = vec![CompiledModule::parse(&format!("app/use-{module}.wisp"))];
+        let why = wisp_interpreter_actor::bundle::build_built_in(&s, &dir.join(module), &shape)
+            .map(|_| ())
+            .map_err(|e| format!("{e:#}"))
+            .unwrap_err();
+        assert!(why.contains(needle), "{module}: {why}");
+    }
+    // a stateless module shared the same way: copied, and it builds
     build(
         "(require lib \"./lib.wisp\")\n(require user3 \"./user3.wisp\")\n",
         &["app/user3.wisp"],
         "stateless",
     )
     .unwrap();
+    // one copy: main sets st's state interpreted, at load, before user is first called, and
+    // user's package reads it. Each module's start runs on its own first call (ivo, ilse):
+    // st-set! runs st's, not user's, whose AT would use st first and lock it
+    let package = build(
+        "(require st \"./st.wisp\")\n(define set (st-set! 7))\n(require user \"./user.wisp\")\n(define booted (peek))\n",
+        &["app/user.wisp"],
+        "one",
+    )
+    .unwrap();
+    // the shared module's exports stay inside the actor (lux): the package exports exactly
+    // what the same bundle built interpreted does
+    let (imports, exports) = wasm_names(&std::fs::read(&package).unwrap());
+    assert!(
+        !imports.iter().any(|i| i.starts_with("wisp:module/")),
+        "the shared module's interface is linked, not imported: {imports:?}"
+    );
+    let plain = {
+        let mut s = sources.clone();
+        s.insert(
+            "app/main.wisp".into(),
+            "(require st \"./st.wisp\")\n(define set (st-set! 7))\n(require user \"./user.wisp\")\n(define booted (peek))\n".into(),
+        );
+        wisp_interpreter_actor::bundle::build_built_in(&s, &dir.join("plain"), &Shape::whole())
+            .unwrap()
+    };
+    let (_, plain_exports) = wasm_names(&std::fs::read(&plain).unwrap());
+    let (mut got, mut want) = (exports, plain_exports);
+    got.sort();
+    want.sort();
+    assert_eq!(
+        got, want,
+        "the compiled bundle's exports are the actor's own"
+    );
+    // and a bundle where nothing requires st, so user's package keeps it unshared: a source
+    // read at run time (which the bundle couldn't plan for) can't load a second copy
+    // (without user2.wisp: any bundle file may be loaded interpreted, so one that requires st
+    // makes the package share it)
+    let held = {
+        let mut s = sources.clone();
+        s.remove("app/user2.wisp");
+        s.insert(
+            "app/main.wisp".into(),
+            "(require user \"./user.wisp\")\n".into(),
+        );
+        let mut shape = Shape::whole();
+        shape.compile = vec![CompiledModule::parse("app/user.wisp")];
+        wisp_interpreter_actor::bundle::build_built_in(&s, &dir.join("held"), &shape).unwrap()
+    };
+    let stock = std::fs::read_to_string(actor.join("manifest.toml")).unwrap();
+    let mut services = String::new();
+    for (name, package) in [("one", &package), ("held", &held)] {
+        let manifest = dir.join(format!("{name}.toml"));
+        std::fs::write(
+            &manifest,
+            stock
+                .replace(
+                    "package = \"./actor.wasm\"",
+                    &format!("package = \"{}\"", package.display()),
+                )
+                .replace(
+                    "name = \"wisp-interpreter\"",
+                    &format!("name = \"{name}\"\ninitial_state = \"start app/main.wisp\""),
+                ),
+        )
+        .unwrap();
+        services.push_str(&format!(
+            "[[service]]\nname = \"{name}\"\nmanifest = {:?}\n\n",
+            manifest.display().to_string()
+        ));
+    }
+    let daemon = Daemon::start("shared-state", &[], &services);
+    daemon.until("one", "running", |row| row[1] == "running");
+    daemon.until("held", "running", |row| row[1] == "running");
+    let out = daemon.cli(&["eval", "held", "(require st \"app/st.wisp\")"]);
+    let why = format!("{}{}", text(&out.stdout), text(&out.stderr));
+    assert!(
+        why.contains("module st keeps its state inside the compiled package user"),
+        "{why}"
+    );
+    assert_eq!(daemon.ok(&["eval", "one", "set"]), "7");
+    assert_eq!(daemon.ok(&["eval", "one", "booted"]), "7");
+    assert_eq!(daemon.ok(&["eval", "one", "(at-load)"]), "7");
+    // a set after use is refused, by the one copy both sides use
+    assert_eq!(daemon.ok(&["eval", "one", "(st-set! 9)"]), "-1");
+    assert_eq!(daemon.ok(&["eval", "one", "(peek)"]), "7");
+    assert_eq!(daemon.ok(&["eval", "one", "(st-get)"]), "7");
+    // a (list-new r) before any r exists
+    let fresh = daemon.cli(&["eval", "one", "(length (fresh))"]);
+    assert_eq!(text(&fresh.stdout).trim(), "0", "{}", text(&fresh.stderr));
 }
