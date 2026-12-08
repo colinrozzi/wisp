@@ -749,3 +749,148 @@ fn wide_values_in_records_options_and_results_keep_their_width() {
     assert_eq!(call("t-res"), Value::S64(big));
     assert_eq!(call("t-res-err"), Value::F64(f));
 }
+
+/// An export taking a record decodes its fields (strings, a list, an s32), alone and as
+/// one of several parameters. The fixed-offset record decoder read only scalar fields, so
+/// a string field decoded empty; record parameters now go through the recursive decoder
+/// (compiled Wisp M3: a record crossing back into a package, eventmodel's event).
+#[test]
+fn an_export_taking_a_record_decodes_its_fields() {
+    let src = r#"
+(record r0 (a string) (xs (list string)) (n s32) (b string))
+(fn show ((x r0)) string
+  (string-append (r0.a x) (string-append (list-get (r0.xs x) 1) (r0.b x))))
+(export (fn alone ((x r0)) string (show x)))
+(export (fn second ((k s32) (x r0)) string (show x)))
+(export (fn count ((k s32) (x r0)) s32 (i32.add k (r0.n x))))
+"#;
+    let dir = std::env::temp_dir().join(format!("cgrf_record_param_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("program.wisp");
+    std::fs::write(&file, src).unwrap();
+    let wasm = compiler::compile(&file, &dir.join("program"), EmitOptions::default())
+        .expect("compile")
+        .wasm;
+    let mut config = Config::new();
+    config.wasm_tail_call(true);
+    let engine = Engine::new(&config).unwrap();
+    let module = Module::new(&engine, std::fs::read(wasm).unwrap()).unwrap();
+    let mut store = Store::new(&engine, ());
+    let instance = Instance::new(&mut store, &module, &[]).unwrap();
+    let memory = instance.get_memory(&mut store, "memory").unwrap();
+    let rec = Value::Record {
+        type_name: "r0".into(),
+        fields: vec![
+            ("a".into(), Value::String("A".into())),
+            (
+                "xs".into(),
+                Value::List {
+                    elem_type: ValueType::String,
+                    items: vec![Value::String("x".into()), Value::String("-".into())],
+                },
+            ),
+            ("n".into(), Value::S32(40)),
+            ("b".into(), Value::String("B".into())),
+        ],
+    };
+    let mut call = |f: &str, input: Value| {
+        let alloc = instance
+            .get_typed_func::<i32, i32>(&mut store, "__pack_alloc")
+            .unwrap();
+        let bytes = pack::encode(&input).unwrap();
+        let ptr = alloc.call(&mut store, bytes.len() as i32).unwrap();
+        let slots = alloc.call(&mut store, 8).unwrap();
+        memory.write(&mut store, ptr as usize, &bytes).unwrap();
+        let status = instance
+            .get_typed_func::<(i32, i32, i32, i32), i32>(&mut store, f)
+            .unwrap()
+            .call(&mut store, (ptr, bytes.len() as i32, slots, slots + 4))
+            .unwrap();
+        assert_eq!(status, 0, "{f}");
+        let mut pl = [0u8; 8];
+        memory.read(&store, slots as usize, &mut pl).unwrap();
+        let p = u32::from_le_bytes(pl[..4].try_into().unwrap()) as usize;
+        let l = u32::from_le_bytes(pl[4..].try_into().unwrap()) as usize;
+        let mut out = vec![0; l];
+        memory.read(&store, p, &mut out).unwrap();
+        pack::decode(&out).unwrap()
+    };
+    assert_eq!(call("alone", rec.clone()), Value::String("A-B".into()));
+    assert_eq!(
+        call("second", Value::Tuple(vec![Value::S32(1), rec.clone()])),
+        Value::String("A-B".into())
+    );
+    assert_eq!(
+        call("count", Value::Tuple(vec![Value::S32(2), rec])),
+        Value::S32(42)
+    );
+}
+
+/// An import whose arguments include a record (after an s32) encodes a graph Pack reads as
+/// that tuple. The record's encoder took over the wrapper's own tuple state, so the next
+
+/// An import whose arguments include a record (after an s32) encodes a graph Pack reads as
+/// that tuple. The record's encoder took over the wrapper's own tuple state, so the next
+/// child index landed in the record's array and the root became the record (a cycle).
+#[test]
+fn an_import_with_a_record_argument_encodes_the_tuple() {
+    use wasmtime::{Caller, Linker};
+    let src = r#"
+(record r0 (a string) (xs (list string)) (n s32) (b string))
+(import probe f ((k s32) (x r0)) s32)
+(export (fn go () s32 (f 7 (r0 "A" (list-push (list-push (list-new string) "x") "-") 40 "B"))))
+"#;
+    let dir = std::env::temp_dir().join(format!("cgrf_rec_arg_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("program.wisp");
+    std::fs::write(&file, src).unwrap();
+    let wasm = compiler::compile(&file, &dir.join("program"), EmitOptions::default())
+        .expect("compile")
+        .wasm;
+    let mut config = Config::new();
+    config.wasm_tail_call(true);
+    let engine = Engine::new(&config).unwrap();
+    let module = Module::new(&engine, std::fs::read(wasm).unwrap()).unwrap();
+    let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let keep = sent.clone();
+    let mut linker = Linker::new(&engine);
+    linker
+        .func_wrap(
+            "probe",
+            "f",
+            move |mut c: Caller<'_, ()>, p: i32, l: i32, _o: i32, _ol: i32| -> i32 {
+                let memory = c.get_export("memory").unwrap().into_memory().unwrap();
+                let mut bytes = vec![0; l as usize];
+                memory.read(&c, p as usize, &mut bytes).unwrap();
+                *keep.lock().unwrap() = bytes;
+                -1
+            },
+        )
+        .unwrap();
+    let mut store = Store::new(&engine, ());
+    let instance = linker.instantiate(&mut store, &module).unwrap();
+    let _ = instance
+        .get_typed_func::<(i32, i32, i32, i32), i32>(&mut store, "go")
+        .unwrap()
+        .call(&mut store, (0, 0, 0, 0));
+    let bytes = sent.lock().unwrap().clone();
+    let rec = Value::Record {
+        type_name: "r0".into(),
+        fields: vec![
+            ("a".into(), Value::String("A".into())),
+            (
+                "xs".into(),
+                Value::List {
+                    elem_type: ValueType::String,
+                    items: vec![Value::String("x".into()), Value::String("-".into())],
+                },
+            ),
+            ("n".into(), Value::S32(40)),
+            ("b".into(), Value::String("B".into())),
+        ],
+    };
+    assert_eq!(
+        pack::decode(&bytes).unwrap(),
+        Value::Tuple(vec![Value::S32(7), rec])
+    );
+}
