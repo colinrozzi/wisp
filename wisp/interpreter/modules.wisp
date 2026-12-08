@@ -384,7 +384,12 @@
   (if (string=? name (global.get $current-module)) (failure (string-append "module cannot require itself: " name))
     (if (module-loaded? name) (nil)
       (if (i32.gt_s (list-len (compiled-module-exports name)) 0)
-        (register-compiled-module name (compiled-module-exports name) path)
+        ; its top level runs now, at require, as an interpreted module's does when it loads
+        ; (0330): a failing define fails the require, and effects happen here
+        (let (started (compiled-module-start name))
+          (if (failed? started)
+            (failure (string-append "cannot load module " (string-append name (string-append ": " (failure-message started)))))
+            (register-compiled-module name (compiled-module-exports name) path)))
       (if (i32.gt_s (string-len (compiled-module-embedded name)) 0)
         (failure (string-append "module " (string-append name (string-append " keeps its state inside the compiled package " (string-append (compiled-module-embedded name) ", which doesn't share it; loading it here would be a second copy")))))
       (if (i32.eq (string-len path) 0)

@@ -156,6 +156,7 @@ fn packaged(
     roots: &[std::path::PathBuf],
 ) -> Result<(String, PackagedModule), String> {
     let mut callers = wisp_contract::steps_import(&m.name);
+    callers.push_str(&wisp_contract::start_caller(&m.name));
     let visible = wisp_emit::visible_records(m, roots)?;
     callers.push_str(&wisp_contract::records_decl(
         &m.name,
@@ -255,6 +256,26 @@ pub fn compiled_wisp_file(packages: &[WispPackage]) -> String {
         ")".repeat(n_held)
     ));
     let packages = &regs;
+    // each registered module's start, which require runs when it binds the module (0330)
+    let mut table = String::new();
+    for p in packages {
+        table.push_str(&format!(
+            "    (if (string=? name {}) (wisp-start--{})\n",
+            quote(&p.module),
+            p.module
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                })
+                .collect::<String>()
+        ));
+    }
+    out.push_str(&format!(
+        "(fn compiled-module-start ((name string)) value\n{table}    (nil){})\n\n",
+        ")".repeat(packages.len())
+    ));
     let mut table = String::new();
     for p in packages {
         let mut list = String::from("(list-new string)");

@@ -330,8 +330,10 @@ fn compile_modules(
                 (iface.clone(), import.clone(), format!("{iface}.{import}"))
             })
             .collect();
-        let steps = format!("wisp-pkg-steps--{}", ident(&wp.module));
-        links.push((iface.clone(), steps.clone(), format!("{iface}.{steps}")));
+        for kind in ["steps", "start"] {
+            let f = format!("wisp-pkg-{kind}--{}", ident(&wp.module));
+            links.push((iface.clone(), f.clone(), format!("{iface}.{f}")));
+        }
         if let Some(keep) = shape.keep.as_mut() {
             keep.insert(iface.clone());
         }
@@ -342,8 +344,10 @@ fn compile_modules(
                 let import = format!("wisp-pkg--{}--{}", ident(&m.module), ident(f));
                 links.push((iface.clone(), import.clone(), format!("{iface}.{import}")));
             }
-            let steps = format!("wisp-pkg-steps--{}", ident(&m.module));
-            links.push((iface.clone(), steps.clone(), format!("{iface}.{steps}")));
+            for kind in ["steps", "start"] {
+                let f = format!("wisp-pkg-{kind}--{}", ident(&m.module));
+                links.push((iface.clone(), f.clone(), format!("{iface}.{f}")));
+            }
             if let Some(keep) = shape.keep.as_mut() {
                 keep.insert(iface);
             }

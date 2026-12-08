@@ -1574,6 +1574,7 @@ pub(crate) fn emit_wisp_shared(
         } else {
             super::wisp_contract::steps_export_shared(&entry_module.name)
         });
+        out.push_str(&super::wisp_contract::start_export(&entry_module.name));
         let visible = visible_records(entry_module, roots)?;
         for line in super::wisp_contract::records_decl(
             &entry_module.name,
