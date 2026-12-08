@@ -1349,11 +1349,17 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
     let mut init = String::from("(nil)");
     for (g, module) in value_defines.iter().rev() {
         let v = format!("v-{g}");
+        // failed? and a helper, not value-case: a value-case's else stands for every other
+        // case of value, so nesting the rest of the start under it copied it at each level
+        // (the compile of a module with six defines took the compiler past 10 GB)
         init = format!(
-            "(let ({v} ({g}))\n        (value-case {v}\n          ((failure why) (failure (string-append {} why)))\n          (else {init})))",
+            "(let ({v} ({g}))\n        (if (failed? {v}) (wisp-load-failed {} {v})\n          {init}))",
             granite_string(&format!("cannot load module {module}: "))
         );
     }
+    out.push_str(
+        "; a define's failure, as the package's: the module it is in, and why\n(fn wisp-load-failed ((prefix string) (v value)) value\n  (value-case v ((failure why) (failure (string-append prefix why))) (else v)))\n\n",
+    );
     out.push_str(&format!(
         "(global $wisp-inited s32 mut 0)\n(global $wisp-init-result value mut 0)\n(fn wisp-init () value\n  (if (global.get $wisp-inited) (global.get $wisp-init-result)\n    (begin\n      (global.set $wisp-inited 1)\n      (global.set $wisp-init-result (failure \"package start did not finish\"))\n      (let (r {init})\n        (begin (global.set $wisp-init-result r) r)))))\n\n"
     ));
