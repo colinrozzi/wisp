@@ -262,14 +262,7 @@ pub fn compiled_wisp_file(packages: &[WispPackage]) -> String {
         table.push_str(&format!(
             "    (if (string=? name {}) (wisp-start--{})\n",
             quote(&p.module),
-            p.module
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() || c == '-' {
-                    c
-                } else {
-                    '_'
-                })
-                .collect::<String>()
+            wisp_contract::module_ident(&p.module)
         ));
     }
     out.push_str(&format!(
