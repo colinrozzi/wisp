@@ -982,4 +982,10 @@ fn a_compiled_module_calls_host_functions_its_list_and_manifest_allow() {
         daemon.ok(&["eval", "ch", "(present? \"absent.txt\")"]),
         "false"
     );
+    // a loop of host calls in the package ends at the caller's step limit (lux); a small
+    // limit, so the test doesn't spend minutes on host calls reaching the default one
+    daemon.ok(&["eval", "ch", "(step-limit 20000)"]);
+    let looped = daemon.cli(&["eval", "ch", "(poll-forever \"m3.txt\")"]);
+    let looped = format!("{}{}", text(&looped.stdout), text(&looped.stderr));
+    assert!(looped.contains("evaluation step limit"), "{looped}");
 }
