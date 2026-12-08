@@ -764,18 +764,7 @@ fn m3_a_package_imports_exactly_the_interfaces_it_calls() {
     let file = dir.join("program.wisp");
     std::fs::write(&file, &source).unwrap();
     let out = dir.join("program");
-    let wasm = std::thread::scope(|s| {
-        std::thread::Builder::new()
-            .stack_size(1 << 30)
-            .spawn_scoped(s, || {
-                compiler::compile(&file, &out, compiler::EmitOptions::default())
-                    .expect("compile")
-                    .wasm
-            })
-            .unwrap()
-            .join()
-            .unwrap()
-    });
+    let wasm = compile_big(&file, &out);
     let engine = Engine::new(Config::new().wasm_tail_call(true)).unwrap();
     let module = Module::new(&engine, std::fs::read(wasm).unwrap()).unwrap();
     let interfaces: std::collections::BTreeSet<String> =

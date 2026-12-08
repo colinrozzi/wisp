@@ -895,8 +895,8 @@ fn an_import_with_a_record_argument_encodes_the_tuple() {
     );
 }
 
-/// ivo: a record parameter with a 64-bit field keeps its full value (the recursive record arm
-/// stores fields as i32 until 3ceba0ec, so such a record stays on the fixed-offset decoder).
+/// ivo: a record parameter with a 64-bit field keeps its full value through the recursive
+/// decoder (a 64-bit field is stored at its own width since 3ceba0ec).
 #[test]
 fn an_export_taking_a_record_with_a_wide_field_keeps_it() {
     let src = r#"

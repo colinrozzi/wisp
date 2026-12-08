@@ -6113,13 +6113,8 @@ fn decodes_by_index_through(ty: &Type, seen: &mut Vec<String>) -> bool {
                     .get(name)
                     .map(|d| d.fields.iter().map(|f| f.ty.clone()).collect())
             });
-            // the record arm stores each field with i32.store (3ceba0ec): a record
-            // holding a 64-bit field stays on the fixed-offset decoder, which reads
-            // them right, until that is fixed (ivo)
-            fields.is_some_and(|fs| {
-                fs.iter()
-                    .all(|f| !stored_wide(f) && decodes_by_index_through(f, seen))
-            })
+            // a 64-bit field is stored at its own width (emit_store_payload, 3ceba0ec)
+            fields.is_some_and(|fs| fs.iter().all(|f| decodes_by_index_through(f, seen)))
         }
         Type::List(t) | Type::Option(t) => decodes_by_index_through(t, seen),
         Type::Result(t, e) => {
@@ -6127,23 +6122,6 @@ fn decodes_by_index_through(ty: &Type, seen: &mut Vec<String>) -> bool {
         }
         Type::Tuple(ts) => ts.iter().all(|t| decodes_by_index_through(t, seen)),
         other => decodes_by_index_scalar(other),
-    }
-}
-
-/// Whether a record or tuple field of type `ty` is a 64-bit value stored in place (directly,
-/// or in a nested tuple or record), which the recursive record arm's i32.store truncates.
-fn stored_wide(ty: &Type) -> bool {
-    match ty {
-        Type::S64 | Type::F64 | Type::U64 => true,
-        Type::Tuple(ts) => ts.iter().any(stored_wide),
-        Type::Record(name) => ENC_RECORDS.with(|t| {
-            t.borrow().get(name).is_some_and(|d| {
-                d.fields
-                    .iter()
-                    .any(|f| matches!(f.ty, Type::S64 | Type::F64 | Type::U64))
-            })
-        }),
-        _ => false,
     }
 }
 
