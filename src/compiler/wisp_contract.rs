@@ -461,6 +461,15 @@ fn module_ident(s: &str) -> String {
         .collect()
 }
 
+/// The step report for a module the package shares besides its entry (one copy per
+/// module): the same counter, under that module's own interface.
+pub(crate) fn steps_export_shared(module: &str) -> String {
+    format!(
+        "(export \"wisp:module/{module}.wisp-pkg-steps--{m}\" (fn wisp-steps-used--{m} () s32 (global.get $wisp-used)))\n",
+        m = module_ident(module)
+    )
+}
+
 /// The package's step report: the steps the last export call used.
 pub(crate) fn steps_export(module: &str) -> String {
     format!(

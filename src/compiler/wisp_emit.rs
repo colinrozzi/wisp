@@ -1192,6 +1192,20 @@ const MATCH_SUPPORT: &str = r#"; match (the evaluator's matching.wisp, for compi
 /// step budget, every module's functions, and the closure dispatcher. Exports are added by
 /// the caller (contract-out's, or a test's).
 pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Result<String, String> {
+    emit_wisp_shared(entry, roots, runtime, &[])
+}
+
+/// [`emit_wisp`], with the modules in `shared` (modules the entry requires, which the bundle
+/// also loads interpreted) given exports of their own: their contracted provides, so
+/// interpreted code calls this package's one copy of them and their state (one copy per
+/// module; lux, ivo). Each must provide only functions, all contracted: a value would cross
+/// the contract as a copy, and its state would be doubled again.
+pub(crate) fn emit_wisp_shared(
+    entry: &Path,
+    roots: &[PathBuf],
+    runtime: &Path,
+    shared: &[String],
+) -> Result<String, String> {
     let modules = load_modules(entry, roots)?;
     let mut em = Emitter {
         globals: BTreeMap::new(),
@@ -1485,22 +1499,54 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
     out.push_str(
         "(fn wisp-call ((f value) (args (list value))) value\n  (value-case f\n    ((closure cap body ignored-env home)\n      (value-case body\n        ((integer id) (wisp-dispatch id cap args))\n        (else (failure \"value is not callable\"))))\n    ((builtin name) (wisp-builtin name args))\n    ((constructor name id case-name types) (apply-constructor name id case-name types args))\n    ((field-reader name id index) (apply-field name id index args))\n    (else (failure \"value is not callable\"))))\n",
     );
-    // the package's interface: the entry module's contracted provides, as typed exports
+    // the package's interface: the entry module's contracted provides, as typed exports, then
+    // each shared module's
+    let mut exported: Vec<&WispModule> = Vec::new();
     if let Some(entry_module) = modules.last().filter(|m| !m.contracts.is_empty()) {
+        exported.push(entry_module);
+    }
+    for name in shared {
+        let m = modules.iter().find(|m| &m.name == name).ok_or_else(|| {
+            format!("shared module {name} isn't among the modules the entry requires")
+        })?;
+        if let Some(p) = m
+            .provides
+            .iter()
+            .find(|p| !m.contracts.iter().any(|(c, _)| c == *p))
+        {
+            return Err(format!(
+                "module {name} is shared with interpreted code, so every provide needs a contract (contract-out): {p} has none"
+            ));
+        }
+        exported.push(m);
+    }
+    let mut declared_records = BTreeSet::new();
+    for (k, entry_module) in exported.into_iter().enumerate() {
         out.push('\n');
-        out.push_str(&super::wisp_contract::steps_export(&entry_module.name));
+        out.push_str(&if k == 0 {
+            super::wisp_contract::steps_export(&entry_module.name)
+        } else {
+            super::wisp_contract::steps_export_shared(&entry_module.name)
+        });
         let visible = visible_records(entry_module, roots)?;
-        out.push_str(&super::wisp_contract::records_decl(
+        for line in super::wisp_contract::records_decl(
             &entry_module.name,
             &visible,
             &entry_module.contracts,
-        )?);
+        )?
+        .lines()
+        {
+            if declared_records.insert(line.to_string()) {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
         for (name, contract) in &entry_module.contracts {
             let target = match em.globals[&entry_module.name].get(name) {
                 Some(Global::Fn { granite, .. }) => granite.clone(),
                 _ => {
                     return Err(format!(
-                        "{}/{name}: a contracted provide must be a (define {name} (lambda ...))",
+                        "{}/{name}: a contracted provide must be a (define {name} (lambda ...)): a value would cross the contract as a copy",
                         entry_module.name
                     ));
                 }

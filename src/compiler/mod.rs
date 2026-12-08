@@ -54,6 +54,8 @@ pub struct WispPackage {
     pub types: Vec<String>,
     /// the modules it embeds (everything the entry requires, transitively; not the entry)
     pub embedded: Vec<EmbeddedModule>,
+    /// the modules it shares with interpreted code (one copy per module), registered too
+    pub shared: Vec<PackagedModule>,
 }
 
 /// A module a package embeds: its name, its file, and whether it keeps state (a vector or
@@ -65,13 +67,44 @@ pub struct EmbeddedModule {
     pub stateful: bool,
 }
 
-/// Compile `entry` for a bundle (see [`WispPackage`]).
+/// The modules compiling `entry` would embed (everything it requires, transitively; not
+/// the entry), so a bundle can plan which to share before it compiles (see [`wisp_package`]).
+pub fn wisp_embedded(
+    entry: &std::path::Path,
+    roots: &[std::path::PathBuf],
+) -> Result<Vec<EmbeddedModule>, String> {
+    let m = wisp_emit::read_module(entry, roots)?;
+    Ok(wisp_emit::load_modules(entry, roots)?
+        .into_iter()
+        .filter(|d| d.name != m.name)
+        .map(|d| EmbeddedModule {
+            stateful: d.stateful(),
+            name: d.name,
+            path: d.path,
+        })
+        .collect())
+}
+
+/// One module a package registers with the interpreter: the entry, or a module it shares
+/// (one copy per module): its name, contracted provides, the records it provides and the
+/// required modules' records its contracts name.
+pub struct PackagedModule {
+    pub module: String,
+    pub provides: Vec<String>,
+    pub records: Vec<String>,
+    pub types: Vec<String>,
+}
+
+/// Compile `entry` for a bundle (see [`WispPackage`]). `shared` names modules the entry
+/// requires that the bundle also loads interpreted: the package exports them too, and the
+/// interpreter's require binds to the package, so their state is one copy.
 pub fn wisp_package(
     entry: &std::path::Path,
     roots: &[std::path::PathBuf],
     runtime: &std::path::Path,
+    shared: &[String],
 ) -> Result<WispPackage, String> {
-    let source = wisp_emit::emit_wisp(entry, roots, runtime)?;
+    let source = wisp_emit::emit_wisp_shared(entry, roots, runtime, shared)?;
     let m = wisp_emit::read_module(entry, roots)?;
     if m.contracts.is_empty() {
         return Err(format!(
@@ -79,8 +112,51 @@ pub fn wisp_package(
             m.name
         ));
     }
+    let all = wisp_emit::load_modules(entry, roots)?;
+    let mut callers = String::new();
+    let mut declared = std::collections::BTreeSet::new();
+    let (entry_callers, entry_module) = packaged(&m, roots)?;
+    let mut push_callers = |text: String| {
+        for line in text.lines() {
+            // a record declared once, though several modules' contracts name it
+            if line.starts_with("(record ") && !declared.insert(line.to_string()) {
+                continue;
+            }
+            callers.push_str(line);
+            callers.push('\n');
+        }
+    };
+    push_callers(entry_callers);
+    let mut shared_modules = Vec::new();
+    for name in shared {
+        let sm = all.iter().find(|d| &d.name == name).ok_or_else(|| {
+            format!("shared module {name} isn't among the modules the entry requires")
+        })?;
+        let (c, pm) = packaged(sm, roots)?;
+        push_callers(c);
+        shared_modules.push(pm);
+    }
+    let embedded = wisp_embedded(entry, roots)?;
+    Ok(WispPackage {
+        embedded,
+        records: entry_module.records,
+        types: entry_module.types,
+        source,
+        module: entry_module.module,
+        provides: entry_module.provides,
+        callers,
+        shared: shared_modules,
+    })
+}
+
+/// A module's actor-side callers (its steps import, its records, a caller per contracted
+/// provide) and its registration.
+fn packaged(
+    m: &wisp_emit::WispModule,
+    roots: &[std::path::PathBuf],
+) -> Result<(String, PackagedModule), String> {
     let mut callers = wisp_contract::steps_import(&m.name);
-    let visible = wisp_emit::visible_records(&m, roots)?;
+    let visible = wisp_emit::visible_records(m, roots)?;
     callers.push_str(&wisp_contract::records_decl(
         &m.name,
         &visible,
@@ -92,7 +168,6 @@ pub fn wisp_package(
             &m.name, &visible, name, contract,
         )?);
     }
-    let mut records = Vec::new();
     // what the reader gives for (record NAME (field type) ...)
     let sym = |n: &str| format!("(symbol \"{n}\")");
     let seq = |items: Vec<String>| {
@@ -102,6 +177,7 @@ pub fn wisp_package(
         }
         format!("(sequence {l})")
     };
+    let mut records = Vec::new();
     for (rname, fields) in m.records.iter().filter(|(n, _)| m.provides.contains(n)) {
         let mut form = vec![sym("record"), sym(rname)];
         for (f, t) in fields {
@@ -117,24 +193,15 @@ pub fn wisp_package(
         }
         types.push(seq(form));
     }
-    let embedded = wisp_emit::load_modules(entry, roots)?
-        .into_iter()
-        .filter(|d| d.name != m.name)
-        .map(|d| EmbeddedModule {
-            stateful: d.stateful(),
-            name: d.name,
-            path: d.path,
-        })
-        .collect();
-    Ok(WispPackage {
-        embedded,
-        records,
-        types,
-        source,
-        module: m.name.clone(),
-        provides: m.contracts.iter().map(|(n, _)| n.clone()).collect(),
+    Ok((
         callers,
-    })
+        PackagedModule {
+            module: m.name.clone(),
+            provides: m.contracts.iter().map(|(n, _)| n.clone()).collect(),
+            records,
+            types,
+        },
+    ))
 }
 
 /// The compiled.wisp a bundle builds the interpreter with: each package's callers, which
@@ -147,6 +214,25 @@ pub fn compiled_wisp_file(packages: &[WispPackage]) -> String {
         out.push_str(&p.callers);
         out.push('\n');
     }
+    // every module registered: each package's entry, then the modules it shares
+    let regs: Vec<PackagedModule> = packages
+        .iter()
+        .flat_map(|p| {
+            std::iter::once(PackagedModule {
+                module: p.module.clone(),
+                provides: p.provides.clone(),
+                records: p.records.clone(),
+                types: p.types.clone(),
+            })
+            .chain(p.shared.iter().map(|m| PackagedModule {
+                module: m.module.clone(),
+                provides: m.provides.clone(),
+                records: m.records.clone(),
+                types: m.types.clone(),
+            }))
+        })
+        .collect();
+    let packages = &regs;
     let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
     let mut table = String::new();
     for p in packages {
