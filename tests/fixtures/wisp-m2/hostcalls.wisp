@@ -9,6 +9,9 @@
     (names (-> string (list string)))
     (names-by-accessor (-> string (list string)))))
   (require list "std/list.wisp")
+  ; a define with an effect, used by nothing: it runs when the package starts, in source order,
+  ; as the interpreter runs it at load (lux, ivo)
+  (define loaded (fs-write "loaded.txt" "loaded"))
   (define round-trip (lambda (path text)
     (match (fs-write path text)
       ((err e) (err "write failed"))

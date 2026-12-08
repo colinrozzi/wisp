@@ -1262,6 +1262,8 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
         "; the runtime's tables, set up once by every export before it runs (the interpreter's\n; ensure-started)\n(global $wisp-started s32 mut 0)\n(fn wisp-start () s32\n  (if (global.get $wisp-started) 0\n    (begin\n      (global.set $types (list-new named-type))\n      (global.set $instances (list-new trait-implementation))\n      (global.set $wisp-started 1)\n      0)))\n\n; the step budget: an export sets it, every compiled function entry spends one\n(global $wisp-steps s32 mut 0)\n(fn wisp-out-of-steps () s32\n  (if (i32.le_s (global.get $wisp-steps) 0) 1\n    (begin (global.set $wisp-steps (i32.sub (global.get $wisp-steps) 1)) 0)))\n\n",
     );
     out.push_str(MATCH_SUPPORT);
+    // every value define, in module and source order (wisp-init)
+    let mut value_defines: Vec<String> = Vec::new();
     for m in &modules {
         for (rname, fields) in &m.records {
             let id = record_id_fn(&m.name, rname);
@@ -1319,6 +1321,7 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
                     let e = em
                         .expr(value, &[])
                         .map_err(|e| format!("{}.{}: {e}", m.name, name))?;
+                    value_defines.push(granite.clone());
                     // evaluated once, on first use, and kept: the interpreter evaluates a
                     // define once at load, so module state (a vector paths.wisp changes with
                     // vector-set!, say) is one value, not a fresh one each use
@@ -1335,6 +1338,17 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
             }
         }
     }
+    // the package's start: every value define, in module and source order, as the interpreter
+    // evaluates them when it loads the modules, so a define with an effect (an fs-mkdir, a
+    // key-new) runs, and in order (lux). Each is then kept (the nullary fn above). Every export
+    // calls this first, under its budget; the first call does it, once.
+    let mut init = String::new();
+    for g in &value_defines {
+        init.push_str(&format!("\n      ({g})"));
+    }
+    out.push_str(&format!(
+        "(global $wisp-inited s32 mut 0)\n(fn wisp-init () s32\n  (if (global.get $wisp-inited) 0\n    (begin\n      (global.set $wisp-inited 1){init}\n      0)))\n\n"
+    ));
     let mut all = adapters;
     all.append(&mut em.lifted);
     for f in &all {

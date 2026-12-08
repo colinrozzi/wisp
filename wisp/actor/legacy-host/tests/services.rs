@@ -972,6 +972,11 @@ fn a_compiled_module_calls_host_functions_its_list_and_manifest_allow() {
         // the package's result has its contract's type, (result string string)
         format!("(ok string string \"{hash}\")")
     );
+    // the package's start ran its unused define with an effect (in source order, as at load)
+    assert_eq!(
+        daemon.ok(&["eval", "ch", "(fs-read-text \"loaded.txt\")"]),
+        "(ok string (tuple) \"loaded\")"
+    );
     // the package wrote the file through the actor's own filesystem grant
     assert_eq!(
         daemon.ok(&["eval", "ch", "(fs-read-text \"m3.txt\")"]),
