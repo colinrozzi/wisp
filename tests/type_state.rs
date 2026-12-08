@@ -239,3 +239,36 @@ fn test_affine_payload_may_drop() {
 "#;
     assert_eq!(compile_and_run(src), 0);
 }
+
+// A `_` arm binds nothing, so a case it covers whose payload is linear would be
+// dropped unused: refused like a named arm that ignores its linear binding (0328).
+#[test]
+fn test_linear_payload_dropped_through_wildcard_rejected() {
+    let source = format!(
+        "{BOX}\n(fn drain ((b box)) s32 (match b ((empty) (i32.const 0)) ((_) (i32.const 1))))\n(export (fn test-func () s32 (drain (full (i32.const 5)))))"
+    );
+    let err = compile_error(&source);
+    assert!(err.contains("linear"), "got: {err}");
+}
+
+// A `_` over cases whose payloads are unrestricted or affine is fine: nothing linear
+// is dropped.
+#[test]
+fn test_wildcard_over_unrestricted_and_affine_payloads() {
+    let source = r#"
+(variant slot (present (aff s32)) (absent) (plain s32))
+(fn f ((s slot)) s32 (match s ((absent) (i32.const 0)) ((_) (i32.const 1))))
+(export (fn test-func () s32 (f (present (i32.const 5)))))
+"#;
+    assert_eq!(compile_and_run(source), 1);
+}
+
+// The same through an option: `_` covering `some` of a linear variant drops it.
+#[test]
+fn test_linear_variant_in_option_dropped_through_wildcard_rejected() {
+    let source = format!(
+        "{BOX}\n(fn drain ((o (option box))) s32 (match o ((none) (i32.const 0)) ((_) (i32.const 1))))\n(export (fn test-func () s32 (drain (none box))))"
+    );
+    let err = compile_error(&source);
+    assert!(err.contains("'_' covers 'some'"), "got: {err}");
+}

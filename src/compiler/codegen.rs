@@ -574,8 +574,13 @@ pub(crate) fn gen_expr(
                     let num_cases = cases.len();
                     for (i, arm) in cases.iter().enumerate() {
                         if arm.case_name == "_" {
-                            // the wildcard, last: the chain's final else, emitted once
+                            // the wildcard, last: the chain's final else, emitted once. It
+                            // binds nothing, so an owned scrutinee is released whole here,
+                            // payloads and all, as every named arm releases it.
                             emit_drop_names(out, &format!("{pad}    "), env, &arm_drops[i]);
+                            if rc_on() && !scrutinee_borrowed {
+                                emit_drop_local(out, &format!("{pad}    "), value_ptr, &expr_ty);
+                            }
                             gen_expr(
                                 &arm.body,
                                 out,
@@ -706,8 +711,13 @@ pub(crate) fn gen_expr(
                     let num_cases = cases.len();
                     for (i, arm) in cases.iter().enumerate() {
                         if arm.case_name == "_" {
-                            // the wildcard, last: the chain's final else, emitted once
+                            // the wildcard, last: the chain's final else, emitted once. It
+                            // binds nothing, so an owned scrutinee is released whole here,
+                            // payloads and all, as every named arm releases it.
                             emit_drop_names(out, &format!("{pad}    "), env, &arm_drops[i]);
+                            if rc_on() && !scrutinee_borrowed {
+                                emit_drop_local(out, &format!("{pad}    "), value_ptr, &expr_ty);
+                            }
                             gen_expr(
                                 &arm.body,
                                 out,
@@ -843,8 +853,13 @@ pub(crate) fn gen_expr(
 
                     for (i, arm) in cases.iter().enumerate() {
                         if arm.case_name == "_" {
-                            // the wildcard, last: the chain's final else, emitted once
+                            // the wildcard, last: the chain's final else, emitted once. It
+                            // binds nothing, so an owned scrutinee is released whole here,
+                            // payloads and all, as every named arm releases it.
                             emit_drop_names(out, &format!("{pad}    "), env, &arm_drops[i]);
+                            if rc_on() && !scrutinee_borrowed {
+                                emit_drop_local(out, &format!("{pad}    "), value_ptr, &expr_ty);
+                            }
                             gen_expr(
                                 &arm.body,
                                 out,
