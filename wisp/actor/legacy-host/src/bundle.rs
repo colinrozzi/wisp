@@ -228,6 +228,9 @@ pub fn build_built_in(
         std::fs::create_dir_all(file.parent().unwrap())?;
         std::fs::write(file, text)?;
     }
+    // absolute: a compiled package's source includes the runtime by this path, and an include
+    // resolves relative to the including file, so a relative OUT doubled it
+    let scratch = std::fs::canonicalize(&scratch)?;
     let built = compile_modules(&scratch, sources, shape).and_then(|(shape, packages)| {
         build_with(
             &scratch.join("actor/actor-main.wisp"),

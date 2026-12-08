@@ -1729,3 +1729,31 @@ fn a_compiled_modules_top_level_runs_at_require() {
         );
     }
 }
+
+/// `bundle --compile` with a relative OUT: the compiled package includes the runtime by its
+/// scratch path, which an include resolves relative to the including file, so it must be
+/// absolute (a relative OUT failed with "include: cannot open out/x.actor-src.N/out/...").
+#[test]
+fn a_compiled_bundle_builds_from_a_relative_out() {
+    let actor = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut sources = wisp_interpreter_actor::bundle::std_built_in();
+    sources.insert(
+        "app/contracted.wisp".into(),
+        std::fs::read_to_string(actor.join("../../tests/fixtures/wisp-m2/contracted.wisp"))
+            .unwrap(),
+    );
+    sources.insert(
+        "app/main.wisp".into(),
+        "(require contracted \"./contracted.wisp\")\n".into(),
+    );
+    let mut shape = wisp_interpreter_actor::bundle::Shape::whole();
+    shape.compile = vec![wisp_interpreter_actor::bundle::CompiledModule::parse(
+        "app/contracted.wisp",
+    )];
+    let rel = format!("target/services-test/{}-relative/pkg", std::process::id());
+    std::fs::create_dir_all(Path::new(&rel).parent().unwrap()).unwrap();
+    assert!(Path::new(&rel).is_relative());
+    let package =
+        wisp_interpreter_actor::bundle::build_built_in(&sources, Path::new(&rel), &shape).unwrap();
+    assert!(package.exists(), "{}", package.display());
+}
