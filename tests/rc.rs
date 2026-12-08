@@ -559,3 +559,41 @@ fn list_set_out_of_range_traps() {
     assert_eq!(g.call("setup", 0), 0);
     assert!(g.try_call("set-at", -1).is_err());
 }
+
+/// A match's `_` arm binds nothing (0328): an owned scrutinee is still released once on
+/// that path, payloads and all, and a borrowed one isn't released at all.
+const WILDCARD: &str = r#"
+(variant shape (label string) (points (list s32)) (maybe (option string)) (blank))
+(fn make ((n s32)) shape
+  (if (i32.eq n 0) (label (string-append "a" "b"))
+    (if (i32.eq n 1) (points (list-push (list-new s32) n))
+      (maybe (some string (string-append "c" "d"))))))
+(fn owned ((n s32)) s32 (match (make n) ((blank) (i32.const 0)) ((_) (i32.const 1))))
+(fn kept ((s shape)) s32
+  (i32.add (match s ((blank) (i32.const 0)) ((_) (i32.const 1)))
+    (match s ((label x) (string-len x)) ((_) (i32.const 0)))))
+(export (fn through-owned ((n s32)) s32 (owned n)))
+(export (fn through-borrowed ((n s32)) s32 (kept (make n))))
+"#;
+
+#[test]
+fn a_wildcard_arm_releases_an_owned_scrutinee_once() {
+    if rc_forced() == Some(false) {
+        return;
+    }
+    let mut g = Guest::new(&compile(WILDCARD, true));
+    for f in ["through-owned", "through-borrowed"] {
+        for n in 0..3 {
+            g.call(f, n); // allocator warm-up
+        }
+        let blocks = g.live_blocks();
+        for _ in 0..5 {
+            for n in 0..3 {
+                g.call(f, n);
+            }
+        }
+        assert_eq!(g.live_blocks(), blocks, "{f}: a shape leaked through `_`");
+        assert_eq!(g.verify().unwrap(), 0, "{f}");
+    }
+    assert_eq!(g.call("through-borrowed", 0), 3, "label \"ab\": 1 + 2");
+}

@@ -343,6 +343,77 @@ pub(crate) fn validate_cap_names(e: &Expr, capabilities: &HashSet<String>) -> Re
     Ok(())
 }
 
+/// A `_` arm binds nothing, so every case it covers is dropped unused: refuse one that
+/// covers a case whose payload is linear (`(lin T)`, or a variant holding one, by
+/// infectious linearity), as a named arm that ignores its linear binding is refused.
+fn refuse_wildcard_over_linear(
+    cases: &[MatchArm],
+    expr_ty: &Type,
+    variants: &HashMap<String, VariantDef>,
+) -> Result<()> {
+    let named = |n: &str| cases.iter().any(|a| a.case_name == n);
+    let covered: Vec<(String, Vec<(Type, Multiplicity)>)> = match expr_ty {
+        Type::Option(t) => vec![("some".into(), vec![((**t).clone(), Multiplicity::Un)])],
+        Type::Result(o, e) => vec![
+            ("ok".into(), vec![((**o).clone(), Multiplicity::Un)]),
+            ("err".into(), vec![((**e).clone(), Multiplicity::Un)]),
+        ],
+        Type::Variant(v) => match variants.get(v) {
+            Some(def) => def
+                .cases
+                .iter()
+                .map(|c| {
+                    let payload = c
+                        .payload
+                        .iter()
+                        .cloned()
+                        .zip(c.payload_mult.iter().copied());
+                    (c.name.clone(), payload.collect())
+                })
+                .collect(),
+            None => return Ok(()),
+        },
+        _ => return Ok(()),
+    };
+    for (case, payload) in covered.iter().filter(|(c, _)| !named(c)) {
+        if payload
+            .iter()
+            .any(|(t, m)| *m == Multiplicity::Lin || linear_type(t, variants, &mut Vec::new()))
+        {
+            bail!(
+                "match: '_' covers '{}', whose payload is linear and would be dropped; match '{}' by name and use it",
+                case,
+                case
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Whether a value of `ty` is linear by its type: a variant with a linear payload
+/// (directly or in a nested variant, option or result).
+fn linear_type(ty: &Type, variants: &HashMap<String, VariantDef>, seen: &mut Vec<String>) -> bool {
+    match ty {
+        Type::Option(t) => linear_type(t, variants, seen),
+        Type::Result(o, e) => linear_type(o, variants, seen) || linear_type(e, variants, seen),
+        Type::Variant(v) => {
+            if seen.contains(v) {
+                return false;
+            }
+            seen.push(v.clone());
+            variants.get(v).is_some_and(|def| {
+                def.cases.iter().any(|c| {
+                    c.payload
+                        .iter()
+                        .zip(&c.payload_mult)
+                        .any(|(t, m)| *m == Multiplicity::Lin || linear_type(t, variants, seen))
+                })
+            })
+        }
+        _ => false,
+    }
+}
+
 /// Enforce the substructural contract of a function: each `(lin T)` parameter (and
 /// every capability parameter, and every `with-cap` binding) must be consumed
 /// exactly once, and each `(aff T)` parameter at most once, counting `if`/`match`
@@ -696,16 +767,31 @@ pub(crate) fn check_expr(
         }
         Expr::Match { expr, cases } => {
             let expr_ty = check_expr(expr, env, signatures, globals, records, variants)?;
-            // Desugar a `_` wildcard into explicit arms before checking coverage.
-            let effective = expand_match_wildcard(cases, &expr_ty, variants);
-            let cases = &effective;
+            // A `_` wildcard is one arm (match_arms): its body is checked once, here, and
+            // it covers every case the concrete arms leave.
+            let effective = match_arms(cases, &expr_ty, variants);
+            let wild = effective.iter().find(|a| a.case_name == "_");
+            if wild.is_some() {
+                refuse_wildcard_over_linear(cases, &expr_ty, variants)?;
+            }
+            let wild_ty = match wild {
+                Some(w) => Some(check_expr(
+                    &w.body, env, signatures, globals, records, variants,
+                )?),
+                None => None,
+            };
+            let cases: Vec<&MatchArm> = effective
+                .iter()
+                .copied()
+                .filter(|a| a.case_name != "_")
+                .collect();
 
             // Handle Option and Result types specially
             match &expr_ty {
                 Type::Option(inner_ty) => {
                     // Option can match on 'some' and 'none'
-                    let mut result_ty: Option<Type> = None;
-                    for arm in cases {
+                    let mut result_ty: Option<Type> = wild_ty.clone();
+                    for arm in &cases {
                         // Validate case names and bindings for option
                         let expected_bindings = match arm.case_name.as_str() {
                             "some" => 1,
@@ -748,7 +834,7 @@ pub(crate) fn check_expr(
                     }
                     // Exhaustiveness: both 'some' and 'none' must be covered.
                     for req in ["some", "none"] {
-                        if !cases.iter().any(|a| a.case_name == req) {
+                        if wild.is_none() && !cases.iter().any(|a| a.case_name == req) {
                             bail!("non-exhaustive match on option: missing '{}' case", req);
                         }
                     }
@@ -756,8 +842,8 @@ pub(crate) fn check_expr(
                 }
                 Type::Result(ok_ty, err_ty) => {
                     // Result can match on 'ok' and 'err'
-                    let mut result_ty: Option<Type> = None;
-                    for arm in cases {
+                    let mut result_ty: Option<Type> = wild_ty.clone();
+                    for arm in &cases {
                         // Validate case names and bindings for result
                         let (expected_bindings, payload_ty) = match arm.case_name.as_str() {
                             "ok" => (1, (**ok_ty).clone()),
@@ -800,7 +886,7 @@ pub(crate) fn check_expr(
                     }
                     // Exhaustiveness: both 'ok' and 'err' must be covered.
                     for req in ["ok", "err"] {
-                        if !cases.iter().any(|a| a.case_name == req) {
+                        if wild.is_none() && !cases.iter().any(|a| a.case_name == req) {
                             bail!("non-exhaustive match on result: missing '{}' case", req);
                         }
                     }
@@ -813,8 +899,8 @@ pub(crate) fn check_expr(
                         .ok_or_else(|| anyhow!("unknown variant type '{}'", variant_name))?;
 
                     // Check that all cases exist and have correct bindings
-                    let mut result_ty: Option<Type> = None;
-                    for arm in cases {
+                    let mut result_ty: Option<Type> = wild_ty.clone();
+                    for arm in &cases {
                         let (_, case) = variant_def.find_case(&arm.case_name).ok_or_else(|| {
                             anyhow!("variant '{}' has no case '{}'", variant_name, arm.case_name)
                         })?;
@@ -854,7 +940,7 @@ pub(crate) fn check_expr(
                         .cases
                         .iter()
                         .map(|c| c.name.as_str())
-                        .filter(|n| !cases.iter().any(|a| a.case_name == *n))
+                        .filter(|n| wild.is_none() && !cases.iter().any(|a| a.case_name == *n))
                         .collect();
                     if !missing.is_empty() {
                         bail!(

@@ -487,3 +487,55 @@ fn test_match_option_wildcard() {
 "#;
     assert_eq!(compile_and_run(source), 99);
 }
+
+/// `pick` with `depth` matches, each nested in the previous one's `_` arm: red answers
+/// at the top, anything else falls through every wildcard to 1000.
+fn nested_wildcards(depth: usize) -> String {
+    let mut body = "(i32.const 1000)".to_string();
+    for k in (0..depth).rev() {
+        body = format!("(match c ((red) (i32.const {k})) ((_) {body}))");
+    }
+    format!(
+        "(variant color (red) (green) (blue))\n(fn pick ((c color)) s32 {body})\n(export (fn test-func () s32 (i32.add (pick (red)) (pick (blue)))))\n"
+    )
+}
+
+fn compiled_size(source: &str) -> u64 {
+    let test_id = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let temp_dir = std::env::temp_dir();
+    let source_path = temp_dir.join(format!("test_pattern_match_{}.wisp", test_id));
+    let out_base = temp_dir.join(format!("test_pattern_match_{}", test_id));
+    std::fs::write(&source_path, source).expect("failed to write temp source");
+    compiler::compile(&source_path, &out_base, compiler::EmitOptions::default())
+        .expect("failed to compile");
+    std::fs::metadata(out_base.with_extension("wasm"))
+        .expect("no wasm")
+        .len()
+}
+
+#[test]
+fn test_match_nested_wildcards_compile_once() {
+    // A wildcard's body is emitted once, not once per case it covers (0328): nested in
+    // each other's `_`, twenty matches over a three-case variant would otherwise be
+    // 2^20 copies of the innermost arm.
+    assert_eq!(compile_and_run(&nested_wildcards(20)), 1000);
+    let (small, large) = (
+        compiled_size(&nested_wildcards(8)),
+        compiled_size(&nested_wildcards(16)),
+    );
+    assert!(
+        large < small * 3,
+        "16 nested matches compile to {large} bytes, 8 to {small}: not linear"
+    );
+}
+
+#[test]
+fn test_match_option_and_result_wildcard_only() {
+    // A bare `_` on an option or a result has no discriminant to test.
+    let source = r#"
+(fn f ((o (option s32))) s32 (match o ((_) (i32.const 3))))
+(fn g ((r (result s32 s32))) s32 (match r ((_) (i32.const 4))))
+(export (fn test-func () s32 (i32.add (f (some s32 (i32.const 1))) (g (err s32 s32 (i32.const 2))))))
+"#;
+    assert_eq!(compile_and_run(source), 7);
+}
