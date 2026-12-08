@@ -214,6 +214,7 @@ pub fn compiled_wisp_file(packages: &[WispPackage]) -> String {
         out.push_str(&p.callers);
         out.push('\n');
     }
+    let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
     // every module registered: each package's entry, then the modules it shares
     let regs: Vec<PackagedModule> = packages
         .iter()
@@ -232,8 +233,28 @@ pub fn compiled_wisp_file(packages: &[WispPackage]) -> String {
             }))
         })
         .collect();
+    // each stateful module a package embeds but doesn't share: require refuses to load it
+    // interpreted (a source read at run time, which the bundle couldn't plan for)
+    let mut held = String::new();
+    let mut n_held = 0;
+    for p in packages {
+        for e in p.embedded.iter().filter(|e| e.stateful) {
+            if p.shared.iter().any(|m| m.module == e.name) {
+                continue;
+            }
+            held.push_str(&format!(
+                "    (if (string=? name {}) {}\n",
+                quote(&e.name),
+                quote(&p.module)
+            ));
+            n_held += 1;
+        }
+    }
+    out.push_str(&format!(
+        "(fn compiled-module-embedded ((name string)) string\n{held}    \"\"{})\n\n",
+        ")".repeat(n_held)
+    ));
     let packages = &regs;
-    let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
     let mut table = String::new();
     for p in packages {
         let mut list = String::from("(list-new string)");

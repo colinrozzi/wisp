@@ -1568,30 +1568,52 @@ fn a_bundle_runs_one_copy_of_a_modules_state() {
         "one",
     )
     .unwrap();
+    // and a bundle where nothing requires st, so user's package keeps it unshared: a source
+    // read at run time (which the bundle couldn't plan for) can't load a second copy
+    // (without user2.wisp: any bundle file may be loaded interpreted, so one that requires st
+    // makes the package share it)
+    let held = {
+        let mut s = sources.clone();
+        s.remove("app/user2.wisp");
+        s.insert(
+            "app/main.wisp".into(),
+            "(require user \"./user.wisp\")\n".into(),
+        );
+        let mut shape = Shape::whole();
+        shape.compile = vec![CompiledModule::parse("app/user.wisp")];
+        wisp_interpreter_actor::bundle::build_built_in(&s, &dir.join("held"), &shape).unwrap()
+    };
     let stock = std::fs::read_to_string(actor.join("manifest.toml")).unwrap();
-    let manifest = dir.join("one.toml");
-    std::fs::write(
-        &manifest,
-        stock
-            .replace(
-                "package = \"./actor.wasm\"",
-                &format!("package = \"{}\"", package.display()),
-            )
-            .replace(
-                "name = \"wisp-interpreter\"",
-                "name = \"one\"\ninitial_state = \"start app/main.wisp\"",
-            ),
-    )
-    .unwrap();
-    let daemon = Daemon::start(
-        "shared-state",
-        &[],
-        &format!(
-            "[[service]]\nname = \"one\"\nmanifest = {:?}\n",
+    let mut services = String::new();
+    for (name, package) in [("one", &package), ("held", &held)] {
+        let manifest = dir.join(format!("{name}.toml"));
+        std::fs::write(
+            &manifest,
+            stock
+                .replace(
+                    "package = \"./actor.wasm\"",
+                    &format!("package = \"{}\"", package.display()),
+                )
+                .replace(
+                    "name = \"wisp-interpreter\"",
+                    &format!("name = \"{name}\"\ninitial_state = \"start app/main.wisp\""),
+                ),
+        )
+        .unwrap();
+        services.push_str(&format!(
+            "[[service]]\nname = \"{name}\"\nmanifest = {:?}\n\n",
             manifest.display().to_string()
-        ),
-    );
+        ));
+    }
+    let daemon = Daemon::start("shared-state", &[], &services);
     daemon.until("one", "running", |row| row[1] == "running");
+    daemon.until("held", "running", |row| row[1] == "running");
+    let out = daemon.cli(&["eval", "held", "(require st \"app/st.wisp\")"]);
+    let why = format!("{}{}", text(&out.stdout), text(&out.stderr));
+    assert!(
+        why.contains("module st keeps its state inside the compiled package user"),
+        "{why}"
+    );
     assert_eq!(daemon.ok(&["eval", "one", "set"]), "7");
     assert_eq!(daemon.ok(&["eval", "one", "booted"]), "7");
     assert_eq!(daemon.ok(&["eval", "one", "(at-load)"]), "7");
