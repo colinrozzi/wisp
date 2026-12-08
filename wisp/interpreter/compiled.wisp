@@ -20,6 +20,10 @@
 ; read at run time, which the bundle couldn't see): that would be a second copy of its state.
 (fn compiled-module-embedded ((name string)) string "")
 
+; Run compiled module NAME's top level (its package's start for it), as require does when it
+; binds the module: nil, or the start's failure.
+(fn compiled-module-start ((name string)) value (nil))
+
 ; Call MODULE/NAME in its package with ARGS.
 (fn package-call ((qualified string) (args (list value))) value
   (failure (string-append "no compiled module provides " qualified)))

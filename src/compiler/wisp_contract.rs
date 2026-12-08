@@ -526,6 +526,28 @@ pub(crate) fn contract_caller(
     ))
 }
 
+/// The start export for one module a package registers (its entry, or a module it shares):
+/// runs the module's start (`wisp-init--<m>`: its required modules', then its own value
+/// defines) under the caller's budget, so require runs a compiled module's top level when it
+/// binds it, as the interpreter runs a module's when it loads it (ivo, lux; 0330). It answers
+/// the start's failure as an err; a later call's start is then a no-op.
+pub(crate) fn start_export(module: &str) -> String {
+    format!(
+        "(export \"wisp:module/{module}.wisp-pkg-start--{m}\" (fn wisp-export-start--{m} ((wisp-budget s32)) (result s32 string)\n  (begin\n    (wisp-start)\n    (global.set $wisp-steps wisp-budget)\n    (let (r (wisp-init--{m}))\n      (begin\n        (global.set $wisp-used (i32.sub wisp-budget (global.get $wisp-steps)))\n        (value-case r ((failure why) (err s32 string why)) (else (ok s32 string 0))))))))\n",
+        m = module_ident(module)
+    )
+}
+
+/// The actor's side of [`start_export`]: the import, and `wisp-start--<m>`, which calls it
+/// with the interpreter's remaining steps, counts the steps it used, and answers nil or the
+/// start's failure.
+pub(crate) fn start_caller(module: &str) -> String {
+    format!(
+        "(import wisp:module/{module} wisp-pkg-start--{m} ((wisp-budget s32)) (result s32 string))\n(fn wisp-start--{m} () value\n  (let (r (wisp-pkg-start--{m} (i32.sub (global.get $step-limit) (global.get $steps))))\n    (begin\n      (global.set $steps (i32.add (global.get $steps) (wisp-pkg-steps--{m})))\n      (match r\n        ((ok x) (nil))\n        ((err why) (failure why))))))\n",
+        m = module_ident(module)
+    )
+}
+
 /// The steps-used import for one compiled module, once per module.
 pub(crate) fn steps_import(module: &str) -> String {
     format!(

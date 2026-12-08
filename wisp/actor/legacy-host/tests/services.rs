@@ -1649,3 +1649,83 @@ fn a_bundle_runs_one_copy_of_a_modules_state() {
     let fresh = daemon.cli(&["eval", "one", "(length (fresh))"]);
     assert_eq!(text(&fresh.stdout).trim(), "0", "{}", text(&fresh.stderr));
 }
+
+/// A compiled module's top level runs at require, as an interpreted module's does when it
+/// loads (ivo, lux; 0330): require-then-set is refused the same way compiled and interpreted
+/// (the module's start, which reads st, has already locked it), and a failing define fails
+/// the require itself, not the first call.
+#[test]
+fn a_compiled_modules_top_level_runs_at_require() {
+    use wisp_interpreter_actor::bundle::{CompiledModule, Shape};
+    let actor = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/services-test")
+        .join(format!("{}-start-at-require", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut sources = wisp_interpreter_actor::bundle::std_built_in();
+    for (path, text) in [
+        (
+            "app/st.wisp",
+            "(module st (provide (contract-out (st-set! (-> s32 s32)) (st-get (-> s32)))) (define S (vector 0 0)) (define st-set! (lambda (n) (if (= (vector-ref S 1) 1) -1 (begin (vector-set! S 0 n) n)))) (define st-get (lambda () (begin (vector-set! S 1 1) (vector-ref S 0)))))",
+        ),
+        (
+            "app/user.wisp",
+            "(module user (provide (contract-out (at-load (-> s32)))) (require st \"./st.wisp\") (define AT (st-get)) (define at-load (lambda () AT)))",
+        ),
+        (
+            "app/bad.wisp",
+            "(module bad (provide (contract-out (one (-> s32)))) (define X (error \"boom\")) (define one (lambda () 1)))",
+        ),
+        (
+            "app/main.wisp",
+            "(require st \"./st.wisp\")\n(require user \"./user.wisp\")\n(define late (st-set! 5))\n",
+        ),
+    ] {
+        sources.insert(path.into(), text.into());
+    }
+    let mut compiled = Shape::whole();
+    compiled.compile = vec![
+        CompiledModule::parse("app/user.wisp"),
+        CompiledModule::parse("app/bad.wisp"),
+    ];
+    let stock = std::fs::read_to_string(actor.join("manifest.toml")).unwrap();
+    let mut services = String::new();
+    for (name, shape) in [("rc", &compiled), ("ri", &Shape::whole())] {
+        let package =
+            wisp_interpreter_actor::bundle::build_built_in(&sources, &dir.join(name), shape)
+                .unwrap();
+        let manifest = dir.join(format!("{name}.toml"));
+        std::fs::write(
+            &manifest,
+            stock
+                .replace(
+                    "package = \"./actor.wasm\"",
+                    &format!("package = \"{}\"", package.display()),
+                )
+                .replace(
+                    "name = \"wisp-interpreter\"",
+                    &format!("name = \"{name}\"\ninitial_state = \"start app/main.wisp\""),
+                ),
+        )
+        .unwrap();
+        services.push_str(&format!(
+            "[[service]]\nname = \"{name}\"\nmanifest = {:?}\n\n",
+            manifest.display().to_string()
+        ));
+    }
+    let daemon = Daemon::start("at-require", &[], &services);
+    for name in ["rc", "ri"] {
+        daemon.until(name, "running", |row| row[1] == "running");
+        // user's start ran at its require and used st, so the set after it is refused
+        assert_eq!(daemon.ok(&["eval", name, "late"]), "-1", "{name}");
+        assert_eq!(daemon.ok(&["eval", name, "(at-load)"]), "0", "{name}");
+        // a failing define fails the require, naming the module
+        let out = daemon.cli(&["eval", name, "(require bad \"app/bad.wisp\")"]);
+        let why = format!("{}{}", text(&out.stdout), text(&out.stderr));
+        assert!(
+            why.contains("cannot load module bad") && why.contains("boom"),
+            "{name}: {why}"
+        );
+    }
+}
