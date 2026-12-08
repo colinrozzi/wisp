@@ -615,3 +615,137 @@ fn an_import_answering_a_record_decodes_its_fields() {
     // a record holding a record and a list of records: the save/restore path (ivo)
     assert_eq!(call("t-nested"), Value::String("TA-BP:;Q:;".into()));
 }
+
+/// 3ceba0ec: a 64-bit value an import answers inside a record, an option or a result keeps its
+/// full width (the recursive decoder stored every field and payload as an i32, so the upper
+/// half of an s64, u64 or f64 was lost).
+#[test]
+fn wide_values_in_records_options_and_results_keep_their_width() {
+    use wasmtime::{Caller, Linker};
+    let src = r#"
+(record w (big s64) (f f64) (s string))
+(import probe rec () w)
+(import probe opt () (option s64))
+(import probe res () (result s64 string))
+(import probe res-err () (result string f64))
+(export (fn t-big () s64 (w.big (rec))))
+(export (fn t-f () f64 (w.f (rec))))
+(export (fn t-s () string (w.s (rec))))
+(export (fn t-opt () s64 (match (opt) ((some x) x) ((none) 0s64))))
+(export (fn t-res () s64 (match (res) ((ok x) x) ((err e) 0s64))))
+(export (fn t-res-err () f64 (match (res-err) ((ok s) 0.0) ((err x) x))))
+"#;
+    let dir = std::env::temp_dir().join(format!("cgrf_wide_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("program.wisp");
+    std::fs::write(&file, src).unwrap();
+    let wasm = compiler::compile(&file, &dir.join("program"), EmitOptions::default())
+        .expect("compile")
+        .wasm;
+    let mut config = Config::new();
+    config.wasm_tail_call(true);
+    let engine = Engine::new(&config).unwrap();
+    let module = Module::new(&engine, std::fs::read(wasm).unwrap()).unwrap();
+    let big = 5_000_000_123i64;
+    let f = 1.0e300f64;
+    let answers = [
+        (
+            "rec",
+            Value::Record {
+                type_name: "w".into(),
+                fields: vec![
+                    ("big".into(), Value::S64(big)),
+                    ("f".into(), Value::F64(f)),
+                    ("s".into(), Value::String("text".into())),
+                ],
+            },
+        ),
+        (
+            "opt",
+            Value::Option {
+                inner_type: ValueType::S64,
+                value: Some(Box::new(Value::S64(big))),
+            },
+        ),
+        (
+            "res",
+            Value::Result {
+                ok_type: ValueType::S64,
+                err_type: ValueType::String,
+                value: Ok(Box::new(Value::S64(big))),
+            },
+        ),
+        (
+            "res-err",
+            Value::Result {
+                ok_type: ValueType::String,
+                err_type: ValueType::F64,
+                value: Err(Box::new(Value::F64(f))),
+            },
+        ),
+    ];
+    let mut linker = Linker::new(&engine);
+    for (name, v) in answers {
+        let bytes = pack::encode(&v).unwrap();
+        linker
+            .func_wrap(
+                "probe",
+                name,
+                move |mut c: Caller<'_, ()>, _p: i32, _l: i32, out: i32, out_len: i32| -> i32 {
+                    let alloc = c
+                        .get_export("__pack_alloc")
+                        .unwrap()
+                        .into_func()
+                        .unwrap()
+                        .typed::<i32, i32>(&c)
+                        .unwrap();
+                    let at = alloc.call(&mut c, bytes.len() as i32).unwrap();
+                    let memory = c.get_export("memory").unwrap().into_memory().unwrap();
+                    memory.write(&mut c, at as usize, &bytes).unwrap();
+                    memory
+                        .write(&mut c, out as usize, &at.to_le_bytes())
+                        .unwrap();
+                    memory
+                        .write(
+                            &mut c,
+                            out_len as usize,
+                            &(bytes.len() as i32).to_le_bytes(),
+                        )
+                        .unwrap();
+                    1
+                },
+            )
+            .unwrap();
+    }
+    let mut store = Store::new(&engine, ());
+    let instance = linker.instantiate(&mut store, &module).unwrap();
+    let memory = instance.get_memory(&mut store, "memory").unwrap();
+    let mut call = |f: &str| {
+        let alloc = instance
+            .get_typed_func::<i32, i32>(&mut store, "__pack_alloc")
+            .unwrap();
+        let input = pack::encode(&Value::Tuple(vec![])).unwrap();
+        let ptr = alloc.call(&mut store, input.len() as i32).unwrap();
+        let slots = alloc.call(&mut store, 8).unwrap();
+        memory.write(&mut store, ptr as usize, &input).unwrap();
+        let status = instance
+            .get_typed_func::<(i32, i32, i32, i32), i32>(&mut store, f)
+            .unwrap()
+            .call(&mut store, (ptr, input.len() as i32, slots, slots + 4))
+            .unwrap();
+        assert_eq!(status, 0, "{f}");
+        let mut pl = [0u8; 8];
+        memory.read(&store, slots as usize, &mut pl).unwrap();
+        let p = u32::from_le_bytes(pl[..4].try_into().unwrap()) as usize;
+        let l = u32::from_le_bytes(pl[4..].try_into().unwrap()) as usize;
+        let mut out = vec![0; l];
+        memory.read(&store, p, &mut out).unwrap();
+        pack::decode(&out).unwrap()
+    };
+    assert_eq!(call("t-big"), Value::S64(big));
+    assert_eq!(call("t-f"), Value::F64(f));
+    assert_eq!(call("t-s"), Value::String("text".into()));
+    assert_eq!(call("t-opt"), Value::S64(big));
+    assert_eq!(call("t-res"), Value::S64(big));
+    assert_eq!(call("t-res-err"), Value::F64(f));
+}
