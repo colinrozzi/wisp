@@ -187,3 +187,144 @@ fn test_owned_capability_close_compiles() {
 "#;
     assert_eq!(compile_and_run(source), 0);
 }
+
+// A capability carried in a variant stays linear through a match: the arm's binding
+// takes its multiplicity from the payload's type, not only from a written `(lin T)`.
+const HOLDER: &str = "(capability Store)\n(variant holder (has Store) (empty))";
+
+#[test]
+fn test_capability_in_variant_dropped_through_named_arm_rejected() {
+    let err = compile_error(&format!(
+        "{HOLDER}
+(fn f ((h holder)) s32 (match h ((has c) (i32.const 0)) ((empty) (i32.const 0))))
+(export (fn test-func () s32 (i32.const 0)))"
+    ));
+    assert!(
+        err.contains("match binding 'c' is linear"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn test_capability_in_variant_duplicated_through_named_arm_rejected() {
+    let err = compile_error(&format!(
+        "{HOLDER}
+(fn f ((h holder)) s32
+  (match h ((has c) (i32.add (release-cap c) (release-cap c))) ((empty) (i32.const 0))))
+(export (fn test-func () s32 (i32.const 0)))"
+    ));
+    assert!(
+        err.contains("match binding 'c' is linear"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn test_capability_in_variant_dropped_through_wildcard_rejected() {
+    let err = compile_error(&format!(
+        "{HOLDER}
+(fn f ((h holder)) s32 (match h ((empty) (i32.const 0)) ((_) (i32.const 1))))
+(export (fn test-func () s32 (i32.const 0)))"
+    ));
+    assert!(err.contains("'_' covers 'has'"), "unexpected error: {err}");
+}
+
+#[test]
+fn test_capability_in_variant_used_once_compiles() {
+    let source = format!(
+        "{HOLDER}
+(fn f ((h holder)) s32 (match h ((has c) (release-cap c)) ((empty) (i32.const 0))))
+(export (fn test-func () s32 (i32.const 0)))"
+    );
+    assert_eq!(compile_and_run(&source), 0);
+}
+
+// Type-state: a linear variant carried in another variant, with no `lin` written on
+// the outer payload, is still linear when bound.
+#[test]
+fn test_linear_variant_in_variant_dropped_through_named_arm_rejected() {
+    let err = compile_error(
+        "(variant box (full (lin s32)) (empty))
+(variant crate (holds box) (bare))
+(fn f ((k crate)) s32 (match k ((holds b) (i32.const 0)) ((bare) (i32.const 0))))
+(export (fn test-func () s32 (i32.const 0)))",
+    );
+    assert!(
+        err.contains("match binding 'b' is linear"),
+        "unexpected error: {err}"
+    );
+}
+
+fn assert_linear_refused(source: &str, binding: &str) {
+    let err = compile_error(source);
+    assert!(
+        err.contains(&format!("'{binding}'")) && err.contains("linear"),
+        "unexpected error: {err}"
+    );
+}
+
+// A capability inside a tuple inside a variant: the tuple is linear by its parts.
+#[test]
+fn test_capability_in_tuple_in_variant_dropped_rejected() {
+    assert_linear_refused(
+        "(capability Store)
+(variant pair (both (tuple Store s32)) (neither))
+(fn f ((p pair)) s32 (match p ((both t) (i32.const 0)) ((neither) (i32.const 0))))
+(export (fn test-func () s32 (i32.const 0)))",
+        "t",
+    );
+}
+
+// Two variants share a case name: the binding's payload is the scrutinee's variant's.
+#[test]
+fn test_shared_case_name_takes_the_scrutinees_variant() {
+    assert_linear_refused(
+        "(capability Store)
+(variant plain (done s32) (waiting))
+(variant guarded (done Store) (idle))
+(fn f ((g guarded)) s32 (match g ((done c) (i32.const 0)) ((idle) (i32.const 0))))
+(export (fn test-func () s32 (i32.const 0)))",
+        "c",
+    );
+}
+
+// A capability in an option, the common way to carry one: (some c) keeps it linear.
+#[test]
+fn test_capability_in_option_dropped_rejected() {
+    assert_linear_refused(
+        "(capability Store)
+(fn f ((o (option Store))) s32 (match o ((some c) (i32.const 0)) ((none) (i32.const 0))))
+(export (fn test-func () s32 (i32.const 0)))",
+        "c",
+    );
+}
+
+#[test]
+fn test_capability_in_option_used_once_compiles() {
+    let source = "(capability Store)
+(fn f ((o (option Store))) s32 (match o ((some c) (release-cap c)) ((none) (i32.const 0))))
+(export (fn test-func () s32 (i32.const 0)))";
+    assert_eq!(compile_and_run(source), 0);
+}
+
+// A let holding a capability is linear by the value's type.
+#[test]
+fn test_let_holding_a_capability_dropped_rejected() {
+    assert_linear_refused(
+        "(capability Store)
+(fn f ((c Store)) s32 (let (x c) (i32.const 0)))
+(export (fn test-func () s32 (i32.const 0)))",
+        "x",
+    );
+}
+
+// A list of capabilities is linear as a whole.
+#[test]
+fn test_list_of_capabilities_used_twice_rejected() {
+    assert_linear_refused(
+        "(capability Store)
+(fn f ((cs (list Store))) s32 (i32.add (list-len cs) (list-len cs)))
+(export (fn test-func () s32 (i32.const 0)))",
+        "cs",
+    );
+}

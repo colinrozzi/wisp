@@ -1,4 +1,5 @@
 use super::*;
+use std::cell::RefCell;
 
 // Type checking + the substructural (linearity) checker.
 pub(crate) fn type_check(
@@ -24,14 +25,9 @@ pub(crate) fn type_check(
         .map(|v| (v.name.clone(), v.clone()))
         .collect();
 
-    // A variant is linear (or affine) by its type if any payload slot is — so a
-    // value holding a linear resource cannot be copied and re-matched. `Lin`
-    // dominates `Aff` dominates `Un`.
-    let variant_mult: HashMap<String, Multiplicity> = prog
-        .variants
-        .iter()
-        .map(|v| (v.name.clone(), variant_multiplicity(v)))
-        .collect();
+    // What linearity needs from the types (type_mult) and from checking (each match
+    // arm's and let's multiplicity by its checked type), for the functions below.
+    let _lin_types = LinTypesScope::enter(&variants_map, &records_map, &prog.capabilities);
 
     for func in &prog.functions {
         let mut env = HashMap::new();
@@ -59,7 +55,7 @@ pub(crate) fn type_check(
         if matches!(func.return_type, Type::Borrow(_)) {
             bail!("function '{}' cannot return a borrow", func.name);
         }
-        check_fn_linearity(func, &prog.capabilities, &variant_mult)?;
+        check_fn_linearity(func, &prog.capabilities)?;
     }
     // What crosses a package boundary must fit the generated codec.
     for export in &prog.exports {
@@ -229,14 +225,15 @@ pub(crate) fn linear_uses(
             // cannot be dropped or duplicated in the arm.
             let mut merged: Option<HashMap<String, usize>> = None;
             for arm in cases {
+                let mults = arm_binding_mults(arm);
                 let mut inner = tracked.clone();
-                for (b, m) in arm.bindings.iter().zip(&arm.binding_mult) {
+                for (b, m) in arm.bindings.iter().zip(&mults) {
                     if *m != Multiplicity::Un {
                         inner.insert(b.clone(), *m);
                     }
                 }
                 let mut u = linear_uses(&arm.body, &inner)?;
-                for (b, m) in arm.bindings.iter().zip(&arm.binding_mult) {
+                for (b, m) in arm.bindings.iter().zip(&mults) {
                     let c = u.get(b).copied().unwrap_or(0);
                     match m {
                         Multiplicity::Lin if c != 1 => bail!(
@@ -292,6 +289,10 @@ pub(crate) fn linear_uses(
             // binding is a local obligation: tracked in the body, enforced, then
             // removed before returning the body's outer-binding uses.
             let v = linear_uses(value, tracked)?;
+            // the written (or parsed) multiplicity, strengthened by the value's checked type
+            // (a capability, or a value holding one)
+            let typed = LIN_TYPES.with(|l| l.borrow().let_mults.get(&(e as *const Expr)).copied());
+            let mult = &stronger(*mult, typed.unwrap_or(Multiplicity::Un));
             let mut inner = tracked.clone();
             if *mult != Multiplicity::Un {
                 inner.insert(name.clone(), *mult);
@@ -344,8 +345,8 @@ pub(crate) fn validate_cap_names(e: &Expr, capabilities: &HashSet<String>) -> Re
 }
 
 /// A `_` arm binds nothing, so every case it covers is dropped unused: refuse one that
-/// covers a case whose payload is linear (`(lin T)`, or a variant holding one, by
-/// infectious linearity), as a named arm that ignores its linear binding is refused.
+/// covers a case whose payload is linear (`(lin T)`, a capability, or a variant holding
+/// one, by `type_mult`), as a named arm that ignores its linear binding is refused.
 fn refuse_wildcard_over_linear(
     cases: &[MatchArm],
     expr_ty: &Type,
@@ -378,7 +379,7 @@ fn refuse_wildcard_over_linear(
     for (case, payload) in covered.iter().filter(|(c, _)| !named(c)) {
         if payload
             .iter()
-            .any(|(t, m)| *m == Multiplicity::Lin || linear_type(t, variants, &mut Vec::new()))
+            .any(|(t, m)| stronger(*m, type_mult(t)) == Multiplicity::Lin)
         {
             bail!(
                 "match: '_' covers '{}', whose payload is linear and would be dropped; match '{}' by name and use it",
@@ -390,62 +391,172 @@ fn refuse_wildcard_over_linear(
     Ok(())
 }
 
-/// Whether a value of `ty` is linear by its type: a variant with a linear payload
-/// (directly or in a nested variant, option or result).
-fn linear_type(ty: &Type, variants: &HashMap<String, VariantDef>, seen: &mut Vec<String>) -> bool {
-    match ty {
-        Type::Option(t) => linear_type(t, variants, seen),
-        Type::Result(o, e) => linear_type(o, variants, seen) || linear_type(e, variants, seen),
-        Type::Variant(v) => {
-            if seen.contains(v) {
-                return false;
+/// What the linearity checker needs from type checking, kept while `type_check` runs:
+/// the program's types and capabilities (`type_mult`), and the multiplicities
+/// `check_expr` found from the checked types, which `linear_uses` (no types of its own)
+/// reads: each match arm's bindings, by the scrutinee's type, and each `let`'s value.
+#[derive(Default)]
+struct LinTypes {
+    variants: HashMap<String, VariantDef>,
+    records: HashMap<String, RecordDef>,
+    caps: HashSet<String>,
+    arm_mults: HashMap<*const MatchArm, Vec<Multiplicity>>,
+    let_mults: HashMap<*const Expr, Multiplicity>,
+}
+
+thread_local! {
+    static LIN_TYPES: RefCell<LinTypes> = RefCell::default();
+}
+
+/// Sets `LIN_TYPES` for one `type_check`, and clears it after.
+struct LinTypesScope;
+
+impl LinTypesScope {
+    fn enter(
+        variants: &HashMap<String, VariantDef>,
+        records: &HashMap<String, RecordDef>,
+        caps: &HashSet<String>,
+    ) -> Self {
+        LIN_TYPES.with(|l| {
+            *l.borrow_mut() = LinTypes {
+                variants: variants.clone(),
+                records: records.clone(),
+                caps: caps.clone(),
+                ..Default::default()
             }
-            seen.push(v.clone());
-            variants.get(v).is_some_and(|def| {
-                def.cases.iter().any(|c| {
-                    c.payload
-                        .iter()
-                        .zip(&c.payload_mult)
-                        .any(|(t, m)| *m == Multiplicity::Lin || linear_type(t, variants, seen))
-                })
-            })
-        }
-        _ => false,
+        });
+        LinTypesScope
     }
+}
+
+impl Drop for LinTypesScope {
+    fn drop(&mut self) {
+        LIN_TYPES.with(|l| *l.borrow_mut() = Default::default());
+    }
+}
+
+/// The stronger of two multiplicities: `Lin` over `Aff` over `Un`.
+fn stronger(a: Multiplicity, b: Multiplicity) -> Multiplicity {
+    match (a, b) {
+        (Multiplicity::Lin, _) | (_, Multiplicity::Lin) => Multiplicity::Lin,
+        (Multiplicity::Aff, _) | (_, Multiplicity::Aff) => Multiplicity::Aff,
+        _ => Multiplicity::Un,
+    }
+}
+
+/// The multiplicity a value of `ty` has by its type: a capability is linear; a compound
+/// is the strongest of its parts (infectious linearity): a variant's payloads (each the
+/// stronger of its written `(lin/aff T)` and its own type's), an option's or a result's,
+/// a tuple's elements, a list's element (a list of capabilities is linear as a whole), a
+/// record's fields. Anything else is unrestricted.
+fn type_mult(ty: &Type) -> Multiplicity {
+    LIN_TYPES.with(|l| type_mult_in(ty, &l.borrow(), &mut Vec::new()))
+}
+
+fn type_mult_in(ty: &Type, l: &LinTypes, path: &mut Vec<String>) -> Multiplicity {
+    let all = |ts: &mut dyn Iterator<Item = (&Type, Multiplicity)>, path: &mut Vec<String>| {
+        ts.map(|(t, m)| stronger(m, type_mult_in(t, l, path)))
+            .fold(Multiplicity::Un, stronger)
+    };
+    match ty {
+        Type::Resource(name) if l.caps.contains(name) => Multiplicity::Lin,
+        Type::Option(t) | Type::List(t) => type_mult_in(t, l, path),
+        Type::Result(o, e) => stronger(type_mult_in(o, l, path), type_mult_in(e, l, path)),
+        Type::Tuple(ts) => all(&mut ts.iter().map(|t| (t, Multiplicity::Un)), path),
+        Type::Variant(v) | Type::Record(v) if !path.contains(v) => {
+            path.push(v.clone());
+            let m = match ty {
+                Type::Variant(_) => l.variants.get(v).map(|def| {
+                    let payloads = def
+                        .cases
+                        .iter()
+                        .flat_map(|c| c.payload.iter().zip(c.payload_mult.iter().copied()));
+                    all(&mut payloads.collect::<Vec<_>>().into_iter(), path)
+                }),
+                _ => l.records.get(v).map(|def| {
+                    let fields = def.fields.iter().map(|f| (&f.ty, Multiplicity::Un));
+                    all(&mut fields.collect::<Vec<_>>().into_iter(), path)
+                }),
+            };
+            path.pop();
+            m.unwrap_or(Multiplicity::Un)
+        }
+        _ => Multiplicity::Un,
+    }
+}
+
+/// Record a match's arm binding multiplicities from the scrutinee's checked type: each the
+/// stronger of the one written on the payload and the payload type's.
+fn record_arm_mults(cases: &[&MatchArm], expr_ty: &Type, variants: &HashMap<String, VariantDef>) {
+    for arm in cases {
+        let payload: Vec<Type> = match (expr_ty, arm.case_name.as_str()) {
+            (Type::Option(t), "some") => vec![(**t).clone()],
+            (Type::Result(o, _), "ok") => vec![(**o).clone()],
+            (Type::Result(_, e), "err") => vec![(**e).clone()],
+            (Type::Variant(v), case) => variants
+                .get(v)
+                .and_then(|d| d.find_case(case))
+                .map(|(_, c)| c.payload.clone())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let mults = arm
+            .binding_mult
+            .iter()
+            .enumerate()
+            .map(|(i, m)| payload.get(i).map_or(*m, |t| stronger(*m, type_mult(t))))
+            .collect();
+        LIN_TYPES.with(|l| {
+            l.borrow_mut()
+                .arm_mults
+                .insert(*arm as *const MatchArm, mults)
+        });
+    }
+}
+
+/// A match arm's bindings' multiplicities, as `check_expr` recorded them from the
+/// scrutinee's type (`record_arm_mults`), so a capability or a linear value carried in a
+/// variant, an option or a result can't be dropped or copied through a match. An arm it
+/// didn't record takes, for each binding, the strongest across every variant with that
+/// case name (case names may be shared).
+fn arm_binding_mults(arm: &MatchArm) -> Vec<Multiplicity> {
+    LIN_TYPES.with(|l| {
+        let l = l.borrow();
+        if let Some(m) = l.arm_mults.get(&(arm as *const MatchArm)) {
+            return m.clone();
+        }
+        arm.binding_mult
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                l.variants
+                    .values()
+                    .filter_map(|v| v.find_case(&arm.case_name))
+                    .filter_map(|(_, c)| c.payload.get(i))
+                    .map(|t| type_mult_in(t, &l, &mut Vec::new()))
+                    .fold(*m, stronger)
+            })
+            .collect()
+    })
 }
 
 /// Enforce the substructural contract of a function: each `(lin T)` parameter (and
 /// every capability parameter, and every `with-cap` binding) must be consumed
 /// exactly once, and each `(aff T)` parameter at most once, counting `if`/`match`
 /// branches per multiplicity.
-pub(crate) fn check_fn_linearity(
-    func: &Function,
-    capabilities: &HashSet<String>,
-    variant_mult: &HashMap<String, Multiplicity>,
-) -> Result<()> {
+pub(crate) fn check_fn_linearity(func: &Function, capabilities: &HashSet<String>) -> Result<()> {
     validate_cap_names(&func.body, capabilities)?;
-    // A capability-typed parameter is linear by its type; a variant holding a
-    // linear/affine payload is linear/affine by its type (infectious linearity, so
-    // it can't be copied and re-matched to extract the resource twice); otherwise
-    // the declared `(lin/aff T)` multiplicity applies.
+    // A parameter is as linear as the stronger of its declared `(lin/aff T)` and its
+    // type's (type_mult): a capability is linear, and so is a value holding one or a
+    // linear payload (infectious linearity, so it can't be copied and re-matched to
+    // extract the resource twice).
     let is_cap =
         |p: &Parameter| matches!(&p.ty, Type::Resource(name) if capabilities.contains(name));
     let mult_of = |p: &Parameter| -> Multiplicity {
         if is_cap(p) {
             return Multiplicity::Lin;
         }
-        if let Type::Variant(name) = &p.ty
-            && let Some(m) = variant_mult.get(name)
-            && *m != Multiplicity::Un
-        {
-            // The declared qualifier can only strengthen the inherent one.
-            return if p.mult == Multiplicity::Lin {
-                Multiplicity::Lin
-            } else {
-                *m
-            };
-        }
-        p.mult
+        stronger(p.mult, type_mult(&p.ty))
     };
     let tracked: HashMap<String, Multiplicity> = func
         .params
@@ -603,6 +714,8 @@ pub(crate) fn check_expr(
             name, value, body, ..
         } => {
             let value_ty = check_expr(value, env, signatures, globals, records, variants)?;
+            let m = type_mult(&value_ty);
+            LIN_TYPES.with(|l| l.borrow_mut().let_mults.insert(expr as *const Expr, m));
             let mut next_env = env.clone();
             next_env.insert(name.clone(), value_ty);
             check_expr(body, &next_env, signatures, globals, records, variants)
@@ -785,6 +898,7 @@ pub(crate) fn check_expr(
                 .copied()
                 .filter(|a| a.case_name != "_")
                 .collect();
+            record_arm_mults(&cases, &expr_ty, variants);
 
             // Handle Option and Result types specially
             match &expr_ty {
