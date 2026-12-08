@@ -321,8 +321,21 @@ fn number_literal(e: &SExpr) -> Option<String> {
             _ => format!("(read-number \"{value}\")"),
         }),
         SExpr::Float { value, ty, .. } => {
-            let suffix = if *ty == Type::F32 { "f32" } else { "" };
-            Some(format!("(read-number \"{value:?}{suffix}\")"))
+            // `{:?}` gives "inf" and "NaN", which the reader reads only with a
+            // suffix (`1.0e999` is inff64 interpreted): spell those its way
+            let suffix = match (*ty == Type::F32, value.is_finite()) {
+                (true, _) => "f32",
+                (false, true) => "",
+                (false, false) => "f64",
+            };
+            let text = if value.is_nan() {
+                "nan".to_string()
+            } else if value.is_infinite() {
+                if *value < 0.0 { "-inf" } else { "inf" }.to_string()
+            } else {
+                format!("{value:?}")
+            };
+            Some(format!("(read-number \"{text}{suffix}\")"))
         }
         SExpr::Sym(s, _) if numeric_token(s) => {
             Some(format!("(read-number {})", granite_string(s)))

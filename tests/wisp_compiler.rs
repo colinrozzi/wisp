@@ -15,7 +15,10 @@ use wasmtime::{Config, Engine, Instance, Module, Store};
 fn compile_and_call_i32(fixture: &str, func: &str) -> i32 {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let source = root.join(fixture);
-    let out_base = std::env::temp_dir().join(format!("wisp_compiler_{}", std::process::id()));
+    // one path per call: tests run in parallel, and a shared one let one test
+    // read the wasm another was writing
+    let out_base =
+        std::env::temp_dir().join(format!("wisp_compiler_{}_{func}", std::process::id()));
 
     // The value runtime recurses per expression node; build on a large stack.
     let wasm_path = std::thread::scope(|s| {
@@ -716,6 +719,42 @@ fn compiled_number_literals_are_the_readers() {
             pkg.call(f, Value::Tuple(vec![])),
             Value::String(want.into()),
             "{f}"
+        );
+    }
+}
+
+/// Float literals that are an infinity or a NaN compile to the value the
+/// interpreter reads for them.
+#[test]
+fn compiled_nonfinite_literals_are_the_readers() {
+    use pack::abi::Value;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let source = compiler::emit_wisp_module(
+        &root.join("tests/fixtures/wisp-m2/nonfinite.wisp"),
+        &[root.join("wisp")],
+        &root.join("wisp/interpreter/runtime.wisp"),
+    )
+    .expect("emit");
+    let exports = r#"
+(fn shown ((v value)) string (begin (wisp-start) (show v)))
+(fn budget () s32 (begin (wisp-start) (global.set $wisp-steps 1000000) 0))
+(export (fn t-big () string (begin (budget) (shown (w--nonfinite--big)))))
+(export (fn t-inf () string (begin (budget) (shown (w--nonfinite--inf)))))
+(export (fn t-nan () string (begin (budget) (shown (w--nonfinite--nan)))))
+(export (fn t-small () string (begin (budget) (shown (w--nonfinite--small)))))
+"#;
+    let mut pkg = Package::compile(&format!("{source}\n{exports}"), "nonfinite");
+    // what the interpreter (theater-repl v0.1.71) reads for each
+    for (f, literal, want) in [
+        ("t-big", "1.0e999", "inff64"),
+        ("t-inf", "-infinityf64", "-inff64"),
+        ("t-nan", "nanf64", "nanf64"),
+        ("t-small", "1.0e999f32", "inff32"),
+    ] {
+        assert_eq!(
+            pkg.call(f, Value::Tuple(vec![])),
+            Value::String(want.into()),
+            "{f}: {literal}"
         );
     }
 }
