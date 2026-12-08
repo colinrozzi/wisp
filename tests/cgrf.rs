@@ -894,3 +894,54 @@ fn an_import_with_a_record_argument_encodes_the_tuple() {
         Value::Tuple(vec![Value::S32(7), rec])
     );
 }
+
+/// ivo: a record parameter with a 64-bit field keeps its full value (the recursive record arm
+/// stores fields as i32 until 3ceba0ec, so such a record stays on the fixed-offset decoder).
+#[test]
+fn an_export_taking_a_record_with_a_wide_field_keeps_it() {
+    let src = r#"
+(record w (big s64) (n s32))
+(export (fn big-of ((x w)) s64 (w.big x)))
+"#;
+    let dir = std::env::temp_dir().join(format!("cgrf_wide_param_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("program.wisp");
+    std::fs::write(&file, src).unwrap();
+    let wasm = compiler::compile(&file, &dir.join("program"), EmitOptions::default())
+        .expect("compile")
+        .wasm;
+    let mut config = Config::new();
+    config.wasm_tail_call(true);
+    let engine = Engine::new(&config).unwrap();
+    let module = Module::new(&engine, std::fs::read(wasm).unwrap()).unwrap();
+    let mut store = Store::new(&engine, ());
+    let instance = Instance::new(&mut store, &module, &[]).unwrap();
+    let memory = instance.get_memory(&mut store, "memory").unwrap();
+    let input = Value::Record {
+        type_name: "w".into(),
+        fields: vec![
+            ("big".into(), Value::S64(5_000_000_000)),
+            ("n".into(), Value::S32(1)),
+        ],
+    };
+    let alloc = instance
+        .get_typed_func::<i32, i32>(&mut store, "__pack_alloc")
+        .unwrap();
+    let bytes = pack::encode(&input).unwrap();
+    let ptr = alloc.call(&mut store, bytes.len() as i32).unwrap();
+    let slots = alloc.call(&mut store, 8).unwrap();
+    memory.write(&mut store, ptr as usize, &bytes).unwrap();
+    let status = instance
+        .get_typed_func::<(i32, i32, i32, i32), i32>(&mut store, "big-of")
+        .unwrap()
+        .call(&mut store, (ptr, bytes.len() as i32, slots, slots + 4))
+        .unwrap();
+    assert_eq!(status, 0);
+    let mut pl = [0u8; 8];
+    memory.read(&store, slots as usize, &mut pl).unwrap();
+    let p = u32::from_le_bytes(pl[..4].try_into().unwrap()) as usize;
+    let l = u32::from_le_bytes(pl[4..].try_into().unwrap()) as usize;
+    let mut out = vec![0; l];
+    memory.read(&store, p, &mut out).unwrap();
+    assert_eq!(pack::decode(&out).unwrap(), Value::S64(5_000_000_000));
+}
