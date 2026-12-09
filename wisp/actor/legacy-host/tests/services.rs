@@ -1780,3 +1780,99 @@ fn a_compiled_bundle_builds_from_a_relative_out() {
         "the package names its build directory"
     );
 }
+
+/// A Wisp string is bytes, not UTF-8 text, and a compiled package must carry any bytes as the
+/// interpreter does (0334, fern: a non-UTF-8 put-blob trapped field's compiled node). The same
+/// bundle compiled and interpreted: non-UTF-8 strings cross into and out of the package (a
+/// parameter, a result, a record field, an error message) intact, every byte value included,
+/// and after each a valid call still answers (lux: bad then good, in one instance).
+#[test]
+fn compiled_strings_carry_any_bytes_as_interpreted() {
+    use wisp_interpreter_actor::bundle::{CompiledModule, Shape};
+    let actor = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/services-test")
+        .join(format!("{}-any-bytes-src", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut sources = wisp_interpreter_actor::bundle::std_built_in();
+    sources.insert(
+        "app/bl.wisp".into(),
+        "(module bl (provide blob (contract-out (blen (-> string s32)) (echo (-> string string)) (wrap (-> string blob)) (unwrap (-> blob string)) (refuse (-> string (result string string))) (boom (-> string s32))))
+  (record blob (data string) (n s32))
+  (define blen (lambda (s) (string-len s)))
+  (define echo (lambda (s) s))
+  (define wrap (lambda (s) (blob s (string-len s))))
+  (define unwrap (lambda (b) (blob.data b)))
+  (define refuse (lambda (s) (err (string-append \"bad: \" s))))
+  (define boom (lambda (s) (error (string-append \"boom \" s)))))"
+            .into(),
+    );
+    // every byte value 0..255, as \xHH escapes (the reader gives one raw byte each)
+    let all: String = (0..256).map(|i| format!("\\x{i:02x}")).collect();
+    sources.insert(
+        "app/main.wisp".into(),
+        format!(
+            "(require bl \"./bl.wisp\")\n(define raw \"a\\xff\\x80b\")\n(define all \"{all}\")\n"
+        ),
+    );
+    let mut compiled = Shape::whole();
+    compiled.compile = vec![CompiledModule::parse("app/bl.wisp")];
+    let stock = std::fs::read_to_string(actor.join("manifest.toml")).unwrap();
+    let mut services = String::new();
+    for (name, shape) in [("bc", &compiled), ("bi", &Shape::whole())] {
+        let package =
+            wisp_interpreter_actor::bundle::build_built_in(&sources, &dir.join(name), shape)
+                .unwrap();
+        let manifest = dir.join(format!("{name}.toml"));
+        std::fs::write(
+            &manifest,
+            stock
+                .replace(
+                    "package = \"./actor.wasm\"",
+                    &format!("package = \"{}\"", package.display()),
+                )
+                .replace(
+                    "name = \"wisp-interpreter\"",
+                    &format!("name = \"{name}\"\ninitial_state = \"start app/main.wisp\""),
+                ),
+        )
+        .unwrap();
+        services.push_str(&format!(
+            "[[service]]\nname = \"{name}\"\nmanifest = {:?}\n\n",
+            manifest.display().to_string()
+        ));
+    }
+    let daemon = Daemon::start("any-bytes", &[], &services);
+    for name in ["bc", "bi"] {
+        daemon.until(name, "running", |row| row[1] == "running");
+        let ev = |form: &str| -> String {
+            let out = daemon.cli(&["eval", name, form]);
+            format!("{}{}", text(&out.stdout), text(&out.stderr))
+                .trim()
+                .to_string()
+        };
+        for (form, want) in [
+            ("(string-len all)", "256"),
+            ("(blen raw)", "4"),
+            ("(blen \"after\")", "5"),
+            ("(blen all)", "256"),
+            ("(string=? (echo raw) raw)", "1"),
+            ("(echo \"plain\")", "plain"),
+            ("(string=? (echo all) all)", "1"),
+            ("(string-len (echo \"\"))", "0"),
+            ("(string=? (unwrap (wrap all)) all)", "1"),
+            (
+                "(match (refuse raw) ((ok v) 0) ((err e) (string=? e (string-append \"bad: \" raw))))",
+                "1",
+            ),
+            ("(blen \"good\")", "4"),
+        ] {
+            assert_eq!(ev(form), want, "{name}: {form}");
+        }
+        // a failure whose message holds the bytes: an error, and the next call answers
+        let why = ev("(boom raw)");
+        assert!(why.contains("boom a"), "{name}: {why}");
+        assert_eq!(ev("(blen \"still\")"), "5", "{name}: after a failure");
+    }
+}
