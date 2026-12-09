@@ -168,6 +168,7 @@ const REJECTED: &[&str] = &[
     r#"(tcp-transfer-async bad "a")"#,
     "(tcp-peer bad)",
     "(tcp-is-tls bad)",
+    "(tcp-peer-cert-sha256 bad)",
     r#"(tcp-send bad "x")"#,
     "(tcp-receive bad 1)",
     "(tcp-close bad)",

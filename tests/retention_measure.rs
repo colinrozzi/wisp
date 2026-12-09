@@ -298,6 +298,7 @@ fn imports(calls: Arc<Mutex<Vec<String>>>, files: Files) -> HostImports {
         "transfer-async",
         "peer-address",
         "is-tls",
+        "peer-cert-sha256",
         "send",
         "receive",
         "close",

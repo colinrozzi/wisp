@@ -594,7 +594,7 @@ A library can return the same shape with `(ok v)` / `(err e)`; see
 | assembler | `(wat-to-wasm wat-text)` → wasm bytes |
 | timer | `(now)` → ms · `(set-interval name ms)` · `(clear-interval name)` |
 | terminal | `(term-write s)` · `(term-write-err s)` · `(term-raw true\|false)` · `(term-size)` · `(term-input)` |
-| tcp⁴ | `(tcp-connect addr)` · `(tcp-send conn data)` → bytes · `(tcp-receive conn max)`⁵ · `(tcp-close conn)` · `(tcp-peer conn)` · `(tcp-is-tls conn)` · `(tcp-listen addr)`⁶ · `(tcp-accept lst)`⁶ · `(tcp-activate conn)` · `(tcp-set-active conn mode)` · `(tcp-transfer conn actor)` · `(tcp-transfer-async conn actor)` · `(tcp-tls-client conn name)` · `(tcp-tls-server conn)` · `(tcp-close-listener lst)` |
+| tcp⁴ | `(tcp-connect addr)` · `(tcp-send conn data)` → bytes · `(tcp-receive conn max)`⁵ · `(tcp-close conn)` · `(tcp-peer conn)` · `(tcp-is-tls conn)` · `(tcp-peer-cert-sha256 conn)`⁹ · `(tcp-listen addr)`⁶ · `(tcp-accept lst)`⁶ · `(tcp-activate conn)` · `(tcp-set-active conn mode)` · `(tcp-transfer conn actor)` · `(tcp-transfer-async conn actor)` · `(tcp-tls-client conn name)` · `(tcp-tls-server conn)` · `(tcp-close-listener lst)` |
 | podman | `(podman-run image name)` · `(podman-stop name)` · `(podman-rm name force)` · `(podman-list)` |
 | lifecycle⁷ | `(monitor id)` · `(unmonitor id)` · `(link id)` · `(unlink id)` |
 | chain recorder⁸ | `(chain-watch id)` · `(chain-head id)` · `(chain-tail id n)` · `(chain-verify id)` · `(chain-unwatch id)` |
@@ -657,6 +657,13 @@ a stopped actor stays readable (the newest 16 stopped actors are kept). At most
 (chain-tail (self) 3)      ; (ok #<list chain-event ((chain-event hash parent event-type data-bytes) ...)>), oldest first
 (chain-verify (self))      ; (ok (chain-check ok count kept dropped breaks from-root))
 ```
+
+⁹ `(tcp-peer-cert-sha256 conn)` is the sha256, 64 lowercase hex, of the leaf certificate the server
+presented on a client TLS connection (one dialled with `client_tls`, or upgraded by
+`(tcp-tls-client conn name)`), recorded at the handshake (theater #286), so it works in active mode
+too. A plain connection, or another actor's, is an error. A client that verifies a server by CA and
+name signs over this hash, so its answer is bound to the certificate it saw: a relay to another
+server presents a different one (root's challenge, `root-auth-v1`).
 
 `breaks` counts events whose parent is not the previous event's hash, over every
 event seen, not only those still kept; `dropped` is how many the ring has let go;
