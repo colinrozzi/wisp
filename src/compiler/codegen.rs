@@ -2266,6 +2266,11 @@ pub(crate) fn gen_expr(
             // whatever read it followed a garbage pointer.)
             let new_ptr_local = env.declare_local(Type::S32);
             let data_local = env.declare_local(Type::S32);
+            // len * 4 wraps in i32 past 2^30 bytes, and the copy would then write past the
+            // block (ivo): stop first. No string that long fits in a 32-bit memory anyway
+            out.push_str(&format!(
+                "{pad}local.get {len_local}\n{pad}i32.const 1073741823\n{pad}i32.gt_u\n{pad}if\n{pad}  unreachable\n{pad}end\n"
+            ));
             out.push_str(&format!(
                 "{pad}local.get {len_local}\n{pad}if (result i32)\n{pad}  local.get {len_local}\n{pad}  i32.const 4\n{pad}  i32.mul\n{pad}  call $__alloc\n{pad}else\n{pad}  i32.const 0\n{pad}end\n{pad}local.set {data_local}\n"
             ));
