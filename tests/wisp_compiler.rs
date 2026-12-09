@@ -217,6 +217,26 @@ impl Package {
             .unwrap_or_else(|e| panic!("{name} trapped on malformed input: {e}"))
     }
 
+    /// As call_bytes, but a trap is an Err (for tests that a call never traps).
+    fn try_call_bytes(&mut self, name: &str, input: &[u8]) -> Result<i32, String> {
+        let alloc = self
+            .instance
+            .get_typed_func::<i32, i32>(&mut self.store, "__pack_alloc")
+            .unwrap();
+        let ptr = alloc
+            .call(&mut self.store, input.len().max(1) as i32)
+            .map_err(|e| e.to_string())?;
+        let slots = alloc.call(&mut self.store, 8).map_err(|e| e.to_string())?;
+        self.memory
+            .write(&mut self.store, ptr as usize, input)
+            .unwrap();
+        self.instance
+            .get_typed_func::<(i32, i32, i32, i32), i32>(&mut self.store, name)
+            .unwrap()
+            .call(&mut self.store, (ptr, input.len() as i32, slots, slots + 4))
+            .map_err(|e| e.to_string())
+    }
+
     fn call(&mut self, name: &str, input: pack::abi::Value) -> pack::abi::Value {
         let input = pack::encode(&input).unwrap();
         let alloc = self
@@ -883,4 +903,59 @@ fn a_failing_define_fails_the_whole_package() {
             other => panic!("a broken package answered {other:?}"),
         }
     }
+}
+
+/// 0334 (fern, beck): a contracted string that isn't UTF-8 ("a\xff\x80b", as in a binary
+/// put-blob) must never trap a compiled package, and a refused call must leave it working: the
+/// next well-formed call answers (lux: bad-then-good in one instance). The interpreter keeps
+/// such a string as its bytes (legacy-host tests/invalid_utf8.rs). Each call here is one that
+/// field's compiled store makes. At this level (the package alone, called through its Pack
+/// exports) both calls are refused (status -1) and the package keeps working; the trap fern and
+/// beck found is in the host-facing layer, an interpreted actor calling the package, which this
+/// doesn't reach. It guards the package's own boundary.
+#[test]
+fn compiled_non_utf8_strings_never_trap() {
+    use pack::abi::Value;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let source = compiler::emit_wisp_module(
+        &root.join("tests/fixtures/wisp-m2/raw-strings.wisp"),
+        &[root.join("wisp")],
+        &root.join("wisp/interpreter/runtime.wisp"),
+    )
+    .expect("emit");
+    let mut pkg = Package::compile(&source, "raw-strings");
+    let export = |f: &str| format!("wisp:module/raw-strings.wisp-pkg--raw-strings--{f}");
+    let b = Value::S32(1_000_000);
+    // "aXYb" encoded, then X and Y patched to 0xff 0x80: a Pack string that isn't UTF-8
+    let raw = {
+        let mut bytes =
+            pack::encode(&Value::Tuple(vec![b.clone(), Value::String("aXYb".into())])).unwrap();
+        let at = bytes
+            .windows(4)
+            .position(|w| w == b"aXYb")
+            .expect("the string's bytes");
+        bytes[at + 1] = 0xff;
+        bytes[at + 2] = 0x80;
+        bytes
+    };
+    let good = Value::Tuple(vec![b.clone(), Value::String("abc".into())]);
+    // blen: answers (the interpreter's 4 bytes) or refuses; never traps
+    let status = pkg
+        .try_call_bytes(&export("blen"), &raw)
+        .expect("blen trapped");
+    assert!(status <= 0, "blen: status {status}");
+    // and the package still works
+    assert!(
+        matches!(pkg.call(&export("blen"), good.clone()), Value::Result { value: Ok(v), .. } if *v == Value::S32(3)),
+        "a valid call after a non-UTF-8 one"
+    );
+    // echo: a string the contract can't carry back is an error, never a trap
+    let status = pkg
+        .try_call_bytes(&export("echo"), &raw)
+        .expect("echo trapped");
+    assert!(status <= 0, "echo: status {status}");
+    assert!(
+        matches!(pkg.call(&export("echo"), good), Value::Result { value: Ok(v), .. } if *v == Value::String("abc".into())),
+        "echo after a non-UTF-8 call"
+    );
 }
