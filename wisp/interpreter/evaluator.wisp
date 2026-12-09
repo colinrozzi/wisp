@@ -35,6 +35,7 @@
     (if (i32.gt_s (global.get $steps) (global.get $steps-most)) (global.set $steps-most (global.get $steps)) 0)
     (global.set $steps 0)
     (global.set $step-limit (global.get $next-step-limit))
+    (global.set $evaluation-connections (list-new string))
     0))
 
 (fn lookup ((name string) (env (list binding))) value
@@ -400,6 +401,6 @@
             ((sequence items)
               (let (expanded (prepare-macros items))
                 (value-case expanded
-                  ((sequence ready) (show (eval-body ready 0 (list-new binding) 0 1 (nil))))
-                  (else (show expanded)))))
-            (else (show forms))))))))
+                  ((sequence ready) (show (finish-evaluation (eval-body ready 0 (list-new binding) 0 1 (nil)))))
+                  (else (show (finish-evaluation expanded))))))
+            (else (show (finish-evaluation forms)))))))))

@@ -724,7 +724,11 @@ still run, and readers see each firing as dropped) and returns the old one.
 
 `(handles)` lists the timers, listeners, connections, processes and channels the
 session holds open, as `(kind id)`; the open and close verbs and the
-`on-close`/`on-exit`/`on-channel-close` events keep it current. `(memory-stats)`
+`on-close`/`on-exit`/`on-channel-close` events keep it current. An evaluation
+or handler call that fails (the step limit or any other error) closes the
+connections it opened with `tcp-connect` and left open; ones it closed or
+transferred, and ones earlier evaluations opened, are untouched, so a handler
+that keeps failing cannot pile up connections (0341). `(memory-stats)`
 returns `(("heap-bytes" n) ("heap-pages" n) ("bindings" n) ("modules" n)
 ("types" n) ("macros" n) ("events" n) ("events-dropped" n) ("handles" n)
 ("event-seq" n) ("cursors" n))`; `heap-bytes` is the allocator's live bytes

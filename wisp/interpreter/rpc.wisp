@@ -93,7 +93,7 @@
     (let (h (lookup handler (list-new binding)))
       (if (failed? h)
         (begin (record-event handler event (text "no handler defined") 0) (nil))
-        (let (result (apply-value h (list-push (list-new value) event) (i32.const 0) ""))
+        (let (result (finish-evaluation (apply-value h (list-push (list-new value) event) (i32.const 0) "")))
           (begin (record-event handler event result (i32.eq (failed? result) 0)) result))))))
 
 ; What a trigger export answers for a dispatch: "ok", or "error: MESSAGE" when the
@@ -130,6 +130,30 @@
   (if (i32.lt_s (handle-index (global.get $handles) 0 kind id) 0) 0
     (begin (global.set $handles (drop-handle (global.get $handles) 0 kind id (list-new host-handle))) 0)))
 
+; Connections the running evaluation or handler call opened with tcp-connect
+; (start-steps empties it). When the evaluation fails (the step limit or any other
+; error), finish-evaluation closes those still open: one it closed, transferred or
+; saw closed is out of (handles) already. So a handler that keeps failing cannot
+; pile up connections (0341).
+(global $evaluation-connections (list string) mut 0)
+
+(fn close-connections ((ids (list string)) (index s32)) s32
+  (if (i32.ge_s index (list-len ids)) 0
+    (begin
+      (if (i32.ge_s (handle-index (global.get $handles) 0 "connection" (list-get ids index)) 0)
+        (begin (apply-host-builtin "tcp-close" (list-push (list-new value) (text (list-get ids index)))) 0)
+        0)
+      (close-connections ids (i32.add index 1)))))
+
+; The end of an evaluation or handler call: RESULT back, after closing the
+; connections a failed one left open.
+(fn finish-evaluation ((result value)) value
+  (let (ids (global.get $evaluation-connections))
+    (begin
+      (global.set $evaluation-connections (list-new string))
+      (if (failed? result) (close-connections ids 0) 0)
+      result)))
+
 ; The string payload of an (ok id) host result, or "".
 (fn ok-id ((result value)) string
   (value-case result
@@ -155,7 +179,11 @@
     ((string=? verb "clear-interval") (close-handle "timer" (first-arg args)))
     ((string=? verb "tcp-listen") (open-handle "listener" (ok-id result)))
     ((string=? verb "tcp-close-listener") (close-handle "listener" (first-arg args)))
-    ((string=? verb "tcp-connect") (open-handle "connection" (ok-id result)))
+    ((string=? verb "tcp-connect")
+      (let (id (ok-id result))
+        (begin
+          (if (string-len id) (begin (global.set $evaluation-connections (list-push (global.get $evaluation-connections) id)) 0) 0)
+          (open-handle "connection" id))))
     ((string=? verb "tcp-close") (close-handle "connection" (first-arg args)))
     ((string=? verb "tcp-transfer") (close-handle "connection" (first-arg args)))
     ((string=? verb "tcp-transfer-async") (close-handle "connection" (first-arg args)))
@@ -1789,7 +1817,7 @@
 (fn help-topic ((topic string)) string
   (cond
     ((string=? topic "tcp")
-      "TCP (theater:simple/tcp) — works both directions.\n\nCLIENT (outbound):\n  (tcp-connect \"host:port\")    -> (ok ... conn-id)\n  (tcp-send conn \"text\")       -> bytes sent\n  (tcp-receive conn max-bytes) -> (ok (list u8) ...)   ; pull\n  (tcp-set-read-timeout ms)    ; pull receives give up after ms (0: never); this actor's only\n  (tcp-set-write-timeout ms)   ; a send the peer doesn't take within ms errs and closes (0: never)\n  (tcp-close conn)\n\nSERVER (inbound, event-driven — you do NOT call tcp-accept):\n  Define handlers, then listen:\n    (define on-connection (lambda (cid) cid))   ; a new PENDING connection id\n    (define on-data       (lambda (e) e))       ; e = (conn-id bytes): (car e), (car (cdr e))\n    (define on-close      (lambda (e) e))       ; e = (conn-id reason): (car e), (car (cdr e))\n    (tcp-listen \"127.0.0.1:9000\")             ; starts a background accept loop\n  Theater calls on-connection when a client connects. To read that connection:\n    (tcp-activate cid)              ; PENDING -> active (required first)\n    (tcp-set-active cid \"active\")  ; push mode: on-data fires per read\n    ;; or leave it activated and (tcp-receive cid max) to pull.\n  Drain firings with (poll-events).  See also: (help \"triggers\")")
+      "TCP (theater:simple/tcp) — works both directions.\n\nCLIENT (outbound):\n  (tcp-connect \"host:port\")    -> (ok ... conn-id)\n  (tcp-send conn \"text\")       -> bytes sent\n  (tcp-receive conn max-bytes) -> (ok (list u8) ...)   ; pull\n  (tcp-set-read-timeout ms)    ; pull receives give up after ms (0: never); this actor's only\n  (tcp-set-write-timeout ms)   ; a send the peer doesn't take within ms errs and closes (0: never)\n  (tcp-close conn)\n  An evaluation or handler call that fails closes the connections it opened and left open.\n\nSERVER (inbound, event-driven — you do NOT call tcp-accept):\n  Define handlers, then listen:\n    (define on-connection (lambda (cid) cid))   ; a new PENDING connection id\n    (define on-data       (lambda (e) e))       ; e = (conn-id bytes): (car e), (car (cdr e))\n    (define on-close      (lambda (e) e))       ; e = (conn-id reason): (car e), (car (cdr e))\n    (tcp-listen \"127.0.0.1:9000\")             ; starts a background accept loop\n  Theater calls on-connection when a client connects. To read that connection:\n    (tcp-activate cid)              ; PENDING -> active (required first)\n    (tcp-set-active cid \"active\")  ; push mode: on-data fires per read\n    ;; or leave it activated and (tcp-receive cid max) to pull.\n  Drain firings with (poll-events).  See also: (help \"triggers\")")
     ((string=? topic "triggers")
       "Inbound triggers — Theater calls back into this live session by invoking a\nhandler you DEFINE by name. Defining it is all it takes; firings buffer and are\nread with theater-repl read / follow / wait <id> (or (events-after N) here).\n\n  on-tick       (lambda (name) ...)   after (set-interval name ms)\n  on-spawn      (lambda (e) ...)      after (subscribe-spawns); e=(seq id name parent)\n  on-message    (lambda (e) ...)      after (msg-register); e=(bytes) 1-elt list: (bytes->string (car e))\n  on-request    (lambda (e) ...)      after (msg-register); e=(request-id bytes); its answer, a string or bytes,\n                                      is the requester's reply (anything else, or no handler: an error saying why)\n  on-connection (lambda (cid) ...)    after (tcp-listen ...)\n  on-data       (lambda (e) ...)      TCP active mode; e=(conn-id bytes) 2-elt list, use car/cdr\n  on-close      (lambda (e) ...)      TCP closed; e=(conn-id reason) 2-elt list, use car/cdr\n  on-actor-event (lambda (e) ...)     after (monitor id); e=(seq subject event-type data)\n\nEach firing records (handler-name handler-result), or (handler-name event\nhandler-result) when the event was not handled (no handler, or it failed);\n(poll-events) returns those lists. (poll-events \"text\") returns one\n\"handler: result\" line per firing instead (event left out, a string result raw);\ntheater-repl read/follow print that, and read --full / follow --full print the\nlists. Scripts should parse --full: a raw result can span lines.\nBytes that are not UTF-8 show as \\xHH, in any result; in --full they read back as the byte.\n\nThe buffer keeps the newest 256 firings and drops older ones. After drops,\n(poll-events) puts the count first, (N firing ...), and the text form starts with\n\"(N earlier firings dropped)\". (event-buffer N) sets the limit (0 = keep none;\nhandlers still run) and returns the old one.\n\nReading never removes firings. Each has a seq (1, 2, 3, ...):\n  (events-after N [max] [\"text\"])  firings after seq N: (next lost (seq handler result) ...)\n  (event-read NAME [max] [\"text\"])  the same, after cursor NAME (new cursors start at 0)\n  (event-ack NAME SEQ)    NAME has handled up to SEQ (never moves back)\n  (event-cursors) (event-cursor NAME) (event-cursor-drop NAME) (event-head)\nlost counts firings after N that the limit dropped. Acknowledge NEXT once handled.\ntheater-repl read, follow and wait use cursors \"read\", \"follow\" and \"wait\";\n(poll-events) uses \"poll\", so none of them takes firings from another. Redefine any handler mid-stream to change behavior.  See also: (help \"tcp\")")
     ((string=? topic "modules")
