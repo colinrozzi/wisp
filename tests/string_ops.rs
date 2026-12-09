@@ -390,3 +390,59 @@ fn test_string_literal_is_shared() {
 "#;
     assert_eq!(compile_and_run(source), 2);
 }
+
+// === string-to-bytes / string-from-bytes (0334): a list<u8> is { len, cap, data_ptr } with
+// each byte in a 4-byte slot; these wrote the old inline [len][bytes] layout ===
+
+#[test]
+fn test_string_to_bytes_elements() {
+    let source = r#"
+(export (fn test-func () s32
+  (let (b (string-to-bytes "hey"))
+    (i32.add (i32.mul (list-len b) 1000) (s32 (list-get b 2))))))
+"#;
+    assert_eq!(compile_and_run(source), 3 * 1000 + 121); // 'y'
+}
+
+#[test]
+fn test_string_from_pushed_bytes() {
+    let source = r#"
+(export (fn test-func () s32
+  (let (s (string-from-bytes (list-push (list-push (list-push (list-new u8) (u8 255)) (u8 128)) (u8 104))))
+    (i32.add (i32.mul (string-len s) 1000000)
+      (i32.add (i32.mul (string-ref s (i32.const 0)) 1000) (string-ref s (i32.const 1)))))))
+"#;
+    assert_eq!(compile_and_run(source), 3 * 1_000_000 + 255 * 1000 + 128);
+}
+
+#[test]
+fn test_bytes_round_trip() {
+    let source = r#"
+(export (fn test-func () s32
+  (let (s (string-from-bytes (string-to-bytes "hello")))
+    (i32.add (i32.mul (string-len s) 1000) (string-ref s (i32.const 1))))))
+"#;
+    assert_eq!(compile_and_run(source), 5 * 1000 + 101); // 'e'
+}
+
+#[test]
+fn test_bytes_empty() {
+    let source = r#"
+(export (fn test-func () s32
+  (i32.add (i32.mul (list-len (string-to-bytes "")) 10)
+    (string-len (string-from-bytes (list-new u8))))))
+"#;
+    assert_eq!(compile_and_run(source), 0);
+}
+
+#[test]
+fn test_bytes_round_trip_many() {
+    // each round trip allocates and frees: under GRANITE_DEBUG_HEAP a bad header or free shows
+    let source = r#"
+(fn spin ((n s32) (s string)) s32
+  (if (i32.eq n 0) (string-len s)
+    (spin (i32.sub n 1) (string-from-bytes (string-to-bytes s)))))
+(export (fn test-func () s32 (spin 200 "round and round")))
+"#;
+    assert_eq!(compile_and_run(source), 15);
+}

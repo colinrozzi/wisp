@@ -95,7 +95,11 @@ impl<'a> Boundary<'a> {
     fn contract_type(&self, c: &SExpr) -> Result<String, String> {
         match c {
             SExpr::Sym(s, _) => match s.as_str() {
-                "s32" | "s64" | "bool" | "string" => Ok(s.clone()),
+                "s32" | "s64" | "bool" => Ok(s.clone()),
+                // a Wisp string is bytes, not UTF-8 text (bytes->string of a blob, a "\xff"
+                // literal), and a CGRF string must be UTF-8 (pack-abi refuses one that isn't),
+                // so it crosses as a packed list<u8>: any bytes, as the interpreter keeps them
+                "string" => Ok("(list u8)".into()),
                 "bytes" => Err("bytes contracts aren't in the compiled boundary yet".into()),
                 other if self.record(other).is_some() => {
                     Ok(granite_record(self.owner(other), other))
@@ -166,7 +170,7 @@ impl<'a> Boundary<'a> {
                 "s32" => format!("(integer {expr})"),
                 "s64" => format!("(wide-integer {expr})"),
                 "bool" => format!("(boolean (s32 {expr}))"),
-                "string" => format!("(text {expr})"),
+                "string" => format!("(text (string-from-bytes {expr}))"),
                 name => {
                     // a record: the runtime's aggregate, each field converted by its type
                     let fields = self.record(name).ok_or("no such record")?;
@@ -240,7 +244,9 @@ impl<'a> Boundary<'a> {
                     "(value-case v ((boolean x) (ok bool string (bool (i32.ne x 0)))) (else {refuse}))"
                 ),
                 "string" => {
-                    format!("(value-case v ((text x) (ok string string x)) (else {refuse}))")
+                    format!(
+                        "(value-case v ((text x) (ok {t} string (string-to-bytes x))) (else {refuse}))"
+                    )
                 }
                 rname => {
                     // a record: this side's type, then each field checked in order
@@ -435,7 +441,7 @@ pub(crate) fn contract_export(
         contract_text(result)
     );
     let export = format!(
-        "(export \"wisp:module/{module}.wisp-pkg--{m}--{n}\" (fn wisp-export-{m}--{n} ({params}) (result {rt} string)\n  (begin\n    (wisp-start)\n    (global.set $wisp-steps wisp-budget)\n    (let (r (let (init (wisp-init--{m})) (if (failed? init) init ({target_fn} {values}))))\n      (begin\n        (global.set $wisp-used (i32.sub wisp-budget (global.get $wisp-steps)))\n        (value-case r\n          ((failure why) (err {rt} string why))\n          (else (match ({check} r)\n            ((ok x) (ok {rt} string x))\n            ((err expected) (err {rt} string \"{blame}\"))))))))))",
+        "(export \"wisp:module/{module}.wisp-pkg--{m}--{n}\" (fn wisp-export-{m}--{n} ({params}) (result {rt} (list u8))\n  (begin\n    (wisp-start)\n    (global.set $wisp-steps wisp-budget)\n    (let (r (let (init (wisp-init--{m})) (if (failed? init) init ({target_fn} {values}))))\n      (begin\n        (global.set $wisp-used (i32.sub wisp-budget (global.get $wisp-steps)))\n        (value-case r\n          ((failure why) (err {rt} (list u8) (string-to-bytes why)))\n          (else (match ({check} r)\n            ((ok x) (ok {rt} (list u8) x))\n            ((err expected) (err {rt} (list u8) (string-to-bytes \"{blame}\")))))))))))",
         m = module_ident(module),
         n = module_ident(name),
         params = params.join(" "),
@@ -504,7 +510,7 @@ pub(crate) fn contract_caller(
     let back = b.wisp_value(result, "x")?;
     let names: Vec<String> = (0..args.len()).map(|i| format!("a{i}")).collect();
     let mut body = format!(
-        "(let (r ({import} (i32.sub (global.get $step-limit) (global.get $steps)) {args}))\n        (begin\n          (global.set $steps (i32.add (global.get $steps) (wisp-pkg-steps--{m})))\n          (match r\n            ((ok x) {back})\n            ((err why) (failure why)))))",
+        "(let (r ({import} (i32.sub (global.get $step-limit) (global.get $steps)) {args}))\n        (begin\n          (global.set $steps (i32.add (global.get $steps) (wisp-pkg-steps--{m})))\n          (match r\n            ((ok x) {back})\n            ((err why) (failure (string-from-bytes why))))))",
         args = names.join(" "),
         m = module_ident(module),
     );
@@ -516,7 +522,7 @@ pub(crate) fn contract_caller(
         );
     }
     let caller = format!(
-        "(import wisp:module/{module} {import} ({params}) (result {rt} string))\n(fn wisp-call--{tag} ((args (list value))) value\n  (if (i32.ne (list-len args) {n}) (failure \"wrong number of arguments\")\n    {body}))",
+        "(import wisp:module/{module} {import} ({params}) (result {rt} (list u8)))\n(fn wisp-call--{tag} ((args (list value))) value\n  (if (i32.ne (list-len args) {n}) (failure \"wrong number of arguments\")\n    {body}))",
         params = params.join(" "),
         n = args.len()
     );
@@ -533,7 +539,7 @@ pub(crate) fn contract_caller(
 /// the start's failure as an err; a later call's start is then a no-op.
 pub(crate) fn start_export(module: &str) -> String {
     format!(
-        "(export \"wisp:module/{module}.wisp-pkg-start--{m}\" (fn wisp-export-start--{m} ((wisp-budget s32)) (result s32 string)\n  (begin\n    (wisp-start)\n    (global.set $wisp-steps wisp-budget)\n    (let (r (wisp-init--{m}))\n      (begin\n        (global.set $wisp-used (i32.sub wisp-budget (global.get $wisp-steps)))\n        (value-case r ((failure why) (err s32 string why)) (else (ok s32 string 0))))))))\n",
+        "(export \"wisp:module/{module}.wisp-pkg-start--{m}\" (fn wisp-export-start--{m} ((wisp-budget s32)) (result s32 (list u8))\n  (begin\n    (wisp-start)\n    (global.set $wisp-steps wisp-budget)\n    (let (r (wisp-init--{m}))\n      (begin\n        (global.set $wisp-used (i32.sub wisp-budget (global.get $wisp-steps)))\n        (value-case r ((failure why) (err s32 (list u8) (string-to-bytes why))) (else (ok s32 (list u8) 0))))))))\n",
         m = module_ident(module)
     )
 }
@@ -543,7 +549,7 @@ pub(crate) fn start_export(module: &str) -> String {
 /// start's failure.
 pub(crate) fn start_caller(module: &str) -> String {
     format!(
-        "(import wisp:module/{module} wisp-pkg-start--{m} ((wisp-budget s32)) (result s32 string))\n(fn wisp-start--{m} () value\n  (let (r (wisp-pkg-start--{m} (i32.sub (global.get $step-limit) (global.get $steps))))\n    (begin\n      (global.set $steps (i32.add (global.get $steps) (wisp-pkg-steps--{m})))\n      (match r\n        ((ok x) (nil))\n        ((err why) (failure why))))))\n",
+        "(import wisp:module/{module} wisp-pkg-start--{m} ((wisp-budget s32)) (result s32 (list u8)))\n(fn wisp-start--{m} () value\n  (let (r (wisp-pkg-start--{m} (i32.sub (global.get $step-limit) (global.get $steps))))\n    (begin\n      (global.set $steps (i32.add (global.get $steps) (wisp-pkg-steps--{m})))\n      (match r\n        ((ok x) (nil))\n        ((err why) (failure (string-from-bytes why)))))))\n",
         m = module_ident(module)
     )
 }

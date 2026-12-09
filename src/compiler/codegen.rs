@@ -2208,7 +2208,7 @@ pub(crate) fn gen_expr(
             );
             out.push_str(&format!("{}local.set {}\n", pad, bytes_local));
 
-            // Get length from list (list layout: [4 bytes len][data])
+            // Get length from list (list layout: { len, cap, data_ptr })
             let len_local = env.declare_local(Type::S32);
             out.push_str(&format!("{}local.get {}\n", pad, bytes_local));
             out.push_str(&format!("{}i32.load\n", pad));
@@ -2229,18 +2229,13 @@ pub(crate) fn gen_expr(
             out.push_str(&format!("{}local.get {}\n", pad, len_local));
             out.push_str(&format!("{}i32.store\n", pad));
 
-            // Copy bytes from list to string
-            // dst: new_ptr + 4
-            // src: bytes_local + 4
-            // len: len_local
-            out.push_str(&format!("{}local.get {}\n", pad, new_ptr_local));
-            out.push_str(&format!("{}i32.const 4\n", pad));
-            out.push_str(&format!("{}i32.add\n", pad));
-            out.push_str(&format!("{}local.get {}\n", pad, bytes_local));
-            out.push_str(&format!("{}i32.const 4\n", pad));
-            out.push_str(&format!("{}i32.add\n", pad));
-            out.push_str(&format!("{}local.get {}\n", pad, len_local));
-            out.push_str(&format!("{}memory.copy\n", pad));
+            // Copy each element into the string: a list<u8> keeps each byte in a 4-byte slot
+            // (type_size(U8), as list-push and the CGRF codec do), a string one byte each.
+            // The list's data is at its data_ptr (offset 8; 0 when empty, and len is 0 then)
+            let i_local = env.declare_local(Type::S32);
+            out.push_str(&format!(
+                "{pad}i32.const 0\n{pad}local.set {i_local}\n{pad}block\n{pad}  loop\n{pad}    local.get {i_local}\n{pad}    local.get {len_local}\n{pad}    i32.ge_u\n{pad}    br_if 1\n{pad}    local.get {new_ptr_local}\n{pad}    local.get {i_local}\n{pad}    i32.add\n{pad}    local.get {bytes_local}\n{pad}    i32.load offset=8\n{pad}    local.get {i_local}\n{pad}    i32.const 4\n{pad}    i32.mul\n{pad}    i32.add\n{pad}    i32.load\n{pad}    i32.store8 offset=4\n{pad}    local.get {i_local}\n{pad}    i32.const 1\n{pad}    i32.add\n{pad}    local.set {i_local}\n{pad}    br 0\n{pad}  end\n{pad}end\n"
+            ));
 
             // Return new string pointer
             out.push_str(&format!("{}local.get {}\n", pad, new_ptr_local));
@@ -2265,33 +2260,26 @@ pub(crate) fn gen_expr(
             out.push_str(&format!("{}i32.load\n", pad));
             out.push_str(&format!("{}local.set {}\n", pad, len_local));
 
-            // Allocate new list: 4 bytes for length + len bytes for data
+            // A new list (layout { len, cap, data_ptr }, as list-new and push make it): its
+            // data is a block of len bytes, or null when empty. (This wrote the old inline
+            // [len][data] layout, so the list's cap and data_ptr were the string's bytes, and
+            // whatever read it followed a garbage pointer.)
             let new_ptr_local = env.declare_local(Type::S32);
-
-            // size = 4 + len
-            out.push_str(&format!("{}i32.const 4\n", pad));
-            out.push_str(&format!("{}local.get {}\n", pad, len_local));
-            out.push_str(&format!("{}i32.add\n", pad));
-            out.push_str(&format!("{}call $__alloc\n", pad));
+            let data_local = env.declare_local(Type::S32);
+            out.push_str(&format!(
+                "{pad}local.get {len_local}\n{pad}if (result i32)\n{pad}  local.get {len_local}\n{pad}  i32.const 4\n{pad}  i32.mul\n{pad}  call $__alloc\n{pad}else\n{pad}  i32.const 0\n{pad}end\n{pad}local.set {data_local}\n"
+            ));
+            emit_alloc_const(out, &pad, 12);
             out.push_str(&format!("{}local.set {}\n", pad, new_ptr_local));
+            out.push_str(&format!(
+                "{pad}local.get {new_ptr_local}\n{pad}local.get {len_local}\n{pad}i32.store\n{pad}local.get {new_ptr_local}\n{pad}local.get {len_local}\n{pad}i32.store offset=4\n{pad}local.get {new_ptr_local}\n{pad}local.get {data_local}\n{pad}i32.store offset=8\n"
+            ));
 
-            // Store length in new list
-            out.push_str(&format!("{}local.get {}\n", pad, new_ptr_local));
-            out.push_str(&format!("{}local.get {}\n", pad, len_local));
-            out.push_str(&format!("{}i32.store\n", pad));
-
-            // Copy bytes from string to list
-            // dst: new_ptr + 4
-            // src: str_local + 4
-            // len: len_local
-            out.push_str(&format!("{}local.get {}\n", pad, new_ptr_local));
-            out.push_str(&format!("{}i32.const 4\n", pad));
-            out.push_str(&format!("{}i32.add\n", pad));
-            out.push_str(&format!("{}local.get {}\n", pad, str_local));
-            out.push_str(&format!("{}i32.const 4\n", pad));
-            out.push_str(&format!("{}i32.add\n", pad));
-            out.push_str(&format!("{}local.get {}\n", pad, len_local));
-            out.push_str(&format!("{}memory.copy\n", pad));
+            // Copy each byte of the string into its 4-byte slot (type_size(U8))
+            let i_local = env.declare_local(Type::S32);
+            out.push_str(&format!(
+                "{pad}i32.const 0\n{pad}local.set {i_local}\n{pad}block\n{pad}  loop\n{pad}    local.get {i_local}\n{pad}    local.get {len_local}\n{pad}    i32.ge_u\n{pad}    br_if 1\n{pad}    local.get {data_local}\n{pad}    local.get {i_local}\n{pad}    i32.const 4\n{pad}    i32.mul\n{pad}    i32.add\n{pad}    local.get {str_local}\n{pad}    local.get {i_local}\n{pad}    i32.add\n{pad}    i32.load8_u offset=4\n{pad}    i32.store\n{pad}    local.get {i_local}\n{pad}    i32.const 1\n{pad}    i32.add\n{pad}    local.set {i_local}\n{pad}    br 0\n{pad}  end\n{pad}end\n"
+            ));
 
             // Return new list pointer
             out.push_str(&format!("{}local.get {}\n", pad, new_ptr_local));
@@ -4950,6 +4938,40 @@ pub(crate) fn generate_import_failed(out: &mut String, ty: &Type) {
             }
             out.push_str(
                 "      local.get $dec_result\n      local.get $dec_tmp\n      i32.store offset=4\n",
+            );
+            out.push_str("      local.get $dec_result\n      return\n");
+        }
+        // `(result T (list u8))`: compiled Wisp carries its strings, error messages included,
+        // as bytes (a CGRF string must be UTF-8, a Wisp string needn't be). The message goes
+        // in a list { len, cap, data_ptr } over its own bytes
+        Type::Result(ok_ty, err_ty) if matches!(err_ty.as_ref(), Type::List(e) if matches!(e.as_ref(), Type::U8)) =>
+        {
+            let payload_size = std::cmp::max(type_size(ok_ty), type_size(err_ty));
+            emit_alloc_const(out, "      ", 4 + payload_size);
+            out.push_str("      local.set $dec_result\n");
+            out.push_str("      local.get $dec_result\n      i32.const 1\n      i32.store\n");
+            // a list<u8> keeps each byte in a 4-byte slot (type_size(U8))
+            let msg = IMPORT_FAILED_MESSAGE.as_bytes();
+            out.push_str(&format!(
+                "      i32.const {}\n      call $__alloc\n      local.set $dec_tmp\n",
+                msg.len() * 4
+            ));
+            for (i, b) in msg.iter().enumerate() {
+                out.push_str(&format!(
+                    "      local.get $dec_tmp\n      i32.const {b}\n      i32.store offset={}\n",
+                    i * 4
+                ));
+            }
+            // the list header, then the result's payload points at it
+            out.push_str(
+                "      i32.const 12\n      call $__alloc\n      local.set $dec_list_ptr\n",
+            );
+            out.push_str(&format!(
+                "      local.get $dec_list_ptr\n      i32.const {n}\n      i32.store\n      local.get $dec_list_ptr\n      i32.const {n}\n      i32.store offset=4\n      local.get $dec_list_ptr\n      local.get $dec_tmp\n      i32.store offset=8\n",
+                n = msg.len()
+            ));
+            out.push_str(
+                "      local.get $dec_result\n      local.get $dec_list_ptr\n      i32.store offset=4\n",
             );
             out.push_str("      local.get $dec_result\n      return\n");
         }
