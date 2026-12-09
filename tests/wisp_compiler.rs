@@ -168,6 +168,123 @@ fn m2_compiled_wisp_module_runs_with_the_interpreters_answers() {
     assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-unbound"), 1);
 }
 
+/// A Wisp contract's `string` crosses a compiled package's boundary as bytes, a packed
+/// list<u8> (a Wisp string needn't be UTF-8; a CGRF string must be: 0334). `wire` gives the
+/// value a contract's types describe as the package takes it; `unwire` turns an answer back
+/// into those terms, so these tests read in the contract's own types.
+fn wire(v: pack::abi::Value) -> pack::abi::Value {
+    use pack::abi::Value;
+    match v {
+        Value::String(s) => bytes_value(s.into_bytes()),
+        Value::Tuple(xs) => Value::Tuple(xs.into_iter().map(wire).collect()),
+        Value::List { elem_type, items } => Value::List {
+            elem_type: wire_type(elem_type),
+            items: items.into_iter().map(wire).collect(),
+        },
+        Value::Option { inner_type, value } => Value::Option {
+            inner_type: wire_type(inner_type),
+            value: value.map(|x| Box::new(wire(*x))),
+        },
+        Value::Result {
+            ok_type,
+            err_type,
+            value,
+        } => Value::Result {
+            ok_type: wire_type(ok_type),
+            err_type: wire_type(err_type),
+            value: value
+                .map(|x| Box::new(wire(*x)))
+                .map_err(|x| Box::new(wire(*x))),
+        },
+        Value::Record { type_name, fields } => Value::Record {
+            type_name,
+            fields: fields.into_iter().map(|(n, x)| (n, wire(x))).collect(),
+        },
+        other => other,
+    }
+}
+
+fn bytes_value(bytes: Vec<u8>) -> pack::abi::Value {
+    pack::abi::Value::List {
+        elem_type: pack::abi::ValueType::U8,
+        items: bytes.into_iter().map(pack::abi::Value::U8).collect(),
+    }
+}
+
+fn wire_type(t: pack::abi::ValueType) -> pack::abi::ValueType {
+    use pack::abi::ValueType;
+    match t {
+        ValueType::String => ValueType::List(Box::new(ValueType::U8)),
+        ValueType::List(e) => ValueType::List(Box::new(wire_type(*e))),
+        ValueType::Option(e) => ValueType::Option(Box::new(wire_type(*e))),
+        ValueType::Result { ok, err } => ValueType::Result {
+            ok: Box::new(wire_type(*ok)),
+            err: Box::new(wire_type(*err)),
+        },
+        other => other,
+    }
+}
+
+fn unwire(v: pack::abi::Value) -> pack::abi::Value {
+    use pack::abi::{Value, ValueType};
+    match v {
+        Value::List {
+            elem_type: ValueType::U8,
+            items,
+        } => Value::String(
+            String::from_utf8(
+                items
+                    .into_iter()
+                    .map(|x| match x {
+                        Value::U8(b) => b,
+                        other => panic!("a byte list holds {other:?}"),
+                    })
+                    .collect(),
+            )
+            .expect("these tests' strings are UTF-8"),
+        ),
+        Value::Tuple(xs) => Value::Tuple(xs.into_iter().map(unwire).collect()),
+        Value::List { elem_type, items } => Value::List {
+            elem_type: unwire_type(elem_type),
+            items: items.into_iter().map(unwire).collect(),
+        },
+        Value::Option { inner_type, value } => Value::Option {
+            inner_type: unwire_type(inner_type),
+            value: value.map(|x| Box::new(unwire(*x))),
+        },
+        Value::Result {
+            ok_type,
+            err_type,
+            value,
+        } => Value::Result {
+            ok_type: unwire_type(ok_type),
+            err_type: unwire_type(err_type),
+            value: value
+                .map(|x| Box::new(unwire(*x)))
+                .map_err(|x| Box::new(unwire(*x))),
+        },
+        Value::Record { type_name, fields } => Value::Record {
+            type_name,
+            fields: fields.into_iter().map(|(n, x)| (n, unwire(x))).collect(),
+        },
+        other => other,
+    }
+}
+
+fn unwire_type(t: pack::abi::ValueType) -> pack::abi::ValueType {
+    use pack::abi::ValueType;
+    match t {
+        ValueType::List(e) if *e == ValueType::U8 => ValueType::String,
+        ValueType::List(e) => ValueType::List(Box::new(unwire_type(*e))),
+        ValueType::Option(e) => ValueType::Option(Box::new(unwire_type(*e))),
+        ValueType::Result { ok, err } => ValueType::Result {
+            ok: Box::new(unwire_type(*ok)),
+            err: Box::new(unwire_type(*err)),
+        },
+        other => other,
+    }
+}
+
 /// A compiled package with typed exports, called with Pack values (as tests/cgrf.rs).
 struct Package {
     store: Store<()>,
@@ -217,7 +334,14 @@ impl Package {
             .unwrap_or_else(|e| panic!("{name} trapped on malformed input: {e}"))
     }
 
+    /// Call `name` with `input` in the contract's terms (strings as strings), answering in
+    /// them too: see `wire`.
     fn call(&mut self, name: &str, input: pack::abi::Value) -> pack::abi::Value {
+        unwire(self.call_granite(name, wire(input)))
+    }
+
+    /// Call a test's own Granite export (its strings are Granite strings), as the value is.
+    fn call_granite(&mut self, name: &str, input: pack::abi::Value) -> pack::abi::Value {
         let input = pack::encode(&input).unwrap();
         let alloc = self
             .instance
@@ -282,7 +406,7 @@ fn m2_compiled_eventmodel_parses_field_corpus_as_the_interpreter_does() {
         .lines()
     {
         let t = std::fs::read_to_string(corpus.join(format!("{name}.txt"))).unwrap();
-        let r = match pkg.call("t-summary", Value::String(t)) {
+        let r = match pkg.call_granite("t-summary", Value::String(t)) {
             Value::String(s) => s.replace('\r', "\\r"),
             other => format!("{other:?}"),
         };
@@ -296,7 +420,7 @@ fn m2_compiled_eventmodel_parses_field_corpus_as_the_interpreter_does() {
         ("seen/", "seen/x"),
         ("", "seen"),
     ] {
-        let r = match pkg.call(
+        let r = match pkg.call_granite(
             "t-covers",
             Value::Tuple(vec![
                 Value::String(prefix.into()),
@@ -352,7 +476,7 @@ fn m2_measure_compiled_eventmodel() {
     let t = std::fs::read_to_string(dir.join("corpus/valid.txt")).unwrap();
     for n in [1, 1000, 10000] {
         let start = std::time::Instant::now();
-        let steps = pkg.call(
+        let steps = pkg.call_granite(
             "t-bench",
             Value::Tuple(vec![Value::String(t.clone()), Value::S32(n)]),
         );
@@ -578,12 +702,12 @@ fn m2_compiled_export_refuses_malformed_input() {
     let mut pkg = Package::compile(&source, "eventmodel-malformed");
     let export = "wisp:module/eventmodel.wisp-pkg--eventmodel--event-parse";
     let text = std::fs::read_to_string(dir.join("corpus/valid.txt")).unwrap();
-    let good = pack::encode(&Value::Tuple(vec![
+    let good = pack::encode(&wire(Value::Tuple(vec![
         Value::S32(10_000_000),
         Value::String("id".into()),
         Value::String("sig".into()),
         Value::String(text),
-    ]))
+    ])))
     .unwrap();
     assert_eq!(pkg.call_bytes(export, &good), 0, "the well-formed call");
     // every truncation
