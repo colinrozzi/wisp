@@ -86,13 +86,15 @@ fn dir(name: &str) -> PathBuf {
     d
 }
 
-/// A session that listens on `port` and upgrades each connection to TLS (as the field's
-/// gate does), echoing what it reads.
+/// A session that listens on `port` and upgrades each connection to TLS as the field's gate
+/// does: "active-tls" queues the upgrade before the read loop's first read, so a client's
+/// ClientHello is never read (and echoed) as plain bytes, a race "active" then tcp-tls-server
+/// lost on a second connection. It echoes what it reads.
 const SERVE: &str = r#"
 (event-buffer 64)
 (define on-connection (lambda (cid)
-  (begin (tcp-activate cid) (tcp-set-active cid "active")
-    (match (tcp-tls-server cid) ((ok x) "upgrading") ((err e) e)))))
+  (begin (tcp-activate cid)
+    (match (tcp-set-active cid "active-tls") ((ok x) "upgrading") ((err e) e)))))
 (define on-data (lambda (e) (tcp-send (car e) (car (cdr e)))))
 "#;
 
@@ -149,6 +151,42 @@ fn a_daemon_trusts_only_the_ca_its_config_names() {
     // the daemon that names the CA upgrades to a server whose certificate it signed
     let client = a.new_session("client");
     assert_eq!(a.eval(&client, &upgrade(port)), "tls ok");
+
+    // after the handshake, the certificate the server presented: its DER's sha256 (theater #286),
+    // what a client verifying by CA signs over; a plain connection has none
+    use sha2::{Digest, Sha256};
+    let want: String = Sha256::digest(server.der())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let got = a.eval(
+        &client,
+        &format!(
+            r#"(match (tcp-connect "127.0.0.1:{port}")
+                 ((ok c) (match (tcp-tls-client c "localhost")
+                           ((ok x) (match (tcp-peer-cert-sha256 c) ((ok h) h) ((err e) (string-append "no hash: " e))))
+                           ((err e) (string-append "tls failed: " e))))
+                 ((err e) (string-append "no connect: " e)))"#
+        ),
+    );
+    assert_eq!(
+        got.trim_matches('"'),
+        want,
+        "the presented certificate's sha256"
+    );
+    let plain = a.eval(
+        &client,
+        &format!(
+            r#"(match (tcp-connect "127.0.0.1:{port}")
+                 ((ok c) (match (tcp-peer-cert-sha256 c) ((ok h) (string-append "hash " h)) ((err e) "no hash")))
+                 ((err e) "no connect"))"#
+        ),
+    );
+    assert_eq!(
+        plain.trim_matches('"'),
+        "no hash",
+        "a plain connection has no peer certificate"
+    );
 
     // a daemon without the line uses the web roots, which don't know the test CA
     let plain = dir("plain");

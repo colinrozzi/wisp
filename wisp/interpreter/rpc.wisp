@@ -323,6 +323,7 @@
 (import theater:simple/tcp transfer-async ((connection-id string) (target-actor string)) (result unit string))
 (import theater:simple/tcp peer-address ((connection-id string)) (result string string))
 (import theater:simple/tcp is-tls ((connection-id string)) (result bool string))
+(import theater:simple/tcp peer-cert-sha256 ((connection-id string)) (result string string))
 (import theater:simple/tcp send ((connection-id string) (data (list u8))) (result u64 string))
 (import theater:simple/tcp receive ((connection-id string) (max-bytes u32)) (result (list u8) string))
 (import theater:simple/tcp set-read-timeout ((timeout-ms u64)) (result unit string))
@@ -541,6 +542,7 @@
     ((string=? name "tcp-transfer-async") 1)
     ((string=? name "tcp-peer") 1)
     ((string=? name "tcp-is-tls") 1)
+    ((string=? name "tcp-peer-cert-sha256") 1)
     ((string=? name "tcp-send") 1)
     ((string=? name "tcp-receive") 1)
     ((string=? name "tcp-set-read-timeout") 1)
@@ -1104,6 +1106,10 @@
   (if (one-str? args) (unmarshal (raw-invoke "theater:simple/tcp" "peer-address" (marshal (list-get args 0)))) (failure "tcp-peer expects a connection id")))
 (fn apply-tcp-is-tls ((args (list value))) value
   (if (one-str? args) (unmarshal (raw-invoke "theater:simple/tcp" "is-tls" (marshal (list-get args 0)))) (failure "tcp-is-tls expects a connection id")))
+; the sha256 (64 hex) of the server's leaf certificate, recorded at a client TLS handshake (theater
+; #286): what a client signs over to bind its answer to the certificate it verified by CA
+(fn apply-tcp-peer-cert-sha256 ((args (list value))) value
+  (if (one-str? args) (unmarshal (raw-invoke "theater:simple/tcp" "peer-cert-sha256" (marshal (list-get args 0)))) (failure "tcp-peer-cert-sha256 expects a connection id")))
 (fn apply-tcp-close ((args (list value))) value
   (if (one-str? args) (unmarshal (raw-invoke "theater:simple/tcp" "close" (marshal (list-get args 0)))) (failure "tcp-close expects a connection id")))
 (fn apply-tcp-close-listener ((args (list value))) value
@@ -1962,6 +1968,7 @@
     ((string=? name "tcp-transfer-async") (apply-tcp-transfer-async args))
     ((string=? name "tcp-peer") (apply-tcp-peer args))
     ((string=? name "tcp-is-tls") (apply-tcp-is-tls args))
+    ((string=? name "tcp-peer-cert-sha256") (apply-tcp-peer-cert-sha256 args))
     ((string=? name "tcp-send") (apply-tcp-send args))
     ((string=? name "tcp-receive") (apply-tcp-receive args))
     ((string=? name "tcp-set-read-timeout") (apply-tcp-set-read-timeout args))

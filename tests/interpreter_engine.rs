@@ -382,6 +382,7 @@ fn imports(wasm: &[u8], calls: Arc<Mutex<Vec<String>>>, files: Files) -> HostImp
         "transfer-async",
         "peer-address",
         "is-tls",
+        "peer-cert-sha256",
         "send",
         "receive",
         "close",
