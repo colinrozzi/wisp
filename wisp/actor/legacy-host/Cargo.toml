@@ -44,7 +44,7 @@ theater-handler-podman = { git = "https://github.com/colinrozzi/theater.git", re
 theater-handler-lifecycle = { git = "https://github.com/colinrozzi/theater.git", rev = "82a410697ff0eadd7973e90a47d009e931a4add6" }
 tokio = { version = "1", features = ["full"] }
 # Pack's compose: the actor with granite-crypto composed in (src/granite_crypto.rs)
-pack = { package = "packr", version = "=0.25.2" }
+pack = { package = "packr", version = "=0.25.3" }
 wasmparser = "0.219"
 sha2 = "0.10"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -58,7 +58,7 @@ debug = 0
 granite = { path = "../../.." }
 # build.rs checks granite-crypto.wasm against its pin and composes it into the actor
 anyhow = "1"
-pack = { package = "packr", version = "=0.25.2" }
+pack = { package = "packr", version = "=0.25.3" }
 sha2 = "0.10"
 toml = "0.8"
 wasmparser = "0.219"
