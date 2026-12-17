@@ -21,10 +21,10 @@ Order: **(1)** split the runtime from the evaluator and **(2)** contract-out in 
 A module's interface is its provides with contracts:
 
     (provide (contract-out
-      (event-parse (-> string string string (list string)))
-      (scope-covers? (-> string string bool))))
+      (event-encode (-> string string string string (list string) (list string) string string))
+      (scope-covers? (-> string string s32))))
 
-**The contract language** is the mapping between Wisp values and Pack types, one to one: `s32 s64 f64 bool string bytes`, `(list c)`, `(option c)`, `(result c e)`, `(tuple c ...)`, and the module's own records and variants. **Refinements** (`(and string (max-len 200))`, `(one-of "a" "b")`) are checked at run time in both modes; the pact gets their base type. **Not in contracts:** lambdas, maps, vectors, symbols, untyped values; a provided function whose contract names one can't compile (it can still be provided without a contract, interpreted only). No function contracts inside an argument at first: a callback can't cross a package boundary.
+**The contract language** is the mapping between Wisp values and Pack types, one to one: `s32 s64 f64 bool string bytes`, `(list c)`, `(option c)`, `(result c e)`, `(tuple c ...)`, and the module's own records and variants. **Refinements** (`(and string (max-len 200))`, `(one-of "a" "b")`) are checked at run time in both modes; the pact gets their base type. **`(or c ...)`** is **interpreted-only**: it describes a value of several shapes, which no Pack type does except a variant, so the compiler refuses a provided function whose contract has an `or` outside a variant (ivo, 12-06). A module to be compiled gives such a function a Pack-shaped interface instead: eventmodel's `event-parse` returns either a nine-field list or `(list "error: why")`, contracted as `(list (or string (list string)))` for M0, and for M2 becomes `(-> string string string (result event string))` with `(record event (id string) ... (parents (list string)) (links (list string)) (body string))`, named fields rather than a tuple, so neither an error nor a field can be misread by shape (lux). **Not in contracts:** lambdas, maps, vectors, symbols, untyped values; a provided function whose contract names one can't compile (it can still be provided without a contract, interpreted only). No function contracts inside an argument at first: a callback can't cross a package boundary.
 
 **Checked only between modules,** never within one (as Racket): a call inside a module costs nothing extra. A violation is an error that says who broke the contract: `event-parse: store.wisp passed s32 where string was promised`, or `event-parse returned (list s32 ...) where (list string) was promised` (the module's fault).
 
@@ -75,7 +75,7 @@ Core Wisp work first, each useful on its own:
 ### Milestones
 
 - **M0: contract-out** in the interpreter (another agent can take it, with this document as spec) and **M1: the runtime split** (beck), in parallel: neither needs the other.
-- **M2: compile eventmodel.wisp** to a package: its four provides contracted, its code first-order plus the lambdas it passes to fold. store.wisp imports it in the node bundle. **Done when:** the interpreted and compiled module give identical answers on field's parser cases (the 47 canonical-form cases and the 35 header-rule cases), the node bundle passes field's tests, and the 12-06 pull page fits the step limit with room. **Measured:** speed per event, package size, bundle size.
+- **M2: compile eventmodel.wisp** to a package: its four provides contracted (event-parse and event-read returning `(result event string)`, scope-covers? `bool`: a field change, with ilse, moving store.wisp and the corpus summariser), its code first-order plus the lambdas it passes to fold. store.wisp imports it in the node bundle. **Done when:** the interpreted and compiled module give identical answers on field's parser cases (the 47 canonical-form cases and the 35 header-rule cases), the node bundle passes field's tests, and the 12-06 pull page fits the step limit with room. **Measured:** speed per event, package size, bundle size.
 - **Then decide,** with M2's numbers: the full compiler (every builtin, closures throughout, records and variants), import of non-Wisp packages, the site's modules.
 
 ### Risks and what is unknown
