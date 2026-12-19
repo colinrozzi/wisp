@@ -120,9 +120,11 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  # macOS: each on a runner of its own architecture, so each binary is run and its
-  # version checked before it is released. Dynamically linked against the system's
-  # libraries only (libSystem and frameworks every Mac has), for macOS 11 and later.
+  # macOS: both on an Apple silicon runner (the nix installer no longer runs on Intel
+  # Macs); the x86_64 binary is cross-built there and run under Rosetta, so each binary
+  # is run and its version checked before it is released. Dynamically linked against
+  # the system's libraries only (libSystem and frameworks every Mac has), for macOS 11
+  # and later.
   macos:
     needs: tag
     if: needs.tag.outputs.tag != ''
@@ -131,7 +133,7 @@ jobs:
       matrix:
         include:
           - { runs-on: macos-15, target: aarch64-apple-darwin, asset: theater-repl-darwin-aarch64 }
-          - { runs-on: macos-15-intel, target: x86_64-apple-darwin, asset: theater-repl-darwin-x86_64 }
+          - { runs-on: macos-15, target: x86_64-apple-darwin, asset: theater-repl-darwin-x86_64, run: "arch -x86_64" }
     runs-on: ${{ matrix.runs-on }}
     env:
       TARGET: ${{ matrix.target }}
@@ -168,14 +170,21 @@ jobs:
           THEATER_REPL_VERSION: ${{ env.TAG }}
         run: cargo build --release --target "$TARGET"
 
-      # not stripped: the linker signs it (ad hoc, as an arm64 Mac requires), and a
-      # strip would have to sign it again
+      - name: Rosetta (to run the x86_64 binary)
+        if: matrix.run != ''
+        run: arch -x86_64 /usr/bin/true 2>/dev/null || softwareupdate --install-rosetta --agree-to-license
+
+      # signed ad hoc, as an arm64 Mac requires (the linker does it for arm64 only), and
+      # not stripped afterwards, which would undo it
       - name: Stage asset
+        env:
+          RUN: ${{ matrix.run }}
         run: |
           mkdir dist
           install -m755 "wisp/actor/legacy-host/target/$TARGET/release/theater-repl" "dist/$ASSET"
           cd dist
           file "$ASSET"
+          codesign --force --sign - "$ASSET"
           codesign -v "$ASSET"
           otool -L "$ASSET"
           # nothing outside the system's own libraries (a Homebrew or nix dylib would be
@@ -183,8 +192,8 @@ jobs:
           if otool -L "$ASSET" | tail -n +2 | awk '{print $1}' | grep -v -E '^(/usr/lib/|/System/Library/)'; then
             echo "::error::$ASSET links a library outside the system"; exit 1
           fi
-          "./$ASSET" --help
-          "./$ASSET" version | grep -F "$TAG"
+          $RUN "./$ASSET" --help
+          $RUN "./$ASSET" version | grep -F "$TAG"
           shasum -a 256 "$ASSET" > "$ASSET.sha256"
           cat "$ASSET.sha256"
 
