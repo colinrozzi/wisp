@@ -17,8 +17,8 @@ bridge `rpc.wisp`) and declares the Theater ABI in Wisp. The stock compiler emit
 
 ## Install and run (zero to a live REPL)
 
-You do **not** need to know Theater first. Install the self-contained binary — it
-carries its own actor + Theater runtime:
+You do **not** need to know Theater first. Install the self-contained binary (Linux x86_64,
+or macOS on Apple silicon or Intel) — it carries its own actor + Theater runtime:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/colinrozzi/wisp/main/install.sh | sh

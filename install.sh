@@ -7,8 +7,9 @@
 #   ... | sh -s -- --check v0.1.50 SHA256   # only say whether it's the one installed
 #
 # Downloads a prebuilt, self-contained `theater-repl` into ~/.local/bin (or
-# $THEATER_REPL_BIN). The binary carries its own actor + Theater runtime, so nothing else
-# is needed: run `theater-repl` and it serves a live REPL on 127.0.0.1:7777.
+# $THEATER_REPL_BIN), for Linux x86_64 or macOS (Apple silicon or Intel). The binary
+# carries its own actor + Theater runtime, so nothing else is needed: run
+# `theater-repl` and it serves a live REPL on 127.0.0.1:7777.
 #
 # Releases are kept side by side as theater-repl-vX.Y.Z, and `theater-repl` is a symlink
 # to the one in use, swapped in one rename. Rolling back is installing an older version:
@@ -17,8 +18,8 @@
 #
 # Each download is checked before it's used. Its expected sha256 is the second argument
 # if given (a pin kept somewhere you trust), else the release's
-# theater-repl-linux-x86_64.sha256, else the asset's digest as GitHub's API reports it
-# (releases before the .sha256 file). A third argument is the expected size in bytes. A
+# <asset>.sha256 (theater-repl-linux-x86_64.sha256, ...), else the asset's digest as
+# GitHub's API reports it (releases before the .sha256 file). A third argument is the expected size in bytes. A
 # mismatch, or no sha256 at all, installs nothing.
 #
 # The new binary's `version` must name the release. As root it isn't run, unless
@@ -59,6 +60,8 @@ os="$(uname -s)"
 arch="$(uname -m)"
 case "$os-$arch" in
   Linux-x86_64 | Linux-amd64) asset="theater-repl-linux-x86_64" ;;
+  Darwin-arm64 | Darwin-aarch64) asset="theater-repl-darwin-aarch64" ;;
+  Darwin-x86_64) asset="theater-repl-darwin-x86_64" ;;
   *)
     echo "no prebuilt theater-repl for $os-$arch." >&2
     echo "build from source: https://github.com/$REPO (wisp/actor)" >&2
@@ -77,7 +80,8 @@ api="https://api.github.com/repos/$REPO/releases/tags/$VERSION"
 link="$DEST/$BIN"
 target="$DEST/$BIN-$VERSION"
 
-sum() { sha256sum "$1" | cut -c1-64; }
+# macOS has shasum, not sha256sum
+if command -v sha256sum >/dev/null 2>&1; then sum() { sha256sum "$1" | cut -c1-64; }; else sum() { shasum -a 256 "$1" | cut -c1-64; }; fi
 # The first line a binary's `version` prints; nothing when it isn't run (as root without
 # --run-as).
 version_of() {

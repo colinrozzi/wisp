@@ -1,28 +1,63 @@
 name: release theater-repl
 
 # The one path that publishes a theater-repl binary: when every CI job passes on a
-# push to main, build that commit's self-contained binary and attach it to a new
-# GitHub release, which is where install.sh (/releases/latest/download) fetches it.
-# A red commit never gets here. If this workflow itself fails, re-run it from the
-# Actions tab. A workflow_run workflow always runs from main's copy of this file.
+# push to main, build that commit's self-contained binaries (Linux x86_64, macOS
+# aarch64 and x86_64) and attach them to a new GitHub release, which is where
+# install.sh (/releases/latest/download) fetches them. A red commit never gets here.
+# The release is made only when every binary built, so a release always has all of
+# them. If this workflow itself fails, re-run it from the Actions tab. A
+# workflow_run workflow always runs from main's copy of this file.
+#
+# workflow_dispatch is a dry run, from any branch (`gh workflow run release.yml --ref
+# BRANCH`): it builds and checks every binary under the version dry-<commit> and
+# uploads them as the run's artifacts, and publishes nothing.
 on:
   workflow_run:
     workflows: [CI]
     types: [completed]
     branches: [main]
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 # One at a time, so two green commits can't pick the same tag.
 concurrency:
-  group: release
+  group: release-${{ github.event_name }}
   cancel-in-progress: false
 
+env:
+  SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+
 jobs:
-  linux-x86_64:
+  tag:
     # event == push: branches above also matches a pull request from a fork's main.
-    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+          fetch-depth: 0
+
+      - name: Pick the tag
+        id: tag
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            tag="dry-${SHA:0:12}"
+          else
+            tag="$(bash .github/next-release-tag.sh "$SHA")"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "release: ${tag:-none}"
+
+  linux-x86_64:
+    needs: tag
+    if: needs.tag.outputs.tag != ''
     # Build a fully-static musl binary: no dynamic loader, so one asset runs on
     # every Linux — glibc distros, Alpine, AND NixOS (which ships no generic
     # /lib64 loader). aws-lc-sys is in the tree, so install musl-tools + cmake and
@@ -31,39 +66,27 @@ jobs:
     env:
       TARGET: x86_64-unknown-linux-musl
       CC_x86_64_unknown_linux_musl: musl-gcc
-      SHA: ${{ github.event.workflow_run.head_sha }}
+      TAG: ${{ needs.tag.outputs.tag }}
+      ASSET: theater-repl-linux-x86_64
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
-          fetch-depth: 0
-
-      - name: Pick the tag
-        id: tag
-        run: |
-          tag="$(bash .github/next-release-tag.sh "$SHA")"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "release: ${tag:-none}"
+          ref: ${{ env.SHA }}
 
       - name: Install build tools (musl toolchain + cmake for aws-lc-sys)
-        if: steps.tag.outputs.tag != ''
         run: sudo apt-get update && sudo apt-get install -y musl-tools cmake
 
       # wasm-merge, for build.rs composing the actor with granite-crypto: the binaryen
       # flake.lock pins, the same one CI and the nix build use
       - uses: DeterminateSystems/nix-installer-action@main
-        if: steps.tag.outputs.tag != ''
       - name: wasm-merge (binaryen, from the flake)
-        if: steps.tag.outputs.tag != ''
         run: echo "$(nix build .#binaryen --no-link --print-out-paths)/bin" >> "$GITHUB_PATH"
 
       - uses: dtolnay/rust-toolchain@stable
-        if: steps.tag.outputs.tag != ''
         with:
           targets: x86_64-unknown-linux-musl
 
       - uses: Swatinem/rust-cache@v2
-        if: steps.tag.outputs.tag != ''
         with:
           workspaces: |
             .
@@ -72,34 +95,139 @@ jobs:
       # build.rs compiles the actor with Granite, a build-dependency: built for the
       # native (glibc) host and unoptimized, which doesn't change the actor.wasm it emits.
       - name: Build theater-repl (static musl)
-        if: steps.tag.outputs.tag != ''
         working-directory: wisp/actor/legacy-host
         # Stamp the release tag (e.g. v0.1.3) into the binary for `theater-repl version`.
         env:
-          THEATER_REPL_VERSION: ${{ steps.tag.outputs.tag }}
+          THEATER_REPL_VERSION: ${{ env.TAG }}
         run: cargo build --release --target "$TARGET"
 
       - name: Stage asset
-        if: steps.tag.outputs.tag != ''
         run: |
-          install -m755 "wisp/actor/legacy-host/target/$TARGET/release/theater-repl" theater-repl-linux-x86_64
-          strip theater-repl-linux-x86_64 || true
-          file theater-repl-linux-x86_64
-          ./theater-repl-linux-x86_64 --help
-          ./theater-repl-linux-x86_64 version | grep -F "${{ steps.tag.outputs.tag }}"
+          mkdir dist
+          install -m755 "wisp/actor/legacy-host/target/$TARGET/release/theater-repl" "dist/$ASSET"
+          cd dist
+          strip "$ASSET" || true
+          file "$ASSET"
+          "./$ASSET" --help
+          "./$ASSET" version | grep -F "$TAG"
           # beside the binary, for install.sh and for pins: `sha256sum -c` reads it
-          sha256sum theater-repl-linux-x86_64 > theater-repl-linux-x86_64.sha256
-          cat theater-repl-linux-x86_64.sha256
+          sha256sum "$ASSET" > "$ASSET.sha256"
+          cat "$ASSET.sha256"
 
-      # Last, so a failed build leaves no tag behind. This creates the tag. gh uploads
-      # the assets to a draft and then publishes it, which immutable releases require
-      # (assets can't be added to a published release).
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ASSET }}
+          path: dist/
+          if-no-files-found: error
+
+  # macOS: both on an Apple silicon runner (the nix installer no longer runs on Intel
+  # Macs); the x86_64 binary is cross-built there and run under Rosetta, so each binary
+  # is run and its version checked before it is released. Dynamically linked against
+  # the system's libraries only (libSystem and frameworks every Mac has), for macOS 11
+  # and later.
+  macos:
+    needs: tag
+    if: needs.tag.outputs.tag != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runs-on: macos-15, target: aarch64-apple-darwin, asset: theater-repl-darwin-aarch64 }
+          - { runs-on: macos-15, target: x86_64-apple-darwin, asset: theater-repl-darwin-x86_64, run: "arch -x86_64" }
+    runs-on: ${{ matrix.runs-on }}
+    env:
+      TARGET: ${{ matrix.target }}
+      ASSET: ${{ matrix.asset }}
+      TAG: ${{ needs.tag.outputs.tag }}
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+
+      - name: cmake (aws-lc-sys)
+        run: command -v cmake || brew install cmake
+
+      # the same binaryen the Linux build uses, from the flake (it builds for darwin too)
+      - uses: DeterminateSystems/nix-installer-action@main
+      - name: wasm-merge (binaryen, from the flake)
+        run: echo "$(nix build .#binaryen --no-link --print-out-paths)/bin" >> "$GITHUB_PATH"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+          workspaces: |
+            .
+            wisp/actor/legacy-host
+
+      - name: Build theater-repl
+        working-directory: wisp/actor/legacy-host
+        env:
+          THEATER_REPL_VERSION: ${{ env.TAG }}
+        run: cargo build --release --target "$TARGET"
+
+      - name: Rosetta (to run the x86_64 binary)
+        if: matrix.run != ''
+        run: arch -x86_64 /usr/bin/true 2>/dev/null || softwareupdate --install-rosetta --agree-to-license
+
+      # signed ad hoc, as an arm64 Mac requires (the linker does it for arm64 only), and
+      # not stripped afterwards, which would undo it
+      - name: Stage asset
+        env:
+          RUN: ${{ matrix.run }}
+        run: |
+          mkdir dist
+          install -m755 "wisp/actor/legacy-host/target/$TARGET/release/theater-repl" "dist/$ASSET"
+          cd dist
+          file "$ASSET"
+          codesign --force --sign - "$ASSET"
+          codesign -v "$ASSET"
+          otool -L "$ASSET"
+          # nothing outside the system's own libraries (a Homebrew or nix dylib would be
+          # missing on another Mac)
+          if otool -L "$ASSET" | tail -n +2 | awk '{print $1}' | grep -v -E '^(/usr/lib/|/System/Library/)'; then
+            echo "::error::$ASSET links a library outside the system"; exit 1
+          fi
+          $RUN "./$ASSET" --help
+          $RUN "./$ASSET" version | grep -F "$TAG"
+          shasum -a 256 "$ASSET" > "$ASSET.sha256"
+          cat "$ASSET.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ASSET }}
+          path: dist/
+          if-no-files-found: error
+
+  # Last, so a failed build leaves no tag behind. This creates the tag. gh uploads the
+  # assets to a draft and then publishes it, which immutable releases require (assets
+  # can't be added to a published release).
+  publish:
+    needs: [tag, linux-x86_64, macos]
+    if: github.event_name == 'workflow_run' && needs.tag.outputs.tag != ''
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
       - name: Publish the release
-        if: steps.tag.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.tag.outputs.tag }}
+          TAG: ${{ needs.tag.outputs.tag }}
+        working-directory: dist
         run: |
+          ls -l
+          sha256sum -c ./*.sha256
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "$TAG" \
             --notes "theater-repl $TAG, built from $SHA." \
-            theater-repl-linux-x86_64 theater-repl-linux-x86_64.sha256
+            theater-repl-linux-x86_64 theater-repl-linux-x86_64.sha256 \
+            theater-repl-darwin-aarch64 theater-repl-darwin-aarch64.sha256 \
+            theater-repl-darwin-x86_64 theater-repl-darwin-x86_64.sha256
