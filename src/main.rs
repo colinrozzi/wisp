@@ -4,12 +4,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
-use wasmtime::{
-    Engine, Instance, Module, Store,
-    component::{Component, Linker, Type, Val, types::ComponentItem},
-};
+use wasmtime::{Engine, Instance, Module, Store};
 
 use crate::compiler::CompileArtifacts;
+
+mod run;
 
 #[derive(Parser)]
 #[command(
@@ -59,7 +58,7 @@ enum Command {
         #[arg(long, value_name = "NAME", default_value = "main")]
         entry: String,
     },
-    /// Run a function exported from a compiled WebAssembly package (component model).
+    /// Call a function exported from a compiled package, and print its result.
     Run {
         /// Path to the wasm package produced by `granite compile`.
         #[arg(value_name = "WASM")]
@@ -67,14 +66,16 @@ enum Command {
         /// Name of the exported function to invoke.
         #[arg(value_name = "FUNC")]
         func: String,
-        /// Integer arguments to pass to the function.
-        #[arg(value_name = "ARGS")]
+        /// Its arguments: numbers, true/false, and strings, read by the types the
+        /// function declares. After `--`, a string may start with `-`.
+        #[arg(value_name = "ARGS", allow_negative_numbers = true)]
         args: Vec<String>,
         /// Dependencies to satisfy imports, in the form `module=path.wasm`.
         #[arg(long = "dep", value_name = "MOD=PATH")]
         dep: Vec<String>,
     },
-    /// Run a function from a raw WebAssembly module (not component).
+    /// Run a function from any core WebAssembly module, with raw i32 arguments (`run`
+    /// is the one for compiled packages).
     RunModule {
         /// Path to the wasm module.
         #[arg(value_name = "WASM")]
@@ -131,7 +132,7 @@ fn run(cli: Cli) -> Result<()> {
             func,
             args,
             dep,
-        } => run_package(&package, &func, &args, &dep)?,
+        } => run::run_package(&package, &func, &args, &dep)?,
         Command::RunModule {
             module,
             func,
@@ -228,123 +229,6 @@ fn print_artifacts(artifacts: &CompileArtifacts) {
     }
 }
 
-fn run_package(package_path: &Path, func: &str, args: &[String], deps: &[String]) -> Result<()> {
-    let engine = Engine::default();
-    let component = Component::from_file(&engine, package_path)
-        .with_context(|| format!("failed to load package {}", package_path.display()))?;
-    let mut store = Store::new(&engine, ());
-    let mut linker = Linker::new(&engine);
-
-    for dep in deps {
-        let (module, path) = parse_dep_arg(dep)?;
-        let dep_component = Component::from_file(&engine, &path)
-            .with_context(|| format!("failed to load dependency {}", path.display()))?;
-        let dep_instance = Linker::new(&engine)
-            .instantiate(&mut store, &dep_component)
-            .with_context(|| format!("failed to instantiate dependency {}", path.display()))?;
-
-        let mut ns = linker
-            .instance(&module)
-            .with_context(|| format!("failed to create namespace '{}'", module))?;
-
-        for (name, item) in dep_component.component_type().exports(&engine) {
-            if matches!(item, ComponentItem::ComponentFunc(_)) {
-                let func_ref = dep_instance
-                    .get_func(&mut store, name)
-                    .with_context(|| format!("dependency export '{}' not found", name))?;
-                let func_clone = func_ref;
-                ns.func_new(name, move |mut cx, params, results| {
-                    func_clone.call(&mut cx, params, results)
-                })
-                .with_context(|| format!("failed to wire dependency export '{}'", name))?;
-            }
-        }
-    }
-
-    let instance = linker
-        .instantiate(&mut store, &component)
-        .context("failed to instantiate package")?;
-    let func_ref = instance
-        .get_func(&mut store, func)
-        .with_context(|| format!("export '{}' not found", func))?;
-    let param_types = func_ref.params(&store);
-    if param_types.len() != args.len() {
-        bail!(
-            "function '{}' expects {} arguments but {} were provided",
-            func,
-            param_types.len(),
-            args.len()
-        );
-    }
-    let params = encode_params(&param_types, args, func)?;
-    let result_types = func_ref.results(&store);
-    if result_types.len() > 1 {
-        bail!("functions with more than one result are not supported yet");
-    }
-    let mut results = vec![Val::Bool(false); result_types.len()];
-    func_ref
-        .call(&mut store, &params, &mut results)
-        .with_context(|| format!("failed to invoke '{}'", func))?;
-    func_ref
-        .post_return(&mut store)
-        .context("failed to complete package call cleanup")?;
-
-    if let Some((ty, value)) = result_types.into_vec().into_iter().zip(results).next() {
-        match (ty, value) {
-            (Type::S32, Val::S32(n)) => println!("{}", n),
-            (Type::S64, Val::S64(n)) => println!("{}", n),
-            (Type::Float32, Val::Float32(n)) => println!("{}", n),
-            (Type::Float64, Val::Float64(n)) => println!("{}", n),
-            (other_ty, other_val) => bail!(
-                "unsupported return combination {:?} / {:?} from '{}'",
-                other_ty,
-                other_val,
-                func
-            ),
-        }
-    }
-
-    Ok(())
-}
-
-fn encode_params(param_types: &[Type], args: &[String], func: &str) -> Result<Vec<Val>> {
-    let mut params = Vec::with_capacity(args.len());
-    for (ty, raw) in param_types.iter().zip(args.iter()) {
-        match ty {
-            Type::S32 => {
-                let parsed: i32 = raw
-                    .parse()
-                    .with_context(|| format!("expected s32 arg, got '{}'", raw))?;
-                params.push(Val::S32(parsed));
-            }
-            Type::S64 => {
-                let parsed: i64 = raw
-                    .parse()
-                    .with_context(|| format!("expected s64 arg, got '{}'", raw))?;
-                params.push(Val::S64(parsed));
-            }
-            Type::Float32 => {
-                let parsed: f32 = raw
-                    .parse()
-                    .with_context(|| format!("expected f32 arg, got '{}'", raw))?;
-                params.push(Val::Float32(parsed));
-            }
-            Type::Float64 => {
-                let parsed: f64 = raw
-                    .parse()
-                    .with_context(|| format!("expected f64 arg, got '{}'", raw))?;
-                params.push(Val::Float64(parsed));
-            }
-            other => bail!(
-                "unsupported parameter type {:?} encountered while calling '{}'",
-                other,
-                func
-            ),
-        }
-    }
-    Ok(params)
-}
-
 fn parse_dep_arg(dep: &str) -> Result<(String, PathBuf)> {
     let (module, path) = dep
         .split_once('=')
@@ -358,13 +242,8 @@ fn parse_dep_arg(dep: &str) -> Result<(String, PathBuf)> {
     Ok((module.to_string(), PathBuf::from(path)))
 }
 
-fn run_module(
-    module_path: &Path,
-    func: &str,
-    args: &[i32],
-    input: Option<&str>,
-    deps: &[String],
-) -> Result<()> {
+/// Load a core module and satisfy its imports from `deps` (`module=path.wasm`).
+fn instantiate(module_path: &Path, deps: &[String]) -> Result<(Store<()>, Instance)> {
     let mut config = wasmtime::Config::new();
     config.wasm_tail_call(true);
     let engine = Engine::new(&config)?;
@@ -394,10 +273,7 @@ fn run_module(
         let func_name = import.name().to_string();
         let dep_instance = *dep_instances.get(&dep_name).ok_or_else(|| {
             anyhow!(
-                "missing dependency '{}' for import '{}.{}'",
-                dep_name,
-                dep_name,
-                func_name
+                "it imports '{func_name}' from '{dep_name}': pass --dep {dep_name}=<path to its .wasm>"
             )
         })?;
 
@@ -585,6 +461,82 @@ fn run_module(
 
     let instance =
         Instance::new(&mut store, &module, &imports).context("failed to instantiate module")?;
+    Ok((store, instance))
+}
+
+/// Two zeroed i32 slots in the module's memory, for a callee to write its output's
+/// address and length into.
+fn slots(store: &mut Store<()>, instance: &Instance) -> Result<i32> {
+    let slots = guest_alloc(store, instance, 8)?;
+    guest_memory(store, instance)?.write(store, slots as usize, &[0u8; 8])?;
+    Ok(slots)
+}
+
+/// The bytes the slots at `slots` point to.
+fn read_slots(store: &mut Store<()>, instance: &Instance, slots: i32) -> Result<Vec<u8>> {
+    let memory = guest_memory(store, instance)?;
+    let mut ptr_buf = [0u8; 4];
+    let mut len_buf = [0u8; 4];
+    memory.read(&*store, slots as usize, &mut ptr_buf)?;
+    memory.read(&*store, (slots + 4) as usize, &mut len_buf)?;
+    let start = u32::from_le_bytes(ptr_buf) as usize;
+    let len = u32::from_le_bytes(len_buf) as usize;
+    let bytes = start
+        .checked_add(len)
+        .and_then(|end| memory.data(&*store).get(start..end))
+        .context("the module's output is outside its memory")?;
+    Ok(bytes.to_vec())
+}
+
+fn guest_memory(store: &mut Store<()>, instance: &Instance) -> Result<wasmtime::Memory> {
+    instance
+        .get_memory(store, "memory")
+        .context("module has no memory export")
+}
+
+fn guest_alloc(store: &mut Store<()>, instance: &Instance, size: i32) -> Result<i32> {
+    instance
+        .get_typed_func::<i32, i32>(&mut *store, "__pack_alloc")
+        .context("module has no __pack_alloc export")?
+        .call(store, size)
+}
+
+/// Call an export by the Pack ABI: `input` in, its result out.
+fn call_pack(
+    store: &mut Store<()>,
+    instance: &Instance,
+    func: &str,
+    input: &pack::abi::Value,
+) -> Result<pack::abi::Value> {
+    let export = instance
+        .get_typed_func::<(i32, i32, i32, i32), i32>(&mut *store, func)
+        .with_context(|| format!("export '{func}' not found"))?;
+    let in_bytes = pack::encode(input).context("failed to encode the input")?;
+    let in_ptr = guest_alloc(store, instance, in_bytes.len() as i32)?;
+    guest_memory(store, instance)?.write(&mut *store, in_ptr as usize, &in_bytes)?;
+    let slots = slots(store, instance)?;
+
+    let status = export
+        .call(
+            &mut *store,
+            (in_ptr, in_bytes.len() as i32, slots, slots + 4),
+        )
+        .with_context(|| format!("failed to invoke '{func}'"))?;
+    if status != 0 {
+        bail!("function '{func}' returned error status {status}");
+    }
+    pack::decode(&read_slots(store, instance, slots)?)
+        .with_context(|| format!("failed to decode CGRF result from '{func}'"))
+}
+
+fn run_module(
+    module_path: &Path,
+    func: &str,
+    args: &[i32],
+    input: Option<&str>,
+    deps: &[String],
+) -> Result<()> {
+    let (mut store, instance) = instantiate(module_path, deps)?;
     let func_ref = instance
         .get_func(&mut store, func)
         .with_context(|| format!("export '{}' not found", func))?;
@@ -594,70 +546,11 @@ fn run_module(
 
     // Check if this is a Pack ABI function (4 params: in_ptr, in_len, out_ptr_ptr, out_len_ptr)
     if num_params == 4 && args.is_empty() {
-        let memory = instance
-            .get_memory(&mut store, "memory")
-            .context("module has no memory export")?;
-        let pack_alloc = instance
-            .get_func(&mut store, "__pack_alloc")
-            .context("module has no __pack_alloc export")?;
-
-        // Encode input as CGRF
-        let in_bytes = if let Some(input_str) = input {
-            pack::encode(&pack::abi::Value::String(input_str.to_string()))
-                .context("failed to encode input string")?
-        } else {
-            pack::encode(&pack::abi::Value::Tuple(vec![]))
-                .context("failed to encode empty input")?
+        let input = match input {
+            Some(s) => pack::abi::Value::String(s.to_string()),
+            None => pack::abi::Value::Tuple(vec![]),
         };
-
-        // Allocate input buffer in module's memory
-        let mut alloc_result = [wasmtime::Val::I32(0)];
-        pack_alloc.call(
-            &mut store,
-            &[wasmtime::Val::I32(in_bytes.len() as i32)],
-            &mut alloc_result,
-        )?;
-        let in_ptr = alloc_result[0].unwrap_i32();
-        memory.write(&mut store, in_ptr as usize, &in_bytes)?;
-
-        // Allocate slots for output pointer and length
-        pack_alloc.call(&mut store, &[wasmtime::Val::I32(8)], &mut alloc_result)?;
-        let slots_ptr = alloc_result[0].unwrap_i32();
-        memory.write(&mut store, slots_ptr as usize, &[0u8; 8])?;
-
-        let params = vec![
-            wasmtime::Val::I32(in_ptr),
-            wasmtime::Val::I32(in_bytes.len() as i32),
-            wasmtime::Val::I32(slots_ptr),     // out_ptr_ptr
-            wasmtime::Val::I32(slots_ptr + 4), // out_len_ptr
-        ];
-        let mut results = vec![wasmtime::Val::I32(0)];
-
-        func_ref
-            .call(&mut store, &params, &mut results)
-            .with_context(|| format!("failed to invoke '{}'", func))?;
-
-        let status = results[0].unwrap_i32();
-        if status != 0 {
-            bail!("function '{}' returned error status {}", func, status);
-        }
-
-        // Read output pointer and length from the slots
-        let mut ptr_buf = [0u8; 4];
-        let mut len_buf = [0u8; 4];
-        memory.read(&store, slots_ptr as usize, &mut ptr_buf)?;
-        memory.read(&store, (slots_ptr + 4) as usize, &mut len_buf)?;
-        let out_ptr = i32::from_le_bytes(ptr_buf) as usize;
-        let out_len = i32::from_le_bytes(len_buf) as usize;
-
-        // Read and decode the CGRF result
-        let mut out_buf = vec![0u8; out_len];
-        memory.read(&store, out_ptr, &mut out_buf)?;
-
-        let value = pack::decode(&out_buf)
-            .with_context(|| format!("failed to decode CGRF result from '{}'", func))?;
-
-        match value {
+        match call_pack(&mut store, &instance, func, &input)? {
             pack::abi::Value::S32(n) => println!("{}", n),
             pack::abi::Value::S64(n) => println!("{}", n),
             pack::abi::Value::F32(n) => println!("{}", n),

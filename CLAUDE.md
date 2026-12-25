@@ -65,7 +65,8 @@ cargo run -- compile <source.wisp> --emit-wat --emit-pact   # also write readabl
 # nullary entry (default `main`). Imported calls hit a built-in stdio host.
 cargo run -- eval <source.wisp> [--entry NAME]
 
-# Run an exported function from a compiled package
+# Call an exported function of a compiled package; arguments (numbers, bools, strings)
+# are read by the types it declares
 cargo run -- run <package.wasm> <function-name> <args...> [--dep <module>=<dep.wasm>]
 
 # Granite's host-side typed REPL
@@ -95,7 +96,8 @@ Lisp — `(define f (lambda (x) (+ x 2)))` → `#<closure>`).
 ### Pipeline
 
 `src/main.rs` is the CLI (`compile`, `eval`, `run`, `run-module` subcommands) and the
-wasmtime runtime for `run`.
+wasmtime runtime under the last two; `src/run.rs` is `run`, which reads the interface
+embedded in the module to convert arguments and results.
 
 `src/compiler/` is the pipeline, one file per stage (each submodule does
 `use super::*` and keeps items `pub(crate)`):
