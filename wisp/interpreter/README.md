@@ -241,15 +241,15 @@ the same value as `(ok s32 (tuple) 1)`. A function declared to return
 `ok`, `err`, `some` and `none` are forms, not functions: `(map ok xs)` does
 not work; wrap them in a lambda.
 
-`list-push` mutates a typed list and returns it, matching compiled Wisp. Aliases,
-closures, and containers holding that list observe the update. Both operands
-are evaluated before the push; type checks complete before that push mutates the
-list. Earlier successful side effects remain if a later operation fails.
+`list-push` returns a list with the value added and leaves its argument unchanged, as
+in Granite: other names, closures and containers holding the old list don't see the
+new value, so use the result. The value is checked against the list's element type
+first. To change a container in place, use a vector or a hash map (below).
 `list-get` checks its s32 index and reports out-of-bounds access as a diagnostic.
 The Lisp `list`/`cons`/`car`/`cdr` operations remain separate from typed lists.
 Typed lists display as `#<list TYPE (...)>`; this is a display format, not source
-syntax. Recursive printing stops at depth 64 with `#<depth-limit>`, allowing
-cyclic records and lists to be inspected without unbounded recursion.
+syntax. Recursive printing stops at depth 64 with `#<depth-limit>`, so a vector or
+map that holds itself can be printed.
 
 ## Vectors and hash maps
 
@@ -335,7 +335,7 @@ assignment before evaluating its expression. Duplicate declarations are errors.
 (next)                              ; 2
 (global $items (list s32) mut 0)
 (global.set $items (list-new s32))
-(list-push (global.get $items) 42)
+(global.set $items (list-push (global.get $items) 42)) ; #<list s32 (42)>
 ```
 
 Numeric initializers convert to the declared scalar type. Other types accept only
@@ -554,17 +554,18 @@ includes, and evaluating forms remain in Wisp. The local host implements these
 imports and bounds file reads.
 
 ```sh
-cargo run -- compile interpreter/evaluator.wisp target/interpreter/evaluator
+cargo run -- compile wisp/interpreter/evaluator.wisp target/interpreter/evaluator
 ```
 
 This is a feasibility implementation, not full compiled-Wisp parity: resource
-handles, general imports, raw memory access, byte/string conversion operations,
-and Theater RPC built-ins are not implemented yet. Type checks
+handles, general imports and raw memory access are not implemented. Type checks
 run during evaluation; unexecuted branches and function bodies are not checked.
 `export` accepts compiled source declarations; interpreted functions remain inside
 the session rather than becoming new Wasm exports.
-There is no garbage collection; the existing bump allocator
-retains allocations until the session is discarded. Interactive inputs are limited
+Memory is reference counted: a value is freed when its last reference goes, so a
+session keeps only what its definitions, globals and closures still hold. The one leak
+is a cycle, which only a vector or map that holds itself, directly or through a
+closure, can make (see [Memory](../../README.md#memory)). Interactive inputs are limited
 to 4096 bytes; files to 64 KiB each, with at most 256 files and 1 MiB of source per
 load graph. Include nesting and reader nesting are limited to 64, evaluator
 nesting to 4096 (non-tail levels; tail calls run flat), and each evaluation or handler call to 1,000,000 steps. `(step-limit)` returns
@@ -594,7 +595,7 @@ Wasm. Reader/printer tests cover rounding boundaries, subnormals, signed zero,
 non-finite values, and samples across binary exponents. A shared float fixture
 also runs through both compilers.
 Compound-operation fixtures compare nested containers, option/result matching,
-tuple arguments, aliases, and nested list mutations across all three paths.
+tuple arguments, aliases, and nested list pushes across all three paths.
 Structured outputs are also compared with the Rust compiler's CGRF values.
 Globals are compared across all three paths using declarations without a colon;
 the self-hosted compiler does not currently parse the optional colon there.

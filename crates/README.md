@@ -2,7 +2,7 @@
 
 This directory contains a separate Cargo workspace for legacy Theater
 integrations. The current interpreter actor lives in
-[`actors/wisp-repl`](../actors/wisp-repl/README.md), with its own workspace. The
+[`wisp/actor`](../wisp/actor/README.md), with its own workspace. The
 compiler and Rust-backed REPL live in the root workspace and can be built and
 tested without resolving Theater dependencies.
 
@@ -26,8 +26,9 @@ next local actor/RPC acceptance checks.
 
 For new interpreter actor work, the root flake pins current upstream Theater:
 `nix develop .#theater` adds its CLI, and `nix run .#theater -- --help` runs it
-directly. The [interpreter actor](../actors/wisp-repl/README.md) now builds against
-that same Theater revision. This does not update the legacy Cargo dependencies.
+directly. The [interpreter actor](../wisp/actor/README.md)'s daemon pins its own
+Theater revision, in `wisp/actor/legacy-host/Cargo.toml`. Neither updates the legacy
+Cargo dependencies here.
 
 After aligning dependencies, select this workspace explicitly:
 
