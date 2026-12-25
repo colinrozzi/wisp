@@ -10,27 +10,18 @@ fn session() -> Interpreter {
     static IMAGE: OnceLock<InterpreterImage> = OnceLock::new();
     let image = IMAGE.get_or_init(|| {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        // Compiling the evaluator recurses per expression node and exceeds the
-        // default 2 MiB test stack, so build it on a large stack.
-        let package = std::thread::scope(|s| {
-            std::thread::Builder::new()
-                .stack_size(1 << 30)
-                .spawn_scoped(s, || {
-                    compiler::compile(
-                        &root.join("wisp/interpreter/evaluator.wisp"),
-                        &root.join(format!(
-                            "target/interpreter-tests/{}/evaluator",
-                            std::process::id()
-                        )),
-                        compiler::EmitOptions::default(),
-                    )
-                    .unwrap()
-                    .wasm
-                })
-                .expect("spawn big-stack compile thread")
-                .join()
-                .expect("big-stack compile thread panicked")
-        });
+        // On this test thread's default 2 MiB stack, as a library caller would:
+        // compile brings its own stack (examples/interpreter.rs aborted without it).
+        let package = compiler::compile(
+            &root.join("wisp/interpreter/evaluator.wisp"),
+            &root.join(format!(
+                "target/interpreter-tests/{}/evaluator",
+                std::process::id()
+            )),
+            compiler::EmitOptions::default(),
+        )
+        .unwrap()
+        .wasm;
         InterpreterImage::load(package).unwrap()
     });
     image.session().unwrap()
@@ -1517,4 +1508,59 @@ fn test_interpreter_contract_out_passes_on() {
         "(copy 1)",
         "error: echo: main passed s32 where string was promised (argument 1)",
     );
+}
+
+// The local host has no Theater. Its verbs, which (help) lists, answer an ordinary
+// error rather than a wasm backtrace, and the standard library still loads.
+#[test]
+fn test_interpreter_theater_verbs_answer_plain_errors() {
+    let mut s = session();
+    for (source, import) in [
+        ("(log \"hi\")", "theater:simple/self log"),
+        ("(self)", "theater:simple/self self"),
+        ("(now)", "theater:simple/timer now"),
+        (
+            "(fs-read \"notes.txt\")",
+            "theater:simple/filesystem read-file",
+        ),
+        ("(describe \"x\")", "theater:simple/rpc describe"),
+        ("(call \"x\" \"f\")", "theater:simple/rpc call"),
+    ] {
+        eval(
+            &mut s,
+            source,
+            &format!(
+                "(err (tuple) string \"{import} is not available in the local interpreter: it needs the theater-repl daemon\")"
+            ),
+        );
+    }
+    eval(
+        &mut s,
+        "(require gone \"no/such.wisp\")",
+        "error: cannot load module gone: cannot read source: no/such.wisp",
+    );
+}
+
+#[test]
+fn test_interpreter_requires_the_standard_library() {
+    let mut s = session();
+    s.evaluate("(require list \"std/list.wisp\")").unwrap();
+    eval(&mut s, "(map (lambda (x) (* x x)) (list 1 2 3))", "(1 4 9)");
+    s.evaluate("(require str \"std/str.wisp\")").unwrap();
+    s.evaluate("(require result \"std/result.wisp\")").unwrap();
+    eval(&mut s, "(is-ok (ok 1))", "1");
+}
+
+// A module function that calls a missing verb returns to the caller's scope: a trap
+// used to strand the session in the module, without its own definitions.
+#[test]
+fn test_interpreter_missing_verb_in_a_module_keeps_the_session() {
+    let mut s = session();
+    eval(&mut s, "(define mine 7)", "7");
+    s.evaluate("(module m (provide note) (define note (lambda (x) (begin (log x) (self) x))))")
+        .unwrap();
+    s.evaluate("(require m)").unwrap();
+    eval(&mut s, "(note 5)", "error: log expects a string message");
+    eval(&mut s, "(note \"a\")", "\"a\"");
+    eval(&mut s, "mine", "7");
 }
