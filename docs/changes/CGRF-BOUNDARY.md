@@ -33,7 +33,7 @@ unless the input is:
   count, `(list u8)`/`(list s32)`/... as Pack's packed arrays, strings as
   UTF-8. Names (record, variant, field, case) must be UTF-8 but aren't
   compared: the decoders go by position and tag. Nesting stops at 512, which
-  only recursive types can reach;
+  only recursive variants can reach;
 - a single argument may come bare or as a one-element tuple, as before.
 
 Then **every read the decoder makes is checked** against the input
@@ -48,7 +48,26 @@ checked reads, and a read outside the result buffer traps
 its interfaces are hash-checked against the module's imports at load, and a
 typed import has no error to return.
 
+## Which types cross
+
+Every type has a codec in both directions, or is refused when compiling
+(`codec_levels` in cgrf_validate.rs):
+
+- **Variants** encode and decode through one function each
+  (`src/compiler/cgrf_variant.rs`), so a variant may contain itself. The rest of
+  the codec is generated in line, unrolled over the type.
+- **Lists of fixed-width elements** (`bool` and every numeric type) are Pack's
+  packed arrays; Pack refuses them as List nodes.
+- **Refused:** a type nested past 128 levels; a record that contains itself other
+  than through a variant; a resource or capability; an `any` inside another type
+  or among several parameters. An import with such a type is refused only if it
+  is called by name: `raw-invoke` passes CGRF as it is, and the declaration still
+  goes into the metadata.
+
 ## Tested
+
+`cargo test --test export_types`: each type, bare and inside a list, option, result
+and tuple, goes in and comes back through an export, on the debug heap.
 
 `cargo test --test contract_boundary`:
 
@@ -65,11 +84,6 @@ Cost: a one-export package is 6.5 KB; the interpreter actor grew about 4 KB.
 
 ## Not covered here
 
-- **Returning a record from an export** encodes zero nodes today. That's an
-  encoder bug, fixed separately. The fixture's record export answers with a
-  field instead.
-- **A single `u64` parameter** still decodes truncated to 32 bits (codegen's
-  `generate_cgrf_decode_param` has no u64 arm).
 - **The host checking a call against the callee's types.** Theater's rpc
   handler passes the caller's `Value` to the callee unchecked
   (theater-handler-rpc lib.rs; packr-core `call_with_value` encodes whatever

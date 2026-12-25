@@ -689,8 +689,8 @@ language docs.
 - `string-to-bytes` and `string-from-bytes` (1904-2003) use a `[len][bytes]` layout
   that is not the list layout, and `string-from-bytes` reads bytes from the `cap` field.
   Nothing uses them yet.
-- A `u64` payload in `some`/`ok`/`err`, and a `u64` list element, are written with
-  `i32.store` (upper half lost).
+- ~~A `u64` payload in `some`/`ok`/`err`, and a `u64` list element, are written with
+  `i32.store` (upper half lost).~~ Fixed: they are stored at their own width.
 - ~~The export output buffer is a fixed 16 KiB for most types, and the encoder cursor is
   not checked; the import argument buffer is a fixed 4 or 16 KiB, also unchecked.~~
   Fixed (#89): the CGRF encoder calls `$__buf_reserve` before each write, which
@@ -699,8 +699,9 @@ language docs.
   `enc-bound` before it encodes.
 - ~~The import wrappers ignore the host's ownership status (4534, 1704).~~ Fixed in
   stage 2 (#90).
-- The recursive CGRF encoder and decoder have `TODO` arms for records, variants and
-  `any` (5554, 6094).
+- ~~The recursive CGRF encoder and decoder have `TODO` arms for records, variants and
+  `any` (5554, 6094).~~ Fixed: records and variants have codecs, and a nested `any` is
+  refused when compiling (docs/changes/CGRF-BOUNDARY.md).
 - ~~The legacy `generate_wat` starts the heap at 0, on top of user data segments, and
   its ABI wrapper allocates 4 bytes for a record parameter and writes all its fields.~~
   `generate_wat` is retired (stage 6).
@@ -748,4 +749,4 @@ language docs.
   directly; options, results and records are not covered.
 - The self-hosted compiler has the header and growth but no free lists and no RC
   (ticket 0029, with a size estimate).
-- `string-to-bytes`/`string-from-bytes` layouts and `u64` payload stores (§8).
+- `string-to-bytes`/`string-from-bytes` layouts (§8).

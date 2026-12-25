@@ -59,27 +59,35 @@ pub(crate) fn type_check(
     }
     // What crosses a package boundary must fit the generated codec.
     for export in &prog.exports {
-        if let Some(func) = prog.functions.iter().find(|f| f.name == export.func_name) {
-            for ty in func.params.iter().map(|p| &p.ty).chain([&func.return_type]) {
-                if let Err(why) = cgrf_validate::check_boundary_type(ty, &records_map) {
-                    bail!("export '{}': {}", export.export_name, why);
-                }
-            }
+        if let Some(func) = prog.functions.iter().find(|f| f.name == export.func_name)
+            && let Err(why) = cgrf_validate::check_export(func, &records_map, &variants_map)
+        {
+            bail!("export '{}': {}", export.export_name, why);
         }
     }
+    // An import's types matter to a call by name; raw-invoke passes CGRF as it is.
+    let mut called = HashSet::new();
+    for func in &prog.functions {
+        collect_called(&func.body, &mut called);
+    }
     for import in &prog.imports {
-        for ty in import
-            .params
-            .iter()
-            .map(|p| &p.ty)
-            .chain([&import.return_type])
+        if called.contains(import.name.as_str())
+            && let Err(why) = cgrf_validate::check_import(import, &records_map, &variants_map)
         {
-            if let Err(why) = cgrf_validate::check_boundary_type(ty, &records_map) {
-                bail!("import '{}': {}", import.name, why);
-            }
+            bail!("import '{}': {}", import.name, why);
         }
     }
     Ok(())
+}
+
+/// The names of the functions `e` calls.
+fn collect_called<'a>(e: &'a Expr, called: &mut HashSet<&'a str>) {
+    if let Expr::Call { name, .. } = e {
+        called.insert(name);
+    }
+    for child in expr_children(e) {
+        collect_called(child, called);
+    }
 }
 
 /// The direct sub-expressions of an expression. Exhaustive so that adding a new

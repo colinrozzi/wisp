@@ -8,6 +8,7 @@ use wat::parse_str;
 mod tokenizer;
 pub(crate) use tokenizer::*;
 mod cgrf_validate;
+mod cgrf_variant;
 mod codegen;
 use codegen::*;
 mod heap;

@@ -18,6 +18,11 @@ impl Guest {
     pub fn new(module: &Module) -> Self {
         let mut store = Store::new(module.engine(), ());
         let instance = Instance::new(&mut store, module, &[]).unwrap();
+        Self::from_instance(store, instance)
+    }
+
+    /// Over an instance the test linked itself, with host functions.
+    pub fn from_instance(mut store: Store<()>, instance: Instance) -> Self {
         let memory = instance.get_memory(&mut store, "memory").unwrap();
         Self {
             store,
