@@ -116,7 +116,7 @@ pub(crate) fn gen_expr(
             }
             let result_ty = expr_type(then_branch, env, signatures, globals, records, variants);
             let branch_drops = rc_branch_drops(&[then_branch, else_branch], &[&[], &[]]);
-            out.push_str(&format!("{}(if (result {})\n", pad, wat_type(&result_ty)));
+            out.push_str(&format!("{}(if {}\n", pad, emit_wat_result(&result_ty)));
             out.push_str(&format!("{}  (then\n", pad));
             emit_drop_names(out, &format!("{pad}    "), env, &branch_drops[0]);
             gen_expr(
@@ -610,11 +610,7 @@ pub(crate) fn gen_expr(
 
                         let is_last = i == num_cases - 1;
                         if !is_last || num_cases > 1 {
-                            out.push_str(&format!(
-                                "{}(if (result {})\n",
-                                pad,
-                                wat_type(&result_ty)
-                            ));
+                            out.push_str(&format!("{}(if {}\n", pad, emit_wat_result(&result_ty)));
                             out.push_str(&format!("{}  (then\n", pad));
                         }
 
@@ -747,11 +743,7 @@ pub(crate) fn gen_expr(
 
                         let is_last = i == num_cases - 1;
                         if !is_last || num_cases > 1 {
-                            out.push_str(&format!(
-                                "{}(if (result {})\n",
-                                pad,
-                                wat_type(&result_ty)
-                            ));
+                            out.push_str(&format!("{}(if {}\n", pad, emit_wat_result(&result_ty)));
                             out.push_str(&format!("{}  (then\n", pad));
                         }
 
@@ -886,11 +878,7 @@ pub(crate) fn gen_expr(
                             }
                             out.push_str(&format!("{}i32.const {}\n", pad, case_idx));
                             out.push_str(&format!("{}i32.eq\n", pad));
-                            out.push_str(&format!(
-                                "{}(if (result {})\n",
-                                pad,
-                                wat_type(&result_ty)
-                            ));
+                            out.push_str(&format!("{}(if {}\n", pad, emit_wat_result(&result_ty)));
                             out.push_str(&format!("{}  (then\n", pad));
                         }
 
@@ -2670,7 +2658,7 @@ pub(crate) fn wat_type(ty: &Type) -> &'static str {
     }
 }
 
-/// Emit the (result ...) clause for a function, or nothing if unit type
+/// Emit the (result ...) clause for a function or a block, or nothing if unit type
 pub(crate) fn emit_wat_result(ty: &Type) -> String {
     if is_unit_type(ty) {
         String::new()

@@ -1,6 +1,6 @@
 use granite::compiler;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use wasmtime::{Config, Engine, Instance, Module, Store};
+use wasmtime::{Caller, Config, Engine, Instance, Linker, Module, Store};
 
 static TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -1001,4 +1001,108 @@ fn test_generic_variant_two_instantiations_coexist() {
            (unwrap-s64 (wrap (i64.const 8))))))
 "#;
     assert_eq!(compile_and_run(source), 50);
+}
+
+/// Compile a module exporting `test-func` over a unit host import `(note n)`, which
+/// returns nothing as theater's log does, run it, and return what it noted.
+fn run_noting(body: &str) -> Vec<i32> {
+    let source = format!(
+        r#"(import test:host/notes note ((n s32)) unit)
+        (variant shape (dot) (square s32) (rect s32 s32))
+        {body}"#
+    );
+    let test_id = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let temp_dir = std::env::temp_dir();
+    let source_path = temp_dir.join(format!("test_codegen_{}.wisp", test_id));
+    let out_base = temp_dir.join(format!("test_codegen_{}", test_id));
+    std::fs::write(&source_path, &source).expect("failed to write temp source");
+    run_big_stack(|| {
+        compiler::compile(&source_path, &out_base, compiler::EmitOptions::default())
+            .expect("failed to compile")
+    });
+    let wasm = std::fs::read(out_base.with_extension("wasm")).expect("failed to read wasm");
+
+    let mut config = Config::new();
+    config.wasm_tail_call(true);
+    let engine = Engine::new(&config).expect("failed to create engine");
+    let module =
+        Module::new(&engine, &wasm).unwrap_or_else(|e| panic!("invalid wasm: {e:?}\n{source}"));
+    let mut store = Store::new(&engine, Vec::new());
+    let mut linker = Linker::new(&engine);
+    linker
+        .func_wrap(
+            "test:host/notes",
+            "note",
+            |mut caller: Caller<'_, Vec<i32>>, ptr: i32, len: i32, out: i32, out_len: i32| -> i32 {
+                let memory = caller.get_export("memory").unwrap().into_memory().unwrap();
+                let mut args = vec![0u8; len as usize];
+                memory.read(&caller, ptr as usize, &mut args).unwrap();
+                match pack::decode(&args).expect("note's arguments decode") {
+                    pack::abi::Value::S32(n) => caller.data_mut().push(n),
+                    other => panic!("note got {other:?}"),
+                }
+                memory.write(&mut caller, out as usize, &[0; 4]).unwrap();
+                memory
+                    .write(&mut caller, out_len as usize, &[0; 4])
+                    .unwrap();
+                0
+            },
+        )
+        .unwrap();
+    let instance = linker.instantiate(&mut store, &module).unwrap();
+    let func = instance
+        .get_typed_func::<(i32, i32, i32, i32), i32>(&mut store, "test-func")
+        .unwrap();
+    func.call(&mut store, (0x1000, 0, 0x2000, 0x2004))
+        .expect("call failed");
+    store.into_data()
+}
+
+/// What the unit expression `expr` notes, both with a value after it and in tail
+/// position, where its arms are tail calls.
+fn noted(expr: &str) -> Vec<i32> {
+    let mid = run_noting(&format!(
+        "(export (fn test-func () s32 (begin {expr} (i32.const 1))))"
+    ));
+    let tail = run_noting(&format!(
+        "(fn tail () unit {expr}) (export (fn test-func () s32 (begin (tail) (i32.const 1))))"
+    ));
+    assert_eq!(mid, tail, "{expr}");
+    mid
+}
+
+#[test]
+fn if_with_unit_arms() {
+    assert_eq!(noted("(if (i32.eq 0 0) (note 1) (note 2))"), [1]);
+    assert_eq!(noted("(if (i32.eq 0 1) (note 1) (note 2))"), [2]);
+    assert_eq!(
+        noted("(if (i32.eq 0 1) (note 1) (if (i32.eq 0 0) (note 3) (note 4)))"),
+        [3]
+    );
+    assert_eq!(
+        noted("(let (u (if (i32.eq 0 0) (note 1) (note 2))) (note 5))"),
+        [1, 5]
+    );
+}
+
+#[test]
+fn match_with_unit_arms() {
+    // result, option and variant scrutinees each have their own code
+    let result = "((ok i) (note i)) ((err e) (note 2))";
+    assert_eq!(noted(&format!("(match (ok s32 string 7) {result})")), [7]);
+    assert_eq!(
+        noted(&format!("(match (err s32 string \"no\") {result})")),
+        [2]
+    );
+    let option = "((some i) (note i)) ((none) (note 2))";
+    assert_eq!(noted(&format!("(match (some s32 5) {option})")), [5]);
+    assert_eq!(noted(&format!("(match (none s32) {option})")), [2]);
+    let variant = "((dot) (note 1)) ((square a) (note a)) ((rect a b) (note b))";
+    assert_eq!(noted(&format!("(match (dot) {variant})")), [1]);
+    assert_eq!(noted(&format!("(match (rect 3 4) {variant})")), [4]);
+    // a wildcard as the last arm
+    assert_eq!(
+        noted("(match (square 6) ((dot) (note 1)) ((_) (note 9)))"),
+        [9]
+    );
 }
