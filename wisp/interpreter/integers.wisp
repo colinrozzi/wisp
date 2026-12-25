@@ -1,6 +1,10 @@
 ; Exact integer values and safe Wasm arithmetic. Memory instructions are excluded.
 (fn integer-type? ((name string)) s32
   (i32.or (string=? name "s32") (string=? name "s64")))
+; The unsigned casts. Not in numeric-type?, which also says what declarations accept.
+(fn unsigned-type? ((name string)) s32
+  (i32.or (i32.or (string=? name "u8") (string=? name "u16"))
+    (i32.or (string=? name "u32") (string=? name "u64"))))
 
 (fn resolve-integer ((n s64) (expected string)) value
   (if (string=? expected "u8") (checked-byte n)
@@ -122,19 +126,31 @@
       (value-case right
         ((u16-value b) (unsigned-op name (i64.extend_i32_u a) (i64.extend_i32_u b) 2 (i64.const 65535)))
         (else (mismatched-integers left right))))
+    ((byte-value a)
+      (value-case right
+        ((byte-value b) (unsigned-op name (i64.extend_i32_u a) (i64.extend_i32_u b) 3 (i64.const 255)))
+        (else (mismatched-integers left right))))
     (else (failure "expected integer arguments"))))
 
 (fn mismatched-integers ((left value) (right value)) value
   (failure (string-append "expected matching integer types, got "
     (string-append (operand-type-name left) (string-append " and " (string-append (operand-type-name right)
-      "; give a literal the type, like 1000u64, or cast with (s64 x)"))))))
+      (mismatch-advice (operand-type-name left) (operand-type-name right))))))))
+; A byte has no literal suffix, and is usually meant as a number of the other type.
+(fn mismatch-advice ((left string) (right string)) string
+  (if (string=? left "u8") (byte-advice right)
+    (if (string=? right "u8") (byte-advice left)
+      "; give a literal the type, like 1000u64, or cast with (s64 x)")))
+(fn byte-advice ((other string)) string
+  (string-append "; cast the byte with ("
+    (string-append (if (cast-type? other) other "s32") " x)")))
 (fn operand-type-name ((v value)) string
   (value-case v
     ((u16-value n) "u16")
     (else (let (ty (value-type v)) (if (failed? ty) "a non-number" (show ty))))))
 
 ; Unsigned arithmetic, done in 64 bits on zero-extended operands. A result wraps
-; to its width (MASK); KIND 0 is u64, 1 u32, 2 u16. Comparisons give s32 0/1.
+; to its width (MASK); KIND 0 is u64, 1 u32, 2 u16, 3 u8. Comparisons give s32 0/1.
 (fn unsigned-op ((name string) (a s64) (b s64) (kind s32) (mask s64)) value
   (if (string=? name "=") (integer (i64.eq a b))
     (if (string=? name "<") (integer (i64.lt_u a b))
@@ -149,7 +165,31 @@
 
 (fn unsigned-value ((kind s32) (n s64)) value
   (if (i32.eq kind 0) (u64-value n)
-    (if (i32.eq kind 1) (u32-value (i32.wrap_i64 n)) (u16-value (i32.wrap_i64 n)))))
+    (if (i32.eq kind 1) (u32-value (i32.wrap_i64 n))
+      (if (i32.eq kind 2) (u16-value (i32.wrap_i64 n)) (byte-value (i32.wrap_i64 n))))))
+
+; (u8 x), (u16 x), (u32 x), (u64 x): an integer keeps its low bits, as (s32 x) does;
+; a float truncates toward zero and must fit.
+(fn wrap-unsigned ((name string) (n s64)) value
+  (if (string=? name "u64") (unsigned-value 0 n)
+    (if (string=? name "u32") (unsigned-value 1 (i64.and n 4294967295))
+      (if (string=? name "u16") (unsigned-value 2 (i64.and n 65535)) (unsigned-value 3 (i64.and n 255))))))
+(fn float-to-unsigned ((name string) (n f64)) value
+  (let (limit (if (string=? name "u64") 18446744073709551616.0
+                (if (string=? name "u32") 4294967296.0 (if (string=? name "u16") 65536.0 256.0))))
+    (if (i32.and (f64.gt n -1.0) (f64.lt n limit)) (wrap-unsigned name (i64.trunc_f64_u n))
+      (failure "float-to-integer conversion out of range"))))
+(fn unsigned-cast ((name string) (v value)) value
+  (value-case v
+    ((integer n) (wrap-unsigned name (i64.extend_i32_s n)))
+    ((wide-integer n) (wrap-unsigned name n))
+    ((byte-value n) (wrap-unsigned name (i64.extend_i32_u n)))
+    ((u16-value n) (wrap-unsigned name (i64.extend_i32_u n)))
+    ((u32-value n) (wrap-unsigned name (i64.extend_i32_u n)))
+    ((u64-value n) (wrap-unsigned name n))
+    ((single n) (float-to-unsigned name (f64.promote_f32 n)))
+    ((double n) (float-to-unsigned name n))
+    (else (failure "expected numeric argument"))))
 
 (fn i64-primitive? ((name string)) s32
   (i32.or (string=? name "i64.const")

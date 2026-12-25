@@ -41,7 +41,7 @@
   (if (i32.eq (list-len items) 0) (nil)
     (let (name (symbol-name (list-get items 0)))
       (if (i32.and (i32.eq (list-len items) 2) (string=? name "list-new")) (unary-type "list" (list-get items 1))
-        (if (numeric-type? name) (symbol name)
+        (if (cast-type? name) (symbol name)
           (if (numeric-primitive? name) (primitive-result-type name)
             (if (if (i32.eq (list-len items) 3) (string=? (symbol-name (list-get items 1)) ":") 0) (list-get items 2)
               (let (callee (peek-value (list-get items 0) env))
@@ -91,6 +91,6 @@
 (fn operand-hint ((callee value) (expr value) (env (list binding)) (hint string)) string
   (value-case callee
     ((builtin name)
-      (if (i32.and (string=? hint "s32") (i32.and (numeric-primitive? name) (i32.eq (numeric-type? name) 0)))
+      (if (i32.and (string=? hint "s32") (i32.and (numeric-primitive? name) (i32.eq (cast-type? name) 0)))
         (if (string=? (symbol-name (peek-type expr env 0)) "u8") "u8" hint) hint))
     (else hint)))

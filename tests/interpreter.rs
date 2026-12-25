@@ -1241,6 +1241,134 @@ fn test_interpreter_unsigned_arithmetic_and_casts() {
 }
 
 #[test]
+fn test_interpreter_byte_arithmetic_and_casts() {
+    let mut s = session();
+    eval(&mut s, "(define a (car (string->bytes \"a\")))", "#<u8 97>");
+    for (source, expected) in [
+        // out of a byte
+        ("(s32 a)", "97"),
+        ("(s64 a)", "97s64"),
+        ("(f32 a)", "97f32"),
+        ("(f64 a)", "97f64"),
+        ("(s32 (car (string->bytes \"\\xFF\")))", "255"),
+        ("(+ (s32 a) 1)", "98"),
+        // bytes with bytes: unsigned, wrapping at 8 bits
+        ("(+ a (u8 1))", "#<u8 98>"),
+        ("(+ (u8 200) (u8 100))", "#<u8 44>"),
+        ("(- (u8 0) (u8 1))", "#<u8 255>"),
+        ("(* (u8 16) (u8 17))", "#<u8 16>"),
+        ("(/ (u8 200) (u8 3))", "#<u8 66>"),
+        ("(/ a (u8 0))", "error: division by zero"),
+        ("(+ (u8 1) (u8 2) (u8 3))", "#<u8 6>"),
+        ("(= a (u8 97))", "1"),
+        ("(< a (u8 200))", "1"),
+        ("(> a (u8 200))", "0"),
+        ("(<= a a)", "1"),
+        ("(>= (u8 1) a)", "0"),
+        // a byte with another type says how to convert it
+        (
+            "(+ a 1)",
+            "error: expected matching integer types, got u8 and s32; cast the byte with (s32 x)",
+        ),
+        (
+            "(= 97 a)",
+            "error: expected matching integer types, got s32 and u8; cast the byte with (s32 x)",
+        ),
+        (
+            "(+ 1u64 a)",
+            "error: expected matching integer types, got u64 and u8; cast the byte with (u64 x)",
+        ),
+        (
+            "(+ a \"x\")",
+            "error: expected matching integer types, got u8 and string; cast the byte with (s32 x)",
+        ),
+        ("(s32 \"a\")", "error: expected numeric argument"),
+        ("(+ \"a\" 1)", "error: expected integer arguments"),
+    ] {
+        eval(&mut s, source, expected);
+    }
+}
+
+#[test]
+fn test_interpreter_unsigned_casts() {
+    let mut s = session();
+    eval(&mut s, "(define a (car (string->bytes \"a\")))", "#<u8 97>");
+    eval(&mut s, "(define big 5000000000s64)", "5000000000s64");
+    eval(&mut s, "(define minus -1)", "-1");
+    eval(
+        &mut s,
+        "(fn same ((x T)) T (where T) x)",
+        "#<generic-function>",
+    );
+    for (source, expected) in [
+        ("(u64 5)", "5u64"),
+        ("(u32 5)", "5u32"),
+        ("(u16 5)", "5u16"),
+        ("(u8 5)", "#<u8 5>"),
+        ("(u64 a)", "97u64"),
+        ("(u32 a)", "97u32"),
+        ("(u16 a)", "97u16"),
+        // integers keep their low bits, as (s32 x) does
+        ("(u64 minus)", "18446744073709551615u64"),
+        ("(u32 minus)", "4294967295u32"),
+        ("(u16 minus)", "65535u16"),
+        ("(u8 minus)", "#<u8 255>"),
+        ("(u64 big)", "5000000000u64"),
+        ("(u32 big)", "705032704u32"),
+        ("(u16 big)", "61952u16"),
+        ("(u8 (u16 257))", "#<u8 1>"),
+        ("(u16 (u32 65537))", "1u16"),
+        ("(u32 (u64 minus))", "4294967295u32"),
+        ("(u64 (u32 minus))", "4294967295u64"),
+        // and back
+        ("(s32 (u32 minus))", "-1"),
+        ("(s64 (u32 minus))", "4294967295s64"),
+        ("(s32 (u16 minus))", "65535"),
+        ("(f64 (u32 minus))", "4294967295f64"),
+        // a literal must fit
+        ("(u64 5000000000)", "5000000000u64"),
+        ("(u64 -1)", "error: integer out of u64 range"),
+        ("(u32 4294967296)", "error: integer out of u32 range"),
+        ("(u16 65536)", "error: integer out of u16 range"),
+        ("(u8 256)", "error: integer out of u8 range"),
+        // floats truncate toward zero and must fit
+        ("(u8 255.9)", "#<u8 255>"),
+        ("(u8 -0.5)", "#<u8 0>"),
+        ("(u16 2.5f32)", "2u16"),
+        ("(u32 4294967295.0)", "4294967295u32"),
+        ("(u64 1.0e19)", "10000000000000000000u64"),
+        (
+            "(u8 256.0)",
+            "error: float-to-integer conversion out of range",
+        ),
+        (
+            "(u16 65536.0)",
+            "error: float-to-integer conversion out of range",
+        ),
+        (
+            "(u32 -1.0)",
+            "error: float-to-integer conversion out of range",
+        ),
+        (
+            "(u64 nanf64)",
+            "error: float-to-integer conversion out of range",
+        ),
+        ("(5 : u64)", "5u64"),
+        ("(a : u32)", "97u32"),
+        ("(+ (u32 minus) (u32 1))", "0u32"),
+        ("(+ (u16 2) (u16 3))", "5u16"),
+        ("(same (u64 5))", "5u64"),
+        ("u64", "#<builtin u64>"),
+        ("(u64)", "error: wrong number of arguments"),
+        ("(u64 \"5\")", "error: expected numeric argument"),
+        // the names are only defaults
+        ("(let (u8 3) u8)", "3"),
+    ] {
+        eval(&mut s, source, expected);
+    }
+}
+
+#[test]
 fn test_inferred_results_cross_a_module_boundary() {
     let mut s = session();
     eval(

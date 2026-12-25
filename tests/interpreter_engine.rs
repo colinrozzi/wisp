@@ -378,6 +378,7 @@ fn imports(wasm: &[u8], calls: Arc<Mutex<Vec<String>>>, files: Files) -> HostImp
         "accept",
         "activate",
         "set-active",
+        "set-read-timeout",
         "transfer",
         "transfer-async",
         "peer-address",
@@ -393,7 +394,7 @@ fn imports(wasm: &[u8], calls: Arc<Mutex<Vec<String>>>, files: Files) -> HostImp
         imports.define(
             "theater:simple/tcp",
             name,
-            host_fn(|_input| async move { Ok(Value::String("tcp not exercised".into())) }),
+            host_fn(|input| async move { Ok(Value::String(format!("tcp {input:?}"))) }),
         );
     }
     for name in [
@@ -637,6 +638,24 @@ async fn engine_session() {
     );
     failed_require_session(&mut first, &files, &calls).await;
     read_text_session(&mut first, &files).await;
+    unsigned_host_arguments_session(&mut first).await;
+}
+
+// A verb whose host argument is unsigned takes a value already cast to an unsigned type,
+// not only a plain integer (the tcp stub answers with its input).
+async fn unsigned_host_arguments_session(first: &mut WasmtimeInstance) {
+    for n in ["100", "(u8 100)", "(u16 100)", "(u32 100)", "(u64 100)"] {
+        assert_eq!(
+            evaluate(first, &format!("(tcp-receive \"c\" {n})")).await,
+            r#""tcp Tuple([String(\"c\"), U32(100)])""#,
+            "{n}"
+        );
+        assert_eq!(
+            evaluate(first, &format!("(tcp-set-read-timeout {n})")).await,
+            "\"tcp U64(100)\"",
+            "{n}"
+        );
+    }
 }
 
 // A reload takes the new version's contracts: a changed contract is checked on

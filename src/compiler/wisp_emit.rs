@@ -89,6 +89,8 @@ const PURE_BUILTINS: &[&str] = &[
     "s32",
     "s64",
     "u8",
+    "u16",
+    "u32",
     "u64",
     "f32",
     "f64",
@@ -418,7 +420,9 @@ fn direct_builtin(name: &str) -> Option<String> {
         "length" | "null?" => fixed("apply-list-query"),
         "+" | "-" | "*" | "/" | "=" | "<" | ">" | "<=" | ">=" => fixed("rt-binary"),
         "list-get" | "list-push" | "list-len" | "tuple" => fixed("apply-collection"),
-        "s32" | "s64" | "f32" | "f64" | "i32.rem_s" => fixed("apply-numeric-primitive"),
+        "s32" | "s64" | "f32" | "f64" | "u8" | "u16" | "u32" | "u64" | "i32.rem_s" => {
+            fixed("apply-numeric-primitive")
+        }
         _ => None,
     }
 }
@@ -849,6 +853,16 @@ impl Emitter {
                     return self.with_args(&v[1..], locals, move |_, names| {
                         format!("({wrapper} {})", Self::list_of(&names))
                     });
+                }
+                // An unsuffixed literal takes an unsigned cast's type, and must fit it, as
+                // in the interpreter; any other argument keeps its low bits.
+                if let ("u8" | "u16" | "u32" | "u64", [_, SExpr::Int { value, ty, .. }]) = (h, v)
+                    && *ty == Type::S32
+                {
+                    return Ok(format!(
+                        "(resolve-integer {value}s64 {})",
+                        granite_string(h)
+                    ));
                 }
                 if let Some(direct) = direct_builtin(h) {
                     return self.with_args(&v[1..], locals, move |_, names| {

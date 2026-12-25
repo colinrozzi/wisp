@@ -131,7 +131,7 @@ This local interpreter has no Theater under it. The standard library is built in
 `(now)`, answer `(err ...)`; for those, use the `theater-repl` daemon below.
 
 It supports lexical closures, persistent definitions, typed functions, records,
-variants and pattern matching, s32/s64/f32/f64 arithmetic and casts, u8 values, unit, recursion,
+variants and pattern matching, s32/s64/f32/f64 and u8/u16/u32/u64 arithmetic and casts, unit, recursion,
 typed lists/options/results/tuples, Lisp lists, typed globals, and recoverable errors.
 Generic functions, trait instances, and higher-order arguments run directly in the
 interpreter, including the algorithms in `std/list.wisp`. Record equality can be

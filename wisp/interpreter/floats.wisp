@@ -47,13 +47,16 @@
   (let (signed (if negative (f64.mul n -1.0) n))
     (if (string=? suffix "f32") (single (f32.demote_f64 signed)) (double signed))))
 
+; The names that cast: (s32 x), (u8 x), ...
+(fn cast-type? ((name string)) s32
+  (if (numeric-type? name) 1 (unsigned-type? name)))
 (fn numeric-primitive? ((name string)) s32
-  (if (numeric-type? name) 1
+  (if (cast-type? name) 1
     (if (i32.lt_s (string-len name) 4) 0
       (if (string=? (float-conversion-source name) "")
         (if (float-type? (substring name 0 3)) (float-primitive? name) (integer-primitive? name)) 1))))
 (fn numeric-operand-type ((name string)) string
-  (if (numeric-type? name) name
+  (if (cast-type? name) name
     (if (i32.lt_s (string-len name) 4) ""
       (let (source (float-conversion-source name))
         (if (string=? source "")
@@ -61,14 +64,14 @@
             (if (float-type? prefix) prefix (integer-operand-type name))) source)))))
 (fn apply-numeric-primitive ((name string) (args (list value))) value
   (apply-typed-numeric-primitive name
-    (if (i32.and (i32.eq (numeric-type? name) 0) (string=? (numeric-operand-type name) "s32"))
+    (if (i32.and (i32.eq (cast-type? name) 0) (string=? (numeric-operand-type name) "s32"))
       (byte-operands args 0 (list-new value)) args)))
 (fn byte-operands ((args (list value)) (index s32) (out (list value))) (list value)
   (if (i32.ge_s index (list-len args)) out
     (byte-operands args (i32.add index 1)
       (list-push out (value-case (list-get args index) ((byte-value n) (integer n)) (else (list-get args index)))))))
 (fn apply-typed-numeric-primitive ((name string) (args (list value))) value
-  (if (numeric-type? name)
+  (if (cast-type? name)
     (if (i32.eq (list-len args) 1) (numeric-cast name (list-get args 0)) (failure "wrong number of arguments"))
     (let (source (float-conversion-source name))
       (if (string=? source "")
@@ -92,6 +95,8 @@
     (if (string=? name "f32") (single (f32.demote_f64 n))
       (truncate-float (if (string=? name "s64") "i64.trunc_f64_s" "i32.trunc_f64_s") n))))
 (fn numeric-cast ((name string) (v value)) value
+  (if (unsigned-type? name) (unsigned-cast name v) (signed-or-float-cast name v)))
+(fn signed-or-float-cast ((name string) (v value)) value
   (value-case v
     ((integer n)
       (if (string=? name "f32") (single (f32.convert_i32_s n))
@@ -101,13 +106,14 @@
         (if (string=? name "f64") (double (f64.convert_i64_s n)) (apply-integer-conversion name v))))
     ((single n) (cast-double name (f64.promote_f32 n)))
     ((double n) (cast-double name n))
-    ; Unsigned host values: u64 keeps its bits as s64 (as i64.reinterpret would)
+    ((byte-value n) (signed-or-float-cast name (integer n)))
+    ; Unsigned values: u64 keeps its bits as s64 (as i64.reinterpret would)
     ; but converts to a float by its unsigned value; u32 and u16 widen exactly.
     ((u64-value n)
       (if (string=? name "f32") (single (f32.convert_i64_u n))
         (if (string=? name "f64") (double (f64.convert_i64_u n)) (apply-integer-conversion name (wide-integer n)))))
-    ((u32-value n) (numeric-cast name (wide-integer (i64.extend_i32_u n))))
-    ((u16-value n) (numeric-cast name (wide-integer (i64.extend_i32_u n))))
+    ((u32-value n) (signed-or-float-cast name (wide-integer (i64.extend_i32_u n))))
+    ((u16-value n) (signed-or-float-cast name (wide-integer (i64.extend_i32_u n))))
     (else (failure "expected numeric argument"))))
 (fn apply-float-conversion ((name string) (v value)) value
   (let (target (substring name 0 3))
