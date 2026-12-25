@@ -55,6 +55,9 @@ Arithmetic/comparisons `+`, `-`, `*`, `/`, `=`, `<`, `>`, `<=`, `>=` take two nu
 type (s32, s64, f32, f64, or the unsigned u64, u32 and u16 that host calls return,
 which compare unsigned and wrap at their width); `list`
 takes any number of values, with `cons`, `car`, and `cdr` for list operations.
+A name Lisp users expect but Wisp lacks (`print`, `set!`, `let*`, ...), or one from the
+standard library that isn't required yet (`map`, `split`, ...), gets an "unbound symbol"
+error that says what to write.
 Zero and the empty Lisp list (`nil` or `'()`) are false; other values are true,
 including typed lists and option/result values.
 Integer arithmetic wraps at the operand width except division errors, which produce diagnostics.

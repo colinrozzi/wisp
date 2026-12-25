@@ -4,6 +4,7 @@
 (include "runtime.wisp")
 (include "matching.wisp")
 (include "forms.wisp")
+(include "hints.wisp")
 (include "compiled.wisp")
 (include "declarations.wisp")
 (include "inference.wisp")
@@ -45,7 +46,7 @@
         (let (found (lookup-local name root (i32.sub (list-len root) 1)))
           (if (failed? found)
             (if (if (builtin? name) 1 (if (collection-builtin? name) 1 (if (string-primitive? name) 1 (if (numeric-primitive? name) 1 (if (container-builtin? name) 1 (host-builtin? name)))))) (builtin name)
-              (if (string=? name "nil") (nil) found))
+              (if (string=? name "nil") (nil) (unbound-symbol name)))
             found)))
       local)))
 
