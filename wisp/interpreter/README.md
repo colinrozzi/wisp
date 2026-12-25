@@ -3,6 +3,8 @@
 A small Lisp interpreter written in Wisp. The Rust compiler builds the evaluator
 once; one Wasm instance then reads and evaluates every input, retaining its own
 environment and closures. Rust supplies the local terminal/ABI adapter and file I/O.
+It is not a Theater host: a verb that needs one (`log`, `now`, `fs-read`, ...) answers
+`(err ...)` here and works in a `theater-repl` session.
 
 From the repository root, inside `nix develop`:
 

@@ -126,6 +126,10 @@ cargo run --example interpreter
 # 42
 ```
 
+This local interpreter has no Theater under it. The standard library is built in
+(`(require list "std/list.wisp")`), but verbs that need a host, such as `(log "hi")` or
+`(now)`, answer `(err ...)`; for those, use the `theater-repl` daemon below.
+
 It supports lexical closures, persistent definitions, typed functions, records,
 variants and pattern matching, s32/s64/f32/f64 arithmetic and casts, u8 values, unit, recursion,
 typed lists/options/results/tuples, Lisp lists, typed globals, and recoverable errors.

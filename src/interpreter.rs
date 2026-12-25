@@ -105,13 +105,30 @@ fn source_import(
             Ok(text)
         }
     })();
-    let output = pack::encode(&Value::Result {
+    let output = Value::Result {
         ok_type: ValueType::String,
         err_type: ValueType::String,
         value: result
             .map(|s| Box::new(Value::String(s)))
             .map_err(|e| Box::new(Value::String(format!("{e:#}")))),
-    })?;
+    };
+    write_result(caller, &output, out_ptr, out_len)?;
+    Ok(0)
+}
+
+/// Write an import's result into guest memory, as the Pack ABI has it: the encoded
+/// value in a guest allocation, its address and length in the two result slots.
+fn write_result(
+    caller: &mut Caller<'_, SourceBudget>,
+    output: &Value,
+    out_ptr: i32,
+    out_len: i32,
+) -> Result<()> {
+    let memory = caller
+        .get_export("memory")
+        .and_then(|e| e.into_memory())
+        .context("missing guest memory")?;
+    let output = pack::encode(output)?;
     let alloc = caller
         .get_export("__pack_alloc")
         .and_then(|e| e.into_func())
@@ -125,7 +142,41 @@ fn source_import(
         out_len as usize,
         &(output.len() as i32).to_le_bytes(),
     )?;
-    Ok(0)
+    Ok(())
+}
+
+/// The Wisp standard library, built in as it is in the daemon.
+const STD: &[(&str, &str)] = &[
+    ("std/list.wisp", include_str!("../wisp/std/list.wisp")),
+    ("std/str.wisp", include_str!("../wisp/std/str.wisp")),
+    ("std/result.wisp", include_str!("../wisp/std/result.wisp")),
+];
+
+/// The answer to a host call that needs Theater, which this local host does not have:
+/// `(err "...")`, as from any host that lacks the interface. The one exception is
+/// reading a standard library file, so `(require list "std/list.wisp")` works; require
+/// finds any other file through `wisp-source`.
+fn answer_without_theater(module: &str, name: &str, input: Option<Value>) -> Value {
+    if (module, name) == ("theater:simple/filesystem", "read-file")
+        && let Some(Value::String(path)) = input
+        && let Some((_, source)) = STD.iter().find(|(p, _)| *p == path)
+    {
+        return Value::Result {
+            ok_type: ValueType::List(Box::new(ValueType::U8)),
+            err_type: ValueType::String,
+            value: Ok(Box::new(Value::List {
+                elem_type: ValueType::U8,
+                items: source.bytes().map(Value::U8).collect(),
+            })),
+        };
+    }
+    Value::Result {
+        ok_type: ValueType::Tuple(vec![]),
+        err_type: ValueType::String,
+        value: Err(Box::new(Value::String(format!(
+            "{module} {name} is not available in the local interpreter: it needs the theater-repl daemon"
+        )))),
+    }
 }
 
 /// A compiled interpreter, linked and ready to instantiate. Compiling is the slow
@@ -178,21 +229,38 @@ impl InterpreterImage {
                 source_import(&mut caller, false, ptr, len, out_ptr, out_len)
             },
         )?;
-        // Theater rpc bridge. The local host has no Theater runtime, so these are
-        // placeholders that only satisfy linking — a real host (or the actor)
-        // supplies them over Theater's recording/replay path. Never invoked unless
-        // a session evaluates the matching verb.
-        for name in ["describe", "exports", "implements", "call"] {
+        // Everything else the evaluator imports is Theater's, which the local host does
+        // not have. Answer each call with an ordinary error, so evaluation goes on; a
+        // trap would show a wasm backtrace and leave the session mid-call.
+        for import in module.imports() {
+            let (module_name, name) = (import.module().to_string(), import.name().to_string());
+            if module_name == "wisp-source" {
+                continue;
+            }
             linker.func_wrap(
-                "theater:simple/rpc",
-                name,
-                |_caller: Caller<'_, SourceBudget>, _: i32, _: i32, _: i32, _: i32| -> i32 { -1 },
+                import.module(),
+                import.name(),
+                move |mut caller: Caller<'_, SourceBudget>,
+                      ptr: i32,
+                      len: i32,
+                      out_ptr: i32,
+                      out_len: i32|
+                      -> Result<i32> {
+                    let input = caller
+                        .get_export("memory")
+                        .and_then(|e| e.into_memory())
+                        .and_then(|m| {
+                            let start = ptr as u32 as usize;
+                            m.data(&caller).get(start..start + len as u32 as usize)
+                        })
+                        .and_then(|bytes| pack::decode(bytes).ok());
+                    let output = answer_without_theater(&module_name, &name, input);
+                    write_result(&mut caller, &output, out_ptr, out_len)?;
+                    // 1: the guest frees the result, which its allocator gave us.
+                    Ok(1)
+                },
             )?;
         }
-        // Any other Theater host import the actor declares (self/store/timer/...)
-        // traps if invoked — the local host has no Theater. One line instead of a
-        // stub per import; real Theater supplies them all.
-        linker.define_unknown_imports_as_traps(&module)?;
         Ok(Self {
             instance_pre: linker.instantiate_pre(&module)?,
         })

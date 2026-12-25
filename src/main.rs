@@ -92,9 +92,9 @@ enum Command {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    // The front end recurses per nesting level (and the Wisp interpreter's source
-    // nests deeply), so compiling it overflows the default 8 MiB main stack. Run on
-    // a 1 GiB thread, as the tests do; the stack is reserved, not committed.
+    // `eval` runs the front end and the tree-walking evaluator, which both recurse
+    // per nesting level, on this thread, so give it a 1 GiB stack (reserved, not
+    // committed). `compile` starts a thread of its own (compiler::compile_keeping).
     std::thread::Builder::new()
         .stack_size(1 << 30)
         .spawn(move || run(cli))?

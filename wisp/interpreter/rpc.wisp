@@ -220,9 +220,9 @@
 (import theater:simple/rpc exports ((actor-id string)) any)
 (import theater:simple/rpc implements ((actor-id string) (interface string)) any)
 (import theater:simple/rpc call ((actor-id string) (function string) (params any) (options any)) any)
-; self: the actor's own identity + logging. These use only string/unit, so the
-; typed import wrapper's result is directly an interp value (no codec needed) —
-; the boilerplate shape for a simple-typed host binding.
+; self: the actor's own identity + logging. The verbs call them through raw-invoke,
+; like the ones below, so a host without them answers an ordinary (err ...); a typed
+; call would trap, decoding that answer as a string.
 (import theater:simple/self self () string)
 (import theater:simple/self log ((msg string)) unit)
 ; panic: stop this actor, recording reason in its terminal event (0279)
@@ -598,7 +598,11 @@
 ; own inbound request — it hangs forever, and every later eval queues behind it.
 ; Guard those verbs on self with a clear error. describe and actor-status are
 ; served from runtime metadata (no call into the actor), so they are safe.
-(fn self? ((aid string)) s32 (string=? aid (self)))
+(fn self? ((aid string)) s32
+  (value-case (own-id) ((text id) (string=? aid id)) (else 0)))
+; This actor's id as text, or the (err ...) of a host that has none.
+(fn own-id () value
+  (unmarshal (raw-invoke "theater:simple/self" "self" (arg-tuple (list-new value)))))
 
 (fn apply-describe ((args (list value))) value
   (if (i32.ne (list-len args) 1) (failure "describe expects (describe actor-id)")
@@ -644,11 +648,15 @@
 ; value (string -> text, unit -> nil), so no marshal/unmarshal needed.
 (fn apply-self ((args (list value))) value
   (if (i32.ne (list-len args) 0) (failure "self expects no arguments")
-    (text (self))))
+    (own-id)))
 (fn apply-log ((args (list value))) value
   (if (i32.ne (list-len args) 1) (failure "log expects (log message)")
     (if (string-arg? (list-get args 0))
-      (begin (log (utf8-safe (as-string (list-get args 0)))) (nil))
+      (let (sent (unmarshal (raw-invoke "theater:simple/self" "log"
+                   (marshal (text (utf8-safe (as-string (list-get args 0))))))))
+        (value-case sent
+          ((compound ty case-name fields) (if (string=? case-name "err") sent (nil)))
+          (else (nil))))
       (failure "log expects a string message"))))
 
 ; (panic reason): this actor panics, as for a trap: Theater stops it, and its

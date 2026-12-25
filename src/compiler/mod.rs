@@ -789,6 +789,30 @@ pub fn compile_keeping(
     emit: EmitOptions,
     keep: Option<&std::collections::BTreeSet<String>>,
 ) -> Result<CompileArtifacts> {
+    // Every stage recurses per nesting level, and the Wisp interpreter's source nests
+    // deeply enough to overflow a default 8 MiB main stack. So compile on a thread of
+    // our own, whatever stack the caller has.
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(COMPILE_STACK)
+            .spawn_scoped(scope, || {
+                compile_on_this_stack(source_path, out_base, emit, keep)
+            })
+            .context("cannot start the compiler thread")?
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+/// The compiler thread's stack. It is reserved, not committed.
+const COMPILE_STACK: usize = 1 << 30;
+
+fn compile_on_this_stack(
+    source_path: &Path,
+    out_base: &Path,
+    emit: EmitOptions,
+    keep: Option<&std::collections::BTreeSet<String>>,
+) -> Result<CompileArtifacts> {
     let src = fs::read_to_string(source_path)
         .with_context(|| format!("failed to read source file {}", source_path.display()))?;
 
