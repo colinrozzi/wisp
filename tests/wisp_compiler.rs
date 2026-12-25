@@ -819,6 +819,7 @@ fn compiled_number_literals_are_the_readers() {
 (export (fn t-single () string (begin (budget) (shown (w--literals--single)))))
 (export (fn t-unsigned () string (begin (budget) (shown (w--literals--unsigned)))))
 (export (fn t-digits () string (begin (budget) (shown (w--literals--digits)))))
+(export (fn t-several () string (begin (budget) (shown (w--literals--several)))))
 (export (fn t-quoted () string (begin (budget) (shown (w--literals--quoted)))))
 "#;
     let mut pkg = Package::compile(&format!("{source}\n{exports}"), "literals");
@@ -829,6 +830,7 @@ fn compiled_number_literals_are_the_readers() {
         ("t-unsigned", "10u64"),
         ("t-digits", "\"1234567890123\""),
         ("t-quoted", "(1 10u64 2.5f64)"),
+        ("t-several", "(true false (true) 6 7)"),
     ] {
         assert_eq!(
             pkg.call(f, Value::Tuple(vec![])),
