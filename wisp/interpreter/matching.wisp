@@ -19,7 +19,7 @@
                       (validate-arms arms (i32.add index 1) cases))))))))))))
 
 (fn match-arms ((arms (list value)) (index s32) (case-name string) (fields (list value)) (env (list binding)) (depth s32) (expected string)) value
-  (if (i32.ge_s index (list-len arms)) (failure "no matching variant case")
+  (if (i32.ge_s index (list-len arms)) (placed (failure "no matching variant case") env)
     (let (parts (items-of (list-get arms index)))
       (let (pattern (items-of (list-get parts 0)))
         (if (string=? (symbol-name (list-get pattern 0)) case-name)
@@ -28,23 +28,23 @@
           (match-arms arms (i32.add index 1) case-name fields env depth expected))))))
 
 (fn eval-match ((items (list value)) (env (list binding)) (depth s32) (expected string)) value
-  (if (i32.lt_s (list-len items) 3) (failure "match expects a value and arms")
+  (if (i32.lt_s (list-len items) 3) (placed (failure "match expects a value and arms") env)
     (let (v (eval (list-get items 1) env (i32.add depth 1) 0))
       (value-case v
         ((failure message) v)
         ((compound ty case-name fields)
           (let (cases (compound-cases ty))
-            (if (i32.eq (list-len cases) 0) (failure "match expects an option, result, or variant")
+            (if (i32.eq (list-len cases) 0) (placed (failure "match expects an option, result, or variant") env)
               (let (arms (declaration-tail items))
-                (let (checked (validate-arms arms 0 cases))
+                (let (checked (placed (validate-arms arms 0 cases) env))
                   (if (failed? checked) checked (match-arms arms 0 case-name fields env depth expected)))))))
         ((aggregate name id case-name fields)
           (let (ty (list-get (global.get $types) id))
             (let (arms (declaration-tail items))
               (let (cases (if (named-type.variant? ty) (named-type.schema ty) (record-cases name (named-type.schema ty))))
-                (let (checked (validate-arms arms 0 cases))
+                (let (checked (placed (validate-arms arms 0 cases) env))
                   (if (failed? checked) checked (match-arms arms 0 case-name fields env depth expected)))))))
-        (else (failure "match expects an option, result, variant, or record"))))))
+        (else (placed (failure "match expects an option, result, variant, or record") env))))))
 
 ; A record matches a single synthetic case named after the record, carrying its
 ; field types in order: (record-name field-type ...). So (match r ((Rec a b) …))

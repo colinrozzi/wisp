@@ -216,7 +216,7 @@
         (trait-candidates trait method actuals expected (i32.add index 1)
           (if (failed? implementation) out
             (value-case implementation
-              ((typed-function params result body)
+              ((typed-function params result body at)
                 (let (state (infer-generic params result (list-new value) actuals expected))
                   (if (string-len (type-solution.error state)) out (list-push out implementation))))
               (else out))))))))

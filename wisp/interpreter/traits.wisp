@@ -103,7 +103,7 @@
       (if (failed? params) params
         (let (expected (substitute-type (function-type (schema-types (items-of (list-get schema 1)) 0 (list-new value)) (list-get schema 2)) bindings))
           (let (actual (function-type (schema-types (items-of params) 0 (list-new value)) (list-get parts 2)))
-            (if (same-type? expected actual) (typed-function (items-of params) (list-get parts 2) (list-get parts 4))
+            (if (same-type? expected actual) (typed-function (items-of params) (list-get parts 2) (list-get parts 4) (function-place parts))
               (failure "instance method signature does not match trait"))))))))
 (fn constraint-methods ((constraints (list value)) (index s32) (bindings (list binding)) (out (list binding))) type-solution
   (if (i32.ge_s index (list-len constraints)) (type-solution "" out)

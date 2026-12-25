@@ -71,6 +71,9 @@
         (if (known-type? v "") (failure "where constraint expects a type parameter")
           (where-bare-vars parts (i32.add index 1)
             (if (sr-symbol-in? (symbol-name v) out 0) out (list-push out v))))))))
+; The place of the function fn-shape gave PARTS of, declared in this module.
+(fn function-place ((parts (list value))) value
+  (place (symbol-name (list-get parts 0)) (global.get $current-module)))
 (fn declare-function ((items (list value)) (top s32)) value
   (if (i32.eq top 0) (failure "fn is only supported at top level")
     (let (shape (fn-shape items 0))
@@ -87,8 +90,8 @@
                         (publish (binding-key (list-get parts 0))
                           (if (list-len (items-of where))
                             (generic-function (items-of params) (list-get parts 2) (list-get parts 4) (items-of vars)
-                              (copy-list (items-of where) 1 (list-new value)))
-                            (typed-function (items-of params) (list-get parts 2) (list-get parts 4))))))))))))))))
+                              (copy-list (items-of where) 1 (list-new value)) (function-place parts))
+                            (typed-function (items-of params) (list-get parts 2) (list-get parts 4) (function-place parts))))))))))))))))
 (fn specialize-fields ((fields (list value)) (index s32) (bindings (list binding)) (out (list value))) (list value)
   (if (i32.ge_s index (list-len fields)) out
     (specialize-fields fields (i32.add index 1) bindings
@@ -128,7 +131,7 @@
   (let (parts (items-of pair))
     (if (i32.eq (list-len parts) 2)
       (sr-pair (list-get parts 0) (specialize-body (list-get parts 1) bindings)) pair)))
-(fn apply-generic ((params (list value)) (result value) (body value) (vars (list value)) (constraints (list value)) (args (list value)) (depth s32) (expected string)) value
+(fn apply-generic ((params (list value)) (result value) (body value) (vars (list value)) (constraints (list value)) (at value) (args (list value)) (depth s32) (expected string)) value
   (let (state (infer-generic params result vars (argument-value-types args 0 (list-new value)) expected))
     (if (string-len (type-solution.error state)) (failure (type-solution.error state))
       (let (bindings (type-solution.bindings state))
@@ -139,5 +142,6 @@
                 (let (checked (check-arguments (schema-types concrete 0 (list-new value)) args 0))
                   (if (failed? checked) checked
                     (let (ret (substitute-type result bindings))
-                      (require-type (eval-expected (specialize-body body bindings)
-                        (typed-bindings concrete args 0 (type-solution.bindings dictionary)) (i32.add depth 1) 0 (symbol-name ret)) ret))))))))))))
+                      (let (env (typed-bindings concrete args 0 (list-push (type-solution.bindings dictionary) (place-binding at))))
+                        (placed (require-type (eval-expected (specialize-body body bindings)
+                          env (i32.add depth 1) 0 (symbol-name ret)) ret) env)))))))))))))

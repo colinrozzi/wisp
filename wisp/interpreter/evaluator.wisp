@@ -5,6 +5,7 @@
 (include "matching.wisp")
 (include "forms.wisp")
 (include "hints.wisp")
+(include "places.wisp")
 (include "compiled.wisp")
 (include "declarations.wisp")
 (include "inference.wisp")
@@ -35,6 +36,7 @@
   (begin
     (if (i32.gt_s (global.get $steps) (global.get $steps-most)) (global.set $steps-most (global.get $steps)) 0)
     (global.set $steps 0)
+    (global.set $failure-placed 0)
     (global.set $step-limit (global.get $next-step-limit))
     (global.set $evaluation-connections (list-new string))
     0))
@@ -91,14 +93,14 @@
 ; sits well inside the host's stack: hosts give the evaluator 8 MiB, where about
 ; 25,000 levels fit, and 4096 leaves a wide margin for heavier frames.
 (fn eval-expected ((expr value) (env (list binding)) (depth s32) (top s32) (expected string)) value
-  (if (i32.ge_s depth 4096) (failure "evaluation nesting limit")
-    (if (i32.ge_s (global.get $steps) (global.get $step-limit)) (failure "evaluation step limit")
+  (if (i32.ge_s depth 4096) (placed (failure "evaluation nesting limit") env)
+    (if (i32.ge_s (global.get $steps) (global.get $step-limit)) (placed (failure "evaluation step limit") env)
       (begin
         (global.set $steps (i32.add (global.get $steps) 1))
         (value-case expr
-          ((integer-literal n) (resolve-integer n expected))
-          ((symbol name) (lookup name env))
-          ((identifier name key) (lookup-identifier name key env))
+          ((integer-literal n) (placed (resolve-integer n expected) env))
+          ((symbol name) (placed (lookup name env) env))
+          ((identifier name key) (placed (lookup-identifier name key env) env))
           ((sequence items)
             (if (i32.eq (list-len items) 0) expr
               (eval-form items env depth top expected)))
@@ -106,23 +108,23 @@
 
 (fn eval-form ((items (list value)) (env (list binding)) (depth s32) (top s32) (expected string)) value
   (if (if (i32.eq (list-len items) 3) (string=? (symbol-name (list-get items 1)) ":") 0)
-    (eval-numeric-ascription items env depth)
+    (placed (eval-numeric-ascription items env depth) env)
     (if (quotation-prefix? (symbol-name (list-get items 0)))
-      (if (string=? (symbol-name (list-get items 0)) "quasiquote")
+      (placed (if (string=? (symbol-name (list-get items 0)) "quasiquote")
         (if (i32.eq (list-len items) 2)
           (qq-walk (list-get items 1) env depth 1 0)
           (failure "quasiquote expects one expression"))
-        (failure "unquote is only supported inside quasiquote"))
+        (failure "unquote is only supported inside quasiquote")) env)
       (eval-named-form items env depth top expected))))
 
 (fn eval-named-form ((items (list value)) (env (list binding)) (depth s32) (top s32) (expected string)) value
   (if (symbol? (list-get items 0))
     (let (name (symbol-name (list-get items 0)))
       (if (string=? name "quote")
-        (if (i32.eq (list-len items) 2) (quote-value (list-get items 1)) (failure "quote expects one argument"))
+        (placed (if (i32.eq (list-len items) 2) (quote-value (list-get items 1)) (failure "quote expects one argument")) env)
         (if (string=? name "if") (eval-if items env depth expected)
-          (if (string=? name "define") (eval-define items env depth top)
-            (if (string=? name "lambda") (eval-lambda items env)
+          (if (string=? name "define") (placed (eval-define items env depth top) env)
+            (if (string=? name "lambda") (placed (eval-lambda items env) env)
               (if (string=? name "let") (eval-let items env depth expected)
                 (if (string=? name "begin") (eval-body-expected items 1 env depth top (nil) expected)
                   (if (logic-form? name env) (eval-logic-form name items env depth expected)
@@ -131,31 +133,31 @@
 
 (fn eval-declaration-or-call ((name string) (items (list value)) (env (list binding)) (depth s32) (top s32) (expected string)) value
   (if (global-form? name)
-    (if (string=? name "global") (declare-global items top) (eval-global-access name items env depth))
-    (if (collection-form? name) (eval-collection-form name items env depth)
+    (placed (if (string=? name "global") (declare-global items top) (eval-global-access name items env depth)) env)
+    (if (collection-form? name) (placed (eval-collection-form name items env depth) env)
       (eval-declaration name items env depth top expected))))
 
 (fn eval-declaration ((name string) (items (list value)) (env (list binding)) (depth s32) (top s32) (expected string)) value
-  (if (string=? name "include") (failure "include is only supported as a top-level source directive")
+  (if (string=? name "include") (placed (failure "include is only supported as a top-level source directive") env)
     (eval-named-declaration name items env depth top expected)))
 
 (fn eval-named-declaration ((name string) (items (list value)) (env (list binding)) (depth s32) (top s32) (expected string)) value
-  (if (string=? name "module") (eval-module items depth top)
-   (if (string=? name "provide") (eval-provide items top)
-   (if (string=? name "require") (eval-require items top)
-   (if (string=? name "reload") (eval-reload items top)
-    (if (string=? name "trait") (declare-trait items top)
-    (if (string=? name "derive") (eval-derive items top)
-      (if (string=? name "instance") (declare-instance items top)
-        (if (string=? name "fn") (eval-fn items top)
-          (if (string=? name "record") (eval-record items top)
-            (if (string=? name "variant") (eval-variant items top)
+  (if (string=? name "module") (placed (eval-module items depth top) env)
+   (if (string=? name "provide") (placed (eval-provide items top) env)
+   (if (string=? name "require") (placed (eval-require items top) env)
+   (if (string=? name "reload") (placed (eval-reload items top) env)
+    (if (string=? name "trait") (placed (declare-trait items top) env)
+    (if (string=? name "derive") (placed (eval-derive items top) env)
+      (if (string=? name "instance") (placed (declare-instance items top) env)
+        (if (string=? name "fn") (placed (eval-fn items top) env)
+          (if (string=? name "record") (placed (eval-record items top) env)
+            (if (string=? name "variant") (placed (eval-variant items top) env)
               (if (string=? name "match") (eval-match items env depth expected)
-                (if (string=? name "export") (eval-export items env depth top)
+                (if (string=? name "export") (placed (eval-export items env depth top) env)
                   (eval-call items env depth expected))))))))))))))
 
 (fn eval-if ((items (list value)) (env (list binding)) (depth s32) (expected string)) value
-  (if (i32.ne (list-len items) 4) (failure "if expects condition, then, else")
+  (if (i32.ne (list-len items) 4) (placed (failure "if expects condition, then, else") env)
     (let (condition (eval (list-get items 1) env (i32.add depth 1) 0))
       (if (failed? condition) condition
         (eval-expected (list-get items (if (truthy? condition) 2 3)) env depth 0 expected)))))
@@ -193,9 +195,9 @@
     (let (clause (list-get items index))
       (let (parts (items-of clause))
         (if (i32.or (i32.eq (sequence? clause) 0) (i32.eq (list-len parts) 0))
-          (failure "cond expects clauses like (test body ...)")
+          (placed (failure "cond expects clauses like (test body ...)") env)
           (if (string=? (symbol-name (list-get parts 0)) "else")
-            (if (i32.ne index (i32.sub (list-len items) 1)) (failure "cond else must be the last clause")
+            (if (i32.ne index (i32.sub (list-len items) 1)) (placed (failure "cond else must be the last clause") env)
               (eval-body-expected parts 1 env depth 0 (nil) expected))
             (let (test (eval (list-get parts 0) env (i32.add depth 1) 0))
               (if (failed? test) test
@@ -218,7 +220,7 @@
             (publish-define header (eval (list-get items 2) env (i32.add depth 1) 0))
             (failure "define expects a symbol")))))))
 (fn publish-define ((name value) (v value)) value
-  (if (failed? v) v (publish (binding-key name) v)))
+  (if (failed? v) v (publish (binding-key name) (name-closure (symbol-name name) v))))
 ; (lambda (param ...) body ...) from a define's (name param ...) and its items
 (fn define-lambda ((header (list value)) (items (list value))) (list value)
   (copy-list items 2
@@ -247,7 +249,7 @@
     (value-case (list-get items 1)
       ((sequence params)
         (let (checked (check-params params 0))
-          (if (failed? checked) checked (closure params (body-form items 2) env (global.get $current-module)))))
+          (if (failed? checked) checked (closure params (body-form items 2) (lambda-env env) (global.get $current-module)))))
       (else (failure "lambda expects a parameter list")))))
 
 ; (let (name value) body ...) or (let (name : type value) body ...), and with several
@@ -256,19 +258,19 @@
 ; values are all evaluated outside the let, so none sees another.
 ; The body forms run in order (an implicit begin); the last one is in tail position.
 (fn eval-let ((items (list value)) (env (list binding)) (depth s32) (expected string)) value
-  (if (i32.lt_s (list-len items) 3) (failure "let expects a binding and a body")
+  (if (i32.lt_s (list-len items) 3) (placed (failure "let expects a binding and a body") env)
     (value-case (list-get items 1)
       ((sequence pair)
         (if (let-list? pair) (eval-let-list pair 0 items env env depth expected)
           (eval-let-binding pair items env depth expected)))
-      (else (failure "let expects (name value) or ((name value) ...); there is no named let, so define a function that calls itself")))))
+      (else (placed (failure "let expects (name value) or ((name value) ...); there is no named let, so define a function that calls itself") env)))))
 
 ; Are a let's parentheses a list of bindings, rather than one binding?
 (fn let-list? ((pair (list value))) s32
   (if (i32.eq (list-len pair) 0) 1 (sequence? (list-get pair 0))))
 
 (fn eval-let-binding ((pair (list value)) (items (list value)) (env (list binding)) (depth s32) (expected string)) value
-  (let (v (let-value pair env depth))
+  (let (v (placed (let-value pair env depth) env))
     (if (failed? v) v
       (eval-body-expected items 2 (extend-env env (binding (binding-key (list-get pair 0)) v)) depth 0 (nil) expected))))
 
@@ -276,8 +278,8 @@
 (fn eval-let-list ((pairs (list value)) (index s32) (items (list value)) (env (list binding)) (inner (list binding)) (depth s32) (expected string)) value
   (if (i32.ge_s index (list-len pairs)) (eval-body-expected items 2 inner depth 0 (nil) expected)
     (let (pair (items-of (list-get pairs index)))
-      (if (let-duplicate? pairs (i32.sub index 1) pair) (failure "duplicate let binding")
-        (let (v (let-value pair env depth))
+      (if (let-duplicate? pairs (i32.sub index 1) pair) (placed (failure "duplicate let binding") env)
+        (let (v (placed (let-value pair env depth) env))
           (if (failed? v) v
             (eval-let-list pairs (i32.add index 1) items env
               (extend-env inner (binding (binding-key (list-get pair 0)) v)) depth expected)))))))
@@ -342,8 +344,17 @@
               (eval-inferred-args items 1 env depth (list-new value) callee (peek-types items 1 env 0 (list-new value)) expected)
               (eval-args items 1 env depth (list-new value) callee)))
         (value-case arguments
-          ((sequence args) (apply-value callee args depth expected))
+          ((sequence args)
+            (if (closure-takes? callee args) (apply-value callee args depth expected)
+              (placed (apply-value callee args depth expected) env)))
           (else arguments))))))
+; Is this a closure called with as many arguments as it takes? Its body is then in tail
+; position and its errors are its own. Every other call either answers at once or runs a
+; body that isn't in tail position, and an error it doesn't place is the caller's.
+(fn closure-takes? ((callee value) (args (list value))) s32
+  (value-case callee
+    ((closure params body captured home) (i32.eq (list-len params) (list-len args)))
+    (else 0)))
 (fn apply-value ((callee value) (args (list value)) (depth s32) (expected string)) value
   (value-case callee
     ; A closure carries its home module. Top-level names in the body (sibling defs,
@@ -361,14 +372,14 @@
                 (let (result (eval-expected body call-env depth 0 expected))
                   (begin (switch-module previous) result))))))))
     ((builtin name)
-      (if (string-prefix? name "pkg:") (package-call (substring name 4 (string-len name)) args)
+      (if (string-prefix? name "pkg:") (placed (package-call (substring name 4 (string-len name)) args) (package-env name 4))
       (if (host-builtin? name) (apply-host-builtin name args)
         (if (collection-builtin? name) (apply-collection name args)
         (if (container-builtin? name) (apply-container name args)
           (if (numeric-primitive? name) (apply-numeric-primitive name args)
             (if (string-primitive? name) (apply-string name args) (apply-builtin name args))))))))
-    ((typed-function params result body) (apply-typed params result body args depth))
-    ((generic-function params result body vars constraints) (apply-generic params result body vars constraints args depth expected))
+    ((typed-function params result body at) (apply-typed params result body at args depth))
+    ((generic-function params result body vars constraints at) (apply-generic params result body vars constraints at args depth expected))
     ((trait-method trait method)
       (let (selected (resolve-method trait method (argument-value-types args 0 (list-new value)) expected))
         (if (failed? selected) selected (apply-value selected args depth expected))))

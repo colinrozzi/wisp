@@ -2,7 +2,7 @@
 ; arguments guide earlier constants/methods while effects still run left to right.
 (fn callable-type ((v value)) value
   (value-case v
-    ((typed-function params result body) (function-type (schema-types params 0 (list-new value)) result))
+    ((typed-function params result body at) (function-type (schema-types params 0 (list-new value)) result))
     ((checked-function target params result) (function-type params result))
     ((constructor name id case-name types) (function-type types (symbol name)))
     ((field-reader name id index)
@@ -11,8 +11,8 @@
     (else (nil))))
 (fn callable? ((v value)) s32
   (value-case v
-    ((closure params body env home) 1) ((typed-function params result body) 1)
-    ((generic-function params result body vars constraints) 1)
+    ((closure params body env home) 1) ((typed-function params result body at) 1)
+    ((generic-function params result body vars constraints at) 1)
     ((checked-function target params result) 1) ((trait-method trait method) 1)
     ((contracted target c name provider) 1)
     ((builtin name) 1) ((constructor name id case-name types) 1) ((field-reader name id index) 1)
@@ -23,7 +23,7 @@
       (if (unknown-type? actual)
         (value-case v
           ((closure params body env home) (i32.eq (list-len params) (list-len (function-params ty))))
-          ((generic-function params result body vars constraints)
+          ((generic-function params result body vars constraints at)
             (let (solution (unify-type (function-type (schema-types params 0 (list-new value)) result) ty vars (empty-solution)))
               (i32.eq (string-len (type-solution.error solution)) 0)))
           ((trait-method trait method)
@@ -62,5 +62,5 @@
     (if (string=? expected (argument-type (list-get candidates index) param))
       (common-argument-type candidates (i32.add index 1) param expected) "")))
 (fn needs-inference? ((callee value)) s32
-  (value-case callee ((generic-function params result body vars constraints) 1) ((trait-method trait method) 1) (else 0)))
+  (value-case callee ((generic-function params result body vars constraints at) 1) ((trait-method trait method) 1) (else 0)))
 

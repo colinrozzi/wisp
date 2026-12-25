@@ -141,14 +141,22 @@ fn test_interpreter_recursion_conditionals_and_recovery() {
     );
     // An infinite TAIL loop no longer grows nesting depth (it's flat under TCO),
     // so it's caught by the step budget, not the nesting guard.
-    eval(&mut s, "(forever)", "error: evaluation step limit");
+    eval(
+        &mut s,
+        "(forever)",
+        "error: evaluation step limit (in forever, module main)",
+    );
     eval(&mut s, "(fact 5)", "120");
     eval(
         &mut s,
         "(define tree (lambda (n) (if (= n 0) 1 (+ (tree (- n 1)) (tree (- n 1))))))",
         "#<closure>",
     );
-    eval(&mut s, "(tree 20)", "error: evaluation step limit");
+    eval(
+        &mut s,
+        "(tree 20)",
+        "error: evaluation step limit (in tree, module main)",
+    );
     eval(&mut s, "(fact 4)", "24");
 }
 
@@ -234,7 +242,11 @@ fn test_interpreter_length_null_and_error() {
         "(define head (lambda (xs) (if (null? xs) (error \"head of empty list\") (car xs))))",
         "#<closure>",
     );
-    eval(&mut s, "(head nil)", "error: head of empty list");
+    eval(
+        &mut s,
+        "(head nil)",
+        "error: head of empty list (in head, module main)",
+    );
     // The bare (help) catalog points at them, so a cold session can find them.
     let help = s.evaluate("(help)").unwrap();
     assert!(
@@ -697,7 +709,7 @@ fn test_interpreter_provide_requires_symbols() {
     eval(
         &mut s,
         "((lambda () (provide f)))",
-        "error: provide is only supported at top level",
+        "error: provide is only supported at top level (in a lambda, module main)",
     );
 }
 
@@ -759,7 +771,7 @@ fn test_interpreter_require_edge_cases() {
     eval(
         &mut s,
         "((lambda () (require c)))",
-        "error: require is only supported at top level",
+        "error: require is only supported at top level (in a lambda, module main)",
     );
     // Without an explicit source, an unloaded module does not resolve by name.
     eval(
@@ -886,7 +898,7 @@ fn test_interpreter_reload_edge_cases() {
     eval(
         &mut s,
         "((lambda () (reload m)))",
-        "error: reload is only supported at top level",
+        "error: reload is only supported at top level (in a lambda, module main)",
     );
 }
 
@@ -1086,7 +1098,7 @@ fn test_interpreter_lambda_and_let_bodies_are_implicit_begin() {
         "(define g (lambda (x) (error \"stop\") x))",
         "#<closure>",
     );
-    eval(&mut s, "(g 1)", "error: stop");
+    eval(&mut s, "(g 1)", "error: stop (in g, module main)");
     eval(&mut s, "(let (x 1) (+ x 1) (+ x 41))", "42");
     eval(&mut s, "(let (x : s64 1) x (i64.add x 41s64))", "42s64");
     // The last form stays in tail position: a long loop in a multi-form body.
@@ -1397,7 +1409,10 @@ fn steps_needed(s: &mut Interpreter, source: &str) -> i32 {
     while low < high {
         let limit = (low + high) / 2;
         s.evaluate(&format!("(step-limit {limit})")).unwrap();
-        if s.evaluate(source).unwrap() == "error: evaluation step limit" {
+        if s.evaluate(source)
+            .unwrap()
+            .starts_with("error: evaluation step limit")
+        {
             low = limit + 1;
         } else {
             high = limit;
@@ -1458,7 +1473,11 @@ fn test_interpreter_step_limit() {
         "#<closure>",
     );
     // Past the default: it fails, and succeeds once the limit is raised.
-    eval(&mut s, "(spin 100000)", "error: evaluation step limit");
+    eval(
+        &mut s,
+        "(spin 100000)",
+        "error: evaluation step limit (in spin, module main)",
+    );
     eval(&mut s, "(step-limit 2000000)", "1000000");
     eval(&mut s, "(step-limit)", "2000000");
     eval(&mut s, "(spin 100000)", "0");
@@ -1468,13 +1487,17 @@ fn test_interpreter_step_limit() {
     eval(
         &mut s,
         "(begin (step-limit 2000000) (spin 100000))",
-        "error: evaluation step limit",
+        "error: evaluation step limit (in spin, module main)",
     );
     eval(&mut s, "(spin 100000)", "0");
 
     // The limit can be lowered, and a session at the floor can still raise it.
     eval(&mut s, "(step-limit 1000)", "2000000");
-    eval(&mut s, "(spin 1000)", "error: evaluation step limit");
+    eval(
+        &mut s,
+        "(spin 1000)",
+        "error: evaluation step limit (in spin, module main)",
+    );
     eval(&mut s, "(step-limit 20000000)", "1000");
 
     for refused in ["20000001", "999", "0", "-1", "2147483647"] {
@@ -1534,7 +1557,7 @@ fn test_interpreter_contract_out_checks_between_modules() {
         "error: liar: m returned s32 where string was promised",
     );
     // an error from the function passes through, not as a violation
-    eval(&mut s, "(boom 1)", "error: boom");
+    eval(&mut s, "(boom 1)", "error: boom (in boom, module m)");
     // within the module there is no check (and no cost): inside passes echo a number
     eval(&mut s, "(inside)", "5");
     // a third module calling it is the one blamed
@@ -1547,7 +1570,7 @@ fn test_interpreter_contract_out_checks_between_modules() {
     eval(
         &mut s,
         "(go)",
-        "error: echo: c passed s32 where string was promised (argument 1)",
+        "error: echo: c passed s32 where string was promised (argument 1) (in go, module c)",
     );
 }
 
@@ -1738,7 +1761,191 @@ fn test_interpreter_missing_verb_in_a_module_keeps_the_session() {
     s.evaluate("(module m (provide note) (define note (lambda (x) (begin (log x) (self) x))))")
         .unwrap();
     s.evaluate("(require m)").unwrap();
-    eval(&mut s, "(note 5)", "error: log expects a string message");
+    eval(
+        &mut s,
+        "(note 5)",
+        "error: log expects a string message (in note, module m)",
+    );
     eval(&mut s, "(note \"a\")", "\"a\"");
     eval(&mut s, "mine", "7");
+}
+
+#[test]
+fn test_interpreter_errors_name_the_function_and_module() {
+    let mut s = session();
+    for source in [
+        "(define boom (lambda (x) (car x)))",
+        "(define outer (lambda (x) (+ 1 (boom x))))",
+        "(define tail (lambda (x) (boom x)))",
+        "(define (looks x) missing)",
+        "(define (arity x) (boom x x))",
+        "(define make (lambda (n) (lambda (x) (+ n (car x)))))",
+        "(define made (make 1))",
+        "(define alias boom)",
+        "(define anon (list (lambda (x) (car x))))",
+        "(define (call f x) (+ 0 (f x)))",
+        "(define wrapped (let (n 1) (lambda (x) (/ n x))))",
+        "(define (spin n) (spin n))",
+        "(define (deep n) (+ 1 (deep n)))",
+        "(define (own) (error \"mine\"))",
+    ] {
+        let out = s.evaluate(source).unwrap();
+        assert!(!out.starts_with("error"), "{source}: {out}");
+    }
+    let boom = "error: car/cdr expects a list (in boom, module main)";
+    for (source, expected) in [
+        ("(boom 5)", boom),
+        ("(outer 5)", boom),
+        // The function that failed, though a tail call left no frame of its caller.
+        ("(tail 5)", boom),
+        ("(alias 5)", boom),
+        ("(call boom 5)", boom),
+        (
+            "(looks 1)",
+            "error: unbound symbol: missing (in looks, module main)",
+        ),
+        // A wrong call is the caller's error.
+        (
+            "(arity 1)",
+            "error: wrong number of arguments (in arity, module main)",
+        ),
+        (
+            "(made 5)",
+            "error: car/cdr expects a list (in make, module main)",
+        ),
+        (
+            "((car anon) 5)",
+            "error: car/cdr expects a list (in a lambda, module main)",
+        ),
+        (
+            "(call (lambda (x) (car x)) 5)",
+            "error: car/cdr expects a list (in a lambda, module main)",
+        ),
+        (
+            "(wrapped 0)",
+            "error: division by zero (in wrapped, module main)",
+        ),
+        (
+            "(spin 1)",
+            "error: evaluation step limit (in spin, module main)",
+        ),
+        (
+            "(deep 1)",
+            "error: evaluation nesting limit (in deep, module main)",
+        ),
+        ("(own)", "error: mine (in own, module main)"),
+        // Top level: there is no function to name, whatever it is an argument to.
+        ("(car 5)", "error: car/cdr expects a list"),
+        ("(call boom (car 5))", "error: car/cdr expects a list"),
+        ("(boom 1 2)", "error: wrong number of arguments"),
+        // An error at top level leaves the next one placed.
+        ("(outer 5)", boom),
+    ] {
+        eval(&mut s, source, expected);
+    }
+}
+
+#[test]
+fn test_interpreter_errors_in_special_forms_name_the_function() {
+    let mut s = session();
+    for (body, message) in [
+        ("(if x)", "if expects condition, then, else"),
+        ("(cond 5)", "cond expects clauses like (test body ...)"),
+        ("(cond (else 1) (1 2))", "cond else must be the last clause"),
+        ("(let (y))", "let expects a binding and a body"),
+        ("(let (y) 1)", "invalid let binding or unsupported type"),
+        ("(let ((y 1) (y 2)) y)", "duplicate let binding"),
+        ("(let ((y 1) (5 2)) y)", "let expects a symbol"),
+        ("(lambda (y y) y)", "duplicate parameter"),
+        ("(define y 1)", "define is only supported at top level"),
+        (
+            "(record r (a s32))",
+            "record is only supported at top level",
+        ),
+        ("(quote)", "quote expects one argument"),
+        ("`(1 ,@x)", "unquote-splice expects a Lisp list"),
+        ("(match x)", "match expects a value and arms"),
+        (
+            "(match x (a 1))",
+            "match expects an option, result, variant, or record",
+        ),
+        (
+            "(match (some s32 1) ((some a) a) ((nope) 1))",
+            "unknown variant case in match",
+        ),
+        (
+            "(match (none s32) ((some a) a))",
+            "no matching variant case",
+        ),
+        ("(some nosuch 1)", "unsupported element or payload type"),
+        ("(global.get $nope)", "unknown global"),
+        ("(x : nosuch)", "unsupported ascription type"),
+        ("(and 1 (car x))", "car/cdr expects a list"),
+        ("(x 1)", "value is not callable"),
+        ("99999999999", "integer out of s32 range"),
+    ] {
+        s.evaluate(&format!("(define (f x) {body})")).unwrap();
+        eval(
+            &mut s,
+            "(+ 1 (f 5))",
+            &format!("error: {message} (in f, module main)"),
+        );
+    }
+}
+
+#[test]
+fn test_interpreter_errors_name_typed_functions_and_modules() {
+    let mut s = session();
+    for source in [
+        "(module lib (provide first-of hand checked (contract-out (promised (-> s32 s32)))) \
+           (define (inner x) (car x)) (define (first-of x) (+ 1 (inner x))) \
+           (define hand (list (lambda (x) (car x)))) (define (checked f) (f 5)) \
+           (define (promised n) (car n)))",
+        "(require lib)",
+        "(fn half ((n s32)) s32 (/ n 0))",
+        "(fn wrong ((n s32)) s32 \"text\")",
+        "(fn pick ((x T)) T (where T) (begin (car 5) x))",
+        "(trait (Show T) (fn render ((x T)) string))",
+        "(instance (Show s32) (fn render ((x s32)) string (error \"no\")))",
+        "(define (go x) (first-of x))",
+        "(define (mine x) (cdr x))",
+        "(define (promise x) (promised x))",
+        "(define (misuse x) (half \"a\"))",
+    ] {
+        let out = s.evaluate(source).unwrap();
+        assert!(!out.starts_with("error"), "{source}: {out}");
+    }
+    for (source, expected) in [
+        (
+            "(go 5)",
+            "error: car/cdr expects a list (in inner, module lib)",
+        ),
+        (
+            "((car hand) 5)",
+            "error: car/cdr expects a list (in a lambda, module lib)",
+        ),
+        // Back in main, through a call from another module.
+        (
+            "(checked mine)",
+            "error: car/cdr expects a list (in mine, module main)",
+        ),
+        (
+            "(promise 5)",
+            "error: car/cdr expects a list (in promised, module lib)",
+        ),
+        (
+            "(promise \"a\")",
+            "error: promised: main passed string where s32 was promised (argument 1) (in promise, module main)",
+        ),
+        ("(half 1)", "error: division by zero (in half, module main)"),
+        ("(wrong 1)", "error: expected s32 (in wrong, module main)"),
+        ("(misuse 1)", "error: expected s32 (in misuse, module main)"),
+        (
+            "(pick 1)",
+            "error: car/cdr expects a list (in pick, module main)",
+        ),
+        ("(render 1)", "error: no (in render, module main)"),
+    ] {
+        eval(&mut s, source, expected);
+    }
 }

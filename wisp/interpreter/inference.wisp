@@ -48,7 +48,7 @@
                 (let (actual (callable-type callee))
                   (if (function-type? actual) (function-result actual)
                     (value-case callee
-                      ((generic-function params result body vars constraints)
+                      ((generic-function params result body vars constraints at)
                         (let (state (infer-generic params result vars (peek-types items 1 env depth (list-new value)) ""))
                           (let (ret (substitute-type result (type-solution.bindings state)))
                             (if (known-type? ret "") ret (nil)))))
@@ -65,7 +65,7 @@
 ; (from call-types.wisp)
 (fn inferred-argument-type ((callee value) (actuals (list value)) (index s32) (expected string)) string
   (value-case callee
-    ((generic-function params result body vars constraints)
+    ((generic-function params result body vars constraints at)
       (if (i32.ge_s index (list-len params)) ""
         (let (state (infer-generic params result vars actuals expected))
           (let (ty (substitute-type (field-type (list-get params index)) (type-solution.bindings state)))

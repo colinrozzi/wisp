@@ -141,7 +141,7 @@ fn list_functions_from_the_bundle() {
         ("(append (list 1) (list 2 3))", "(1 2 3)"),
         ("(append (list) (list))", "()"),
         ("(nth (list 4 5) 1)", "5"),
-        ("(nth (list 4 5) 2)", "error: list index out of bounds"),
+        ("(nth (list 4 5) 2)", "error: list index out of bounds (in nth, module list)"),
         ("(member 2 (list 1 2) =)", "1"),
         ("(member 3 (list 1 2) =)", "0"),
         (r#"(member "a" (list "b" "a") string=?)"#, "1"),
@@ -214,8 +214,9 @@ fn sort_up_to_the_step_budget() {
         ("(ordered sorted 0)", "1"),
         ("(ordered small 0)", "0"),
         ("(fold + 0 sorted)", &daemon.eval("(fold + 0 small)")),
-        ("(sort lt large)", "error: evaluation step limit"),
     ]);
+    let out = daemon.eval("(sort lt large)");
+    assert!(out.starts_with("error: evaluation step limit"), "{out}");
     // A session that raises its budget can sort 10000. The limit applies from the
     // next evaluation.
     daemon.eval("(define huge (mix 0 10000 (list)))");
@@ -236,7 +237,10 @@ fn str_functions_from_the_bundle() {
         (r#"(split "" ",")"#, r#"("")"#),
         (r#"(split ",a," ",")"#, r#"("" "a" "")"#),
         (r#"(split "a::b:c" "::")"#, r#"("a" "b:c")"#),
-        (r#"(split "abc" "")"#, "error: split: empty separator"),
+        (
+            r#"(split "abc" "")"#,
+            "error: split: empty separator (in split, module str)",
+        ),
         (r#"(join (list "a" "b" "c") "-")"#, "a-b-c"),
         (r#"(join (list "a") "-")"#, "a"),
         (r#"(string-len (join (list) "-"))"#, "0"),

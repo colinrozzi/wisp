@@ -64,6 +64,12 @@ takes any number of values, with `cons`, `car`, and `cdr` for list operations.
 A name Lisp users expect but Wisp lacks (`print`, `set!`, `let*`, ...), or one from the
 standard library that isn't required yet (`map`, `split`, ...), gets an "unbound symbol"
 error that says what to write.
+An error raised inside a function ends with that function and its module:
+`error: car/cdr expects a list (in boom, module main)`. A `lambda` made inside a function
+counts as part of it, and one no `define` named is `a lambda`. A wrong argument (a count, a type
+or a contract) is the calling function's error. An error inside a compiled module names the
+provided function that was called. One raised at top level names no function; when it
+stops a `require`, the message says which module and form it came from.
 Zero and the empty Lisp list (`nil` or `'()`) are false; other values are true,
 including typed lists and option/result values.
 Integer arithmetic wraps at the operand width except division errors, which produce diagnostics.

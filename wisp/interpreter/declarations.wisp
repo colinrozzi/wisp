@@ -26,10 +26,11 @@
   (declare-function items top))
 
 ; (from types.wisp)
-(fn apply-typed ((params (list value)) (result value) (body value) (args (list value)) (depth s32)) value
+(fn apply-typed ((params (list value)) (result value) (body value) (at value) (args (list value)) (depth s32)) value
   (let (checked (check-arguments (schema-types params 0 (list-new value)) args 0))
     (if (failed? checked) checked
-      (require-type (eval-expected body (typed-bindings params args 0 (list-new binding)) (i32.add depth 1) 0 (symbol-name result)) result))))
+      (let (env (typed-bindings params args 0 (list-push (list-new binding) (place-binding at))))
+        (placed (require-type (eval-expected body env (i32.add depth 1) 0 (symbol-name result)) result) env)))))
 
 ; (from types.wisp)
 (fn add-accessors ((name string) (id s32) (fields (list value)) (index s32)) value
