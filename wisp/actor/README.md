@@ -582,23 +582,32 @@ as `(ok <ok-ty> <err-ty> <value>)` / `(err …)`.
 A library can return the same shape with `(ok v)` / `(err e)`; see
 [the interpreter README](../interpreter/README.md) for the labels they print.
 
+This table is the reference: it has every verb. `(help)` in a session prints a
+shorter catalog of the same verbs. `tests/host_verb_docs.rs` fails when a verb is
+missing here or is called differently in the two. Arguments in `[…]` are optional.
+
 | Interface | Verbs |
 | --- | --- |
-| self / rpc | `(self)` · `(log msg)` · `(describe id)` · `(exports id)` · `(implements id iface)` · `(call id fn arg…)` |
+| self / rpc | `(self)` · `(log msg)` · `(describe id)` · `(exports id)` · `(implements id iface)` · `(call id fn arg…)` · `(panic reason)` (stops this actor, as a trap would) |
+| start file | `(start-arg key)` → the value of the manifest's `arg KEY VALUE` line in `initial_state`, an error if there is none · `(start-outcome)` → `""` before the start file has run (or with none), then `ready` or `failed …` |
 | store (content-addressed) | `(store-new)` · `(store-put id text)` → ref · `(store-get id ref)` · `(store-label id lbl ref)` · `(store-get-by-label id lbl)` · `(store-list-labels id)` · `(store-exists id ref)` · `(store-size id)` · `(store-put-at id lbl text)` |
-| runtime (manage actors) | `(list-actors)` · `(actor-status id)` · `(actor-state id)`¹ · `(actor-manifest id)` · `(stop-actor id)` · `(kill-actor id)` · `(subscribe-spawns)` · `(unsubscribe-spawns)` · `(shutdown-runtime)` |
+| runtime (manage actors) | `(spawn-actor manifest-path [wasm-bytes])` → actor id (use an absolute path; the bytes replace the manifest's `package`) · `(list-actors)` · `(actor-status id)` · `(actor-state id)`¹ · `(actor-manifest id)` · `(stop-actor id)` · `(kill-actor id)` · `(subscribe-spawns)` · `(unsubscribe-spawns)` · `(shutdown-runtime)` |
+| sessions | `(sessions)` → a list of `session-info` records (id, name, actor, age-secs), one per session; `actor` is the address `msg-send` takes · `(handler-types)` → the daemon's handler types, sorted: a spawner writes a `[[handler]]` block for each |
 | message-server | `(msg-register)` · `(msg-send id text)` · `(msg-request id text)` · `(msg-list-requests)` · `(msg-respond req text)` · `(msg-cancel req)` · `(msg-open id text)` · `(msg-send-channel cid text)` · `(msg-close-channel cid)` |
 | filesystem² | `(fs-read p)` (bytes) · `(fs-read-text p)` (a string) · `(fs-write p text)` · `(fs-exists p)` · `(fs-list p)` · `(fs-meta p)` · `(fs-append p text)` · `(fs-delete p)` · `(fs-mkdir p)` · `(fs-rmdir p)` · `(fs-write-durable p text)` (all-or-nothing, on disk when it returns) · `(fs-sync p)` · `(fs-sync-dir p)` · `(fs-rename from to)` |
 | http-client³ | `(http-get url)` · `(http-req method url [headers [body]])`, headers `((name value) …)`, body a string or bytes → `(ok (http-response status headers body))` |
 | crypto | `(sha256 x)`, x a string or bytes → 64 hex chars · `(key-new name)` · `(key-public name)` → `(ok public-key-hex)` · `(key-list)` → `(ok names)` · `(sign name text)` → `(ok sig-hex)` · `(totp-check name code)` → `(ok step)` (RFC 6238, now or one step either side; keep the last step used to take each code once) or `(err "wrong code")` · `(verify public-key-hex sig-hex text)` → true/false, bad hex is false · Web Push: `(p256-key-new name)` · `(p256-public name)` → `(ok public-key-base64url)` · `(vapid-header name audience subject)` → `(ok "vapid t=..., k=...")` · `(webpush-encrypt p256dh auth payload)` → `(ok bytes)` · sealed boxes: `(x25519-key-new name)` · `(x25519-public name)` → `(ok public-key-hex)` · `(seal public-key-hex text)` → `(ok bytes)` · `(open name sealed)` → `(ok bytes)` or `(err "cannot open")` · passwords: `(scrypt-hash password)` → `(ok "scrypt$N$r$p$salt$hash")` · `(scrypt-check password line)` → true/false · `(random-bytes n)`, n 1-1024 → `(ok bytes)` · `(hmac-sha1 key data)` · `(hmac-sha256 key data)` → lowercase hex. Keys and formats: `[keys]` in the config (see Services, above) |
 | assembler | `(wat-to-wasm wat-text)` → wasm bytes |
+| codec | `(marshal value)` → the value as a CGRF blob (bytes, a 4-byte length first) · `(unmarshal bytes)` → the value, or `(err "unmarshal: …")` for bad bytes |
 | timer | `(now)` → ms · `(set-interval name ms)` · `(clear-interval name)` |
 | terminal | `(term-write s)` · `(term-write-err s)` · `(term-raw true\|false)` · `(term-size)` · `(term-input)` |
-| tcp⁴ | `(tcp-connect addr)` · `(tcp-send conn data)` → bytes · `(tcp-receive conn max)`⁵ · `(tcp-close conn)` · `(tcp-peer conn)` · `(tcp-is-tls conn)` · `(tcp-peer-cert-sha256 conn)`⁹ · `(tcp-listen addr)`⁶ · `(tcp-accept lst)`⁶ · `(tcp-activate conn)` · `(tcp-set-active conn mode)` · `(tcp-transfer conn actor)` · `(tcp-transfer-async conn actor)` · `(tcp-tls-client conn name)` · `(tcp-tls-server conn)` · `(tcp-close-listener lst)` |
-| podman | `(podman-run image name)` · `(podman-stop name)` · `(podman-rm name force)` · `(podman-list)` |
+| tcp⁴ | `(tcp-connect addr)` · `(tcp-send conn data)` → bytes · `(tcp-receive conn max)`⁵ · `(tcp-close conn)` · `(tcp-peer conn)` · `(tcp-is-tls conn)` · `(tcp-peer-cert-sha256 conn)`⁹ · `(tcp-listen addr)`⁶ · `(tcp-accept lst)`⁶ · `(tcp-activate conn)` · `(tcp-set-active conn mode)` · `(tcp-transfer conn actor)` · `(tcp-transfer-async conn actor)` · `(tcp-tls-client conn name)` · `(tcp-tls-server conn)` · `(tcp-close-listener lst)` · `(tcp-set-read-timeout ms)` · `(tcp-set-write-timeout ms)` (both for all of this actor's connections; 0, the default, is no timeout) |
+| udp¹⁰ | `(udp-bind addr)` → socket id · `(udp-send-to sock peer data)` → bytes sent · `(udp-recv-from sock max)` → `(bytes peer)` · `(udp-connect sock peer)` · `(udp-send sock data)` → bytes sent · `(udp-disconnect sock)` · `(udp-connected-peer sock)` → `option<addr>` · `(udp-local-addr sock)` · `(udp-set-active sock mode)` · `(udp-set-recv-timeout sock ms)` · `(udp-close sock)` |
+| process¹¹ | `(process-run prog [args [input [cwd [env]]]])` → run-output · `(process-spawn prog [args [cwd [env]]])` → process id · `(process-spawn-pty prog cols rows [args [cwd [env]]])` → process id · `(process-write-stdin id data)` → bytes written · `(process-close-stdin id)` · `(process-read id max [ms])` → `option<output-chunk>` · `(process-set-active id mode)` · `(process-resize id cols rows)` · `(process-status id)` · `(process-wait id [ms])` → process-status · `(process-signal id n)` · `(process-kill id)` · `(process-os-pid id)` · `(process-list)` → ids · `(process-transfer id actor)` · `(process-close id)` |
+| podman | `(podman-run image name [env [cmd [mounts]]])` → container id; env `((KEY VAL) …)`, cmd `(arg …)`, mounts `((SRC TGT [read-only]) …)` · `(podman-stop name)` · `(podman-rm name force)` · `(podman-list)` |
 | lifecycle⁷ | `(monitor id)` · `(unmonitor id)` · `(link id)` · `(unlink id)` |
 | chain recorder⁸ | `(chain-watch id)` · `(chain-head id)` · `(chain-tail id n)` · `(chain-verify id)` · `(chain-unwatch id)` |
-| meta | `(help)` · `(help "tcp")` · `(help "triggers")` · `(events-after N)` · `(event-read c)` · `(event-ack c seq)` · `(event-cursors)` · `(poll-events)` · `(event-buffer N)` · `(handles)` · `(memory-stats)` |
+| meta | `(help)` · `(help "tcp")` · `(help "triggers")` · `(help "modules")` · `(events-after N)` · `(event-read c)` · `(event-ack c seq)` · `(event-cursors)` · `(event-cursor c)` · `(event-cursor-drop c)` · `(event-head)` · `(poll-events)` · `(event-buffer N)` · `(handles)` · `(memory-stats)` · `(step-limit [N])` → the steps an evaluation or handler call may take; N (1000 to 20000000) sets it from the next one and returns the old limit |
 
 ¹ Self-targeted blocking calls — `(exports (self))`, `(implements (self) …)`,
 `(call (self) …)`, `(actor-state (self))` — would deadlock (the actor can't
@@ -678,6 +687,61 @@ read. Event types seen (2026-10-25, `tests/chain.rs` and a local `/system` run):
 `wisp-chain/head`), and `terminated`. Hashes are 20 bytes (40 hex digits). Serving
 one `/system` page is about 23 events, so the ring holds about the last 11 requests.
 
+¹⁰ UDP is raw datagram sockets (`theater:simple/udp`). **Connectionless:**
+`(udp-send-to sock peer data)` sends one datagram, and `(udp-recv-from sock max)`
+waits for one and gives its bytes and the sender's address. A datagram longer than
+`max` is cut. **Connected:** `(udp-connect sock peer)` pins one peer, so
+`(udp-send sock data)` sends to it and only its datagrams are received;
+`(udp-disconnect sock)` clears it and `(udp-connected-peer sock)` reports it.
+`data` is a string or byte list. Port 0 in `(udp-bind "127.0.0.1:0")` picks a free
+port, which `(udp-local-addr sock)` tells you. `(udp-set-recv-timeout sock ms)`
+bounds the wait (then `(err "timeout: …")`); without it, or with 0, a silent socket
+blocks the session. **Keep sockets in the default mode, `"passive"`:** in `"active"`
+or `"once"` mode Theater pushes datagrams to an `on-datagram` export this actor does
+not have, so they are lost, and `udp-recv-from` is an error. `(handles)` does not
+list UDP sockets.
+
+```lisp
+(define a (match (udp-bind "127.0.0.1:0") ((ok id) id)))
+(define b (match (udp-bind "127.0.0.1:0") ((ok id) id)))
+(udp-send-to a (match (udp-local-addr b) ((ok addr) addr)) "hey")   ; (ok ... 3u64)
+(udp-recv-from b 1024)                                             ; (ok ... (bytes "127.0.0.1:44673"))
+```
+
+¹¹ Processes are native OS processes (`theater:simple/process`), with the daemon
+user's authority: this is not a sandbox, and `cwd` is only where the process starts.
+`args` is a list of strings, `env` is `((KEY VAL) …)` added to the daemon's
+environment, and `cwd` `""` is the daemon's own directory. `(process-run …)` does it
+all in one call: feeds `input` (a string or bytes) to stdin, waits for the exit, and
+gives `(run-output status stdout stderr truncated)`, the output as bytes, cut at
+16 MiB. It has no timeout, and the session is busy until it returns. A
+process-status is `(process-status running exit-code signal)`.
+
+`(process-spawn …)` returns at once. By default you pull its output:
+`(process-read id max [ms])` waits for the next `(output-chunk stream bytes)`,
+`stream` being `"stdout"` or `"stderr"`, and gives `none` once all output is read.
+After `(process-set-active id "active")` it is pushed to handlers you define instead
+(`"once"` pushes one event, then goes back to `"passive"`):
+
+```lisp
+(define on-output (lambda (e) e))              ; e = (process-id stream bytes)
+(define on-exit   (lambda (e) e))              ; e = (process-id process-status), after the last on-output
+(define p (match (process-spawn "cat") ((ok id) id)))
+(process-set-active p "active")
+(process-write-stdin p "hi")
+(process-close-stdin p)                        ; end of input, so cat exits
+```
+
+Output is never dropped: a process whose output nobody takes blocks, so don't
+`(process-wait id)` before reading it. `(process-wait id ms)` and
+`(process-read id max ms)` give `(err "timeout: …")` after `ms`.
+`(process-spawn-pty …)` runs on a terminal of that size, its output all
+`"stdout"`. `(process-signal id n)` and `(process-kill id)` (SIGKILL) reach the whole
+process group. `(process-close id)` forgets the process, killing it if it still
+runs; so does the end of the session, for each process it still owns.
+`(process-transfer id actor)` hands it to another actor, whose `on-process-transfer`
+gets the id.
+
 ## Observing Theater — inbound triggers as live handlers
 
 Theater delivers async events by **calling exports on the actor**. Because the
@@ -748,7 +812,7 @@ theater-repl follow $id        # on-tick: fired: beat … (Ctrl-C to stop)
 
 Redefine a handler any time to change behavior mid-stream. Triggers wired today:
 `on-tick` (timer), `on-spawn` (after `(subscribe-spawns)`), `on-message` (after
-`(msg-register)`), `on-actor-event` (after `(monitor id)`), and `on-connection` / `on-data` / `on-close` (after
+`(msg-register)`), `on-actor-event` (after `(monitor id)`), `on-output` / `on-exit` (after `(process-set-active id "active")`), `on-process-transfer`, and `on-connection` / `on-data` / `on-close` (after
 `(tcp-listen)` — see the TCP footnote).
 
 ## Extending — add a host verb
@@ -767,7 +831,8 @@ The bridge (`interpreter/rpc.wisp`) is uniform, so adding a verb is small:
    bounds check, and `i32.and`/`i32.or` evaluate both sides, so guard an optional
    argument with `(if (i32.ge_s n 3) (check (list-get args 2)) 0)`, not
    `(i32.and (i32.ge_s n 3) (check (list-get args 2)))` (ticket 0050).
-3. One clause each in `host-builtin?` and `apply-host-builtin` (flat `cond`).
+3. One clause each in `host-builtin?` and `apply-host-verb` (flat `cond`), the verb
+   in `(help)` and in the table above (`tests/host_verb_docs.rs` checks the table).
 4. Register the interface's handler once in `legacy-host/src/lib.rs` (real Theater
    deployments enable handlers via the manifest instead), and stub it in
    `tests/interpreter_engine.rs` (the packr preflight has no wildcard trap).
