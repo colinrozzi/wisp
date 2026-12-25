@@ -979,7 +979,26 @@ pub(crate) fn is_type_symbol(sym: &str) -> bool {
     )
 }
 
+/// Parse an expression, keeping where it was written (`Expr::At`).
 pub(crate) fn parse_expr(
+    sexpr: &SExpr,
+    vars: &[Binding],
+    functions: &HashMap<String, Signature>,
+    records: &HashMap<String, RecordDef>,
+    variants: &HashMap<String, VariantDef>,
+    ctx: &CompileContext,
+) -> Result<Expr> {
+    let expr = parse_bare_expr(sexpr, vars, functions, records, variants, ctx)?;
+    Ok(match Loc::of(sexpr.span()) {
+        Some(loc) => Expr::At {
+            loc,
+            expr: Box::new(expr),
+        },
+        None => expr,
+    })
+}
+
+fn parse_bare_expr(
     sexpr: &SExpr,
     vars: &[Binding],
     functions: &HashMap<String, Signature>,
@@ -1325,8 +1344,8 @@ pub(crate) fn parse_expr(
                         ));
                     }
                     let inner = parse_expr(&items[1], vars, functions, records, variants, ctx)?;
-                    match inner {
-                        Expr::Var(name) => Ok(Expr::BorrowCap { name }),
+                    match inner.unlocated() {
+                        Expr::Var(name) => Ok(Expr::BorrowCap { name: name.clone() }),
                         _ => Err(ctx.error_with_note(
                             "borrow expects a capability variable",
                             sym_span,

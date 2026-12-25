@@ -106,6 +106,3 @@ Two small compiler enablers landed with this:
 - **No `include` path search** — the path is resolved only relative to the including
   file. No standard search root (e.g. a `WISP_PATH`) yet, so programs outside the repo
   reference `std/num.wisp` by a relative path.
-- **Error spans in included files** render against the top file's source text (the
-  include is spliced before a single shared `CompileContext`). Fine while the stdlib is
-  correct; worth revisiting if libraries grow.

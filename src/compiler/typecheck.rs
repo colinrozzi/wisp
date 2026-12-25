@@ -1,12 +1,92 @@
 use super::*;
-use std::cell::RefCell;
 
 // Type checking + the substructural (linearity) checker.
 pub(crate) fn type_check(
     prog: &Program,
     signatures: &HashMap<String, Signature>,
-    _ctx: &CompileContext,
+    ctx: &CompileContext,
 ) -> Result<()> {
+    check_program(prog, signatures).map_err(|e| ctx.located_if_known(e))
+}
+
+impl Loc {
+    /// `span`'s place, or nothing for code the compiler made up.
+    pub(crate) fn of(span: &Span) -> Option<Loc> {
+        (span.line != 0).then_some(Loc {
+            source: span.source,
+            line: span.line,
+            column: span.column,
+            length: span.length,
+        })
+    }
+}
+
+/// `err`, at `loc` unless it already says where: the innermost expression is the one to
+/// blame. `CompileContext::located_if_known` adds the snippet.
+fn at(loc: Loc, err: anyhow::Error) -> anyhow::Error {
+    if err.is::<CompileError>() {
+        return err;
+    }
+    let mut span = Span::new(loc.line, loc.column, loc.length);
+    span.source = loc.source;
+    CompileError::new(err.to_string(), span).into()
+}
+
+/// `err`, about the value of `e`: at the expression that gives it, which for a `let`, a
+/// `begin` or a `with-cap` is the last one inside.
+fn blame(e: &Expr, err: anyhow::Error) -> anyhow::Error {
+    fn result_loc(e: &Expr) -> Option<Loc> {
+        match e {
+            Expr::At { loc, expr } => result_loc(expr).or(Some(*loc)),
+            Expr::Let { body, .. } | Expr::WithCap { body, .. } => result_loc(body),
+            Expr::Begin { exprs } => exprs.last().and_then(result_loc),
+            _ => None,
+        }
+    }
+    match result_loc(e) {
+        Some(loc) => at(loc, err),
+        None => err,
+    }
+}
+
+/// `bail!`, blaming an expression.
+macro_rules! bail_at {
+    ($e:expr, $($message:tt)+) => {
+        return Err(blame($e, anyhow!($($message)+)))
+    };
+}
+
+impl Expr {
+    /// This expression without the location around it.
+    pub(crate) fn unlocated(&self) -> &Expr {
+        match self {
+            Expr::At { expr, .. } => expr.unlocated(),
+            e => e,
+        }
+    }
+
+    /// Take the locations off, here and all the way down.
+    fn strip_locations(&mut self) {
+        while let Expr::At { expr, .. } = self {
+            *self = std::mem::replace(&mut **expr, Expr::HeapStats);
+        }
+        for child in expr_children_mut(self) {
+            child.strip_locations();
+        }
+    }
+}
+
+impl Program {
+    /// Take the locations off every function's body, once it is type-checked: the
+    /// back-ends match on the shapes of expressions.
+    pub(crate) fn strip_locations(&mut self) {
+        for func in &mut self.functions {
+            func.body.strip_locations();
+        }
+    }
+}
+
+fn check_program(prog: &Program, signatures: &HashMap<String, Signature>) -> Result<()> {
     // Build global type map
     let mut globals_map = HashMap::new();
     for global in &prog.globals {
@@ -43,7 +123,8 @@ pub(crate) fn type_check(
             &variants_map,
         )?;
         if body_ty != func.return_type {
-            bail!(
+            bail_at!(
+                &func.body,
                 "function '{}' returns {:?} but body has type {:?}",
                 func.name,
                 func.return_type,
@@ -90,11 +171,13 @@ fn collect_called<'a>(e: &'a Expr, called: &mut HashSet<&'a str>) {
     }
 }
 
-/// The direct sub-expressions of an expression. Exhaustive so that adding a new
+/// The direct sub-expressions of an expression, by reference (`iter`) or mutable reference
+/// (`iter_mut, mut`). Exhaustive so that adding a new
 /// `Expr` variant forces a decision here (the linearity use-count must see every
 /// value position, or it would undercount and admit a double-use).
-pub(crate) fn expr_children(e: &Expr) -> Vec<&Expr> {
-    match e {
+macro_rules! expr_children {
+    ($e:expr, $iter:ident $(, $mut:tt)?) => {
+    match $e {
         Expr::Int { .. }
         | Expr::Float { .. }
         | Expr::StringLiteral(_)
@@ -103,7 +186,8 @@ pub(crate) fn expr_children(e: &Expr) -> Vec<&Expr> {
         | Expr::None { .. }
         | Expr::HeapStats
         | Expr::ListNew { .. } => vec![],
-        Expr::Ascribe { expr, .. }
+        Expr::At { expr, .. }
+        | Expr::Ascribe { expr, .. }
         | Expr::RecordAccess { expr, .. }
         | Expr::ListLen { list: expr }
         | Expr::StringLen { string: expr }
@@ -130,7 +214,7 @@ pub(crate) fn expr_children(e: &Expr) -> Vec<&Expr> {
         | Expr::VariantConstruct { payload: args, .. }
         | Expr::RecordConstruct { fields: args, .. }
         | Expr::Begin { exprs: args }
-        | Expr::TupleConstruct { values: args } => args.iter().collect(),
+        | Expr::TupleConstruct { values: args } => args.$iter().collect(),
         Expr::If {
             cond,
             then_branch,
@@ -142,8 +226,8 @@ pub(crate) fn expr_children(e: &Expr) -> Vec<&Expr> {
         // consuming use (that is the whole point), so it has no children here.
         Expr::BorrowCap { .. } => vec![],
         Expr::Match { expr, cases } => {
-            let mut v = vec![expr.as_ref()];
-            v.extend(cases.iter().map(|a| &a.body));
+            let mut v: Vec<& $($mut)? Expr> = vec![expr];
+            v.extend(cases.$iter().map(|a| & $($mut)? a.body));
             v
         }
         Expr::ListPush { list, value } => vec![list, value],
@@ -155,6 +239,15 @@ pub(crate) fn expr_children(e: &Expr) -> Vec<&Expr> {
         Expr::Substring { string, start, end } => vec![string, start, end],
         Expr::StringAppend { left, right } | Expr::StringEq { left, right } => vec![left, right],
     }
+    };
+}
+
+pub(crate) fn expr_children(e: &Expr) -> Vec<&Expr> {
+    expr_children!(e, iter)
+}
+
+fn expr_children_mut(e: &mut Expr) -> Vec<&mut Expr> {
+    expr_children!(e, iter_mut, mut)
 }
 
 /// Count how many times each tracked (linear or affine) binding is referenced in
@@ -206,6 +299,7 @@ pub(crate) fn linear_uses(
         Ok(out)
     }
     match e {
+        Expr::At { loc, expr } => linear_uses(expr, tracked).map_err(|e| at(*loc, e)),
         Expr::Var(name) => {
             let mut m = HashMap::new();
             if tracked.contains_key(name) {
@@ -345,6 +439,9 @@ pub(crate) fn validate_cap_names(e: &Expr, capabilities: &HashSet<String>) -> Re
             cap,
             cap
         );
+    }
+    if let Expr::At { loc, expr } = e {
+        return validate_cap_names(expr, capabilities).map_err(|e| at(*loc, e));
     }
     for child in expr_children(e) {
         validate_cap_names(child, capabilities)?;
@@ -652,7 +749,25 @@ pub(crate) fn check_expr(
     records: &HashMap<String, RecordDef>,
     variants: &HashMap<String, VariantDef>,
 ) -> Result<Type> {
+    if let Expr::At { loc, expr } = expr {
+        return check_expr(expr, env, signatures, globals, records, variants)
+            .map_err(|e| at(*loc, e));
+    }
+    check_bare_expr(expr, env, signatures, globals, records, variants)
+}
+
+/// `check_expr` of an expression with no location around it. Apart, so that a location
+/// doesn't cost another of its large stack frames.
+fn check_bare_expr(
+    expr: &Expr,
+    env: &HashMap<String, Type>,
+    signatures: &HashMap<String, Signature>,
+    globals: &HashMap<String, (Type, bool)>,
+    records: &HashMap<String, RecordDef>,
+    variants: &HashMap<String, VariantDef>,
+) -> Result<Type> {
     match expr {
+        Expr::At { .. } => unreachable!("check_expr looks inside a location"),
         Expr::Int { ty, .. } => Ok(ty.clone()),
         Expr::Float { ty, .. } => Ok(ty.clone()),
         Expr::StringLiteral(_) => Ok(Type::Str),
@@ -688,7 +803,8 @@ pub(crate) fn check_expr(
             for (arg, expected_ty) in args.iter().zip(sig.params.iter()) {
                 let ty = check_expr(arg, env, signatures, globals, records, variants)?;
                 if ty != *expected_ty {
-                    bail!(
+                    bail_at!(
+                        arg,
                         "argument type mismatch calling '{}': expected {:?}, got {:?}",
                         name,
                         expected_ty,
@@ -705,12 +821,13 @@ pub(crate) fn check_expr(
         } => {
             let cond_ty = check_expr(cond, env, signatures, globals, records, variants)?;
             if cond_ty != Type::S32 {
-                bail!("if condition must be s32 (0/1), got {:?}", cond_ty);
+                bail_at!(cond, "if condition must be s32 (0/1), got {:?}", cond_ty);
             }
             let then_ty = check_expr(then_branch, env, signatures, globals, records, variants)?;
             let else_ty = check_expr(else_branch, env, signatures, globals, records, variants)?;
             if then_ty != else_ty {
-                bail!(
+                bail_at!(
+                    else_branch,
                     "if branches must return the same type, got {:?} and {:?}",
                     then_ty,
                     else_ty
@@ -745,7 +862,7 @@ pub(crate) fn check_expr(
                     bail!("{} expects exactly 1 argument", name);
                 }
                 // Just verify it's a literal, don't type check it
-                match &args[0] {
+                match args[0].unlocated() {
                     Expr::Int { .. } | Expr::Float { .. } => {}
                     _ => bail!("{} requires a literal value", name),
                 }
@@ -766,7 +883,8 @@ pub(crate) fn check_expr(
                 let types_compatible =
                     ty == *expected_ty || (*expected_ty == Type::S32 && ty == Type::U8);
                 if !types_compatible {
-                    bail!(
+                    bail_at!(
+                        arg,
                         "argument type mismatch in '{}': expected {:?}, got {:?}",
                         name,
                         expected_ty,
@@ -791,7 +909,8 @@ pub(crate) fn check_expr(
             }
             let value_ty = check_expr(value, env, signatures, globals, records, variants)?;
             if value_ty != *expected_ty {
-                bail!(
+                bail_at!(
+                    value,
                     "type mismatch setting global '{}': expected {:?}, got {:?}",
                     name,
                     expected_ty,
@@ -818,7 +937,8 @@ pub(crate) fn check_expr(
             for (field_expr, field_def) in fields.iter().zip(record_def.fields.iter()) {
                 let ty = check_expr(field_expr, env, signatures, globals, records, variants)?;
                 if ty != field_def.ty {
-                    bail!(
+                    bail_at!(
+                        field_expr,
                         "field '{}' of record '{}': expected {:?}, got {:?}",
                         field_def.name,
                         record_name,
@@ -844,7 +964,8 @@ pub(crate) fn check_expr(
                 .ok_or_else(|| anyhow!("record '{}' has no field '{}'", record_name, field_name))?;
             let expr_ty = check_expr(expr, env, signatures, globals, records, variants)?;
             if expr_ty != Type::Record(record_name.clone()) {
-                bail!(
+                bail_at!(
+                    expr,
                     "field access expects record '{}', got {:?}",
                     record_name,
                     expr_ty
@@ -875,7 +996,8 @@ pub(crate) fn check_expr(
             for (payload_expr, expected_ty) in payload.iter().zip(case.payload.iter()) {
                 let ty = check_expr(payload_expr, env, signatures, globals, records, variants)?;
                 if ty != *expected_ty {
-                    bail!(
+                    bail_at!(
+                        payload_expr,
                         "payload type mismatch in '{}::{}': expected {:?}, got {:?}",
                         variant_name,
                         case_name,
@@ -945,7 +1067,8 @@ pub(crate) fn check_expr(
                             None => result_ty = Some(arm_ty),
                             Some(expected) => {
                                 if arm_ty != *expected {
-                                    bail!(
+                                    bail_at!(
+                                        &arm.body,
                                         "match arms must return the same type, got {:?} and {:?}",
                                         expected,
                                         arm_ty
@@ -997,7 +1120,8 @@ pub(crate) fn check_expr(
                             None => result_ty = Some(arm_ty),
                             Some(expected) => {
                                 if arm_ty != *expected {
-                                    bail!(
+                                    bail_at!(
+                                        &arm.body,
                                         "match arms must return the same type, got {:?} and {:?}",
                                         expected,
                                         arm_ty
@@ -1048,7 +1172,8 @@ pub(crate) fn check_expr(
                             None => result_ty = Some(arm_ty),
                             Some(expected) => {
                                 if arm_ty != *expected {
-                                    bail!(
+                                    bail_at!(
+                                        &arm.body,
                                         "match arms must return the same type, got {:?} and {:?}",
                                         expected,
                                         arm_ty
@@ -1083,7 +1208,8 @@ pub(crate) fn check_expr(
         Expr::Some { inner_type, value } => {
             let value_ty = check_expr(value, env, signatures, globals, records, variants)?;
             if value_ty != *inner_type {
-                bail!(
+                bail_at!(
+                    value,
                     "some value type mismatch: expected {:?}, got {:?}",
                     inner_type,
                     value_ty
@@ -1100,7 +1226,8 @@ pub(crate) fn check_expr(
         } => {
             let value_ty = check_expr(value, env, signatures, globals, records, variants)?;
             if value_ty != *ok_type {
-                bail!(
+                bail_at!(
+                    value,
                     "ok value type mismatch: expected {:?}, got {:?}",
                     ok_type,
                     value_ty
@@ -1118,7 +1245,8 @@ pub(crate) fn check_expr(
         } => {
             let value_ty = check_expr(value, env, signatures, globals, records, variants)?;
             if value_ty != *err_type {
-                bail!(
+                bail_at!(
+                    value,
                     "err value type mismatch: expected {:?}, got {:?}",
                     err_type,
                     value_ty
@@ -1180,7 +1308,8 @@ pub(crate) fn check_expr(
             let types_compatible =
                 value_ty == elem_type || (elem_type == Type::U8 && value_ty == Type::S32);
             if !types_compatible {
-                bail!(
+                bail_at!(
+                    value,
                     "list-push value type mismatch: expected {:?}, got {:?}",
                     elem_type,
                     value_ty
@@ -1196,7 +1325,7 @@ pub(crate) fn check_expr(
             };
             let index_ty = check_expr(index, env, signatures, globals, records, variants)?;
             if index_ty != Type::S32 {
-                bail!("list-get index must be s32, got {:?}", index_ty);
+                bail_at!(index, "list-get index must be s32, got {:?}", index_ty);
             }
             Ok(elem_type)
         }
@@ -1214,12 +1343,13 @@ pub(crate) fn check_expr(
             if let Expr::ListSetInPlace { index, .. } = expr {
                 let index_ty = check_expr(index, env, signatures, globals, records, variants)?;
                 if index_ty != Type::S32 {
-                    bail!("list-set! index must be s32, got {:?}", index_ty);
+                    bail_at!(index, "list-set! index must be s32, got {:?}", index_ty);
                 }
             }
             let value_ty = check_expr(value, env, signatures, globals, records, variants)?;
             if value_ty != elem_type && !(elem_type == Type::U8 && value_ty == Type::S32) {
-                bail!(
+                bail_at!(
+                    value,
                     "{} value type mismatch: expected {:?}, got {:?}",
                     name,
                     elem_type,
@@ -1235,7 +1365,7 @@ pub(crate) fn check_expr(
             }
             let len_ty = check_expr(len, env, signatures, globals, records, variants)?;
             if len_ty != Type::S32 {
-                bail!("list-truncate! length must be s32, got {:?}", len_ty);
+                bail_at!(len, "list-truncate! length must be s32, got {:?}", len_ty);
             }
             Ok(Type::S32)
         }

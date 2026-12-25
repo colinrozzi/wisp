@@ -21,6 +21,7 @@ pub(crate) fn gen_expr(
     // The node itself, for arms whose fields shadow `expr`.
     let expr_node = expr;
     match expr {
+        Expr::At { .. } => unreachable!("strip_locations ran before codegen"),
         Expr::Int { value, ty } => {
             let instr = match ty {
                 // i32-backed scalars (Bool/U8/U16/U32 live in an i32 in Wisp memory).
@@ -6702,7 +6703,8 @@ pub fn compile_repl_expr_pack(
         &HashMap::new(),
         &HashMap::new(),
         &HashMap::new(),
-    )?;
+    )
+    .map_err(|e| ctx.located_if_known(e))?;
 
     // Create the eval function
     let eval_fn = Function {
@@ -6716,7 +6718,7 @@ pub fn compile_repl_expr_pack(
     let mut all_functions = functions.to_vec();
     all_functions.push(eval_fn);
 
-    let prog = Program {
+    let mut prog = Program {
         functions: all_functions,
         imports: vec![],
         exports: vec![ExportDef::simple("eval".to_string())],
@@ -6732,6 +6734,7 @@ pub fn compile_repl_expr_pack(
     // Type check
     let full_signatures = collect_signatures(&prog)?;
     type_check(&prog, &full_signatures, &ctx)?;
+    prog.strip_locations();
 
     // Generate Pack/Graph ABI WAT
     let wat = generate_wat_pack(&prog, &full_signatures, &EmitOptions::default());
@@ -6786,7 +6789,8 @@ pub fn compile_repl_expr_pack_wat(
         &HashMap::new(),
         &HashMap::new(),
         &HashMap::new(),
-    )?;
+    )
+    .map_err(|e| ctx.located_if_known(e))?;
 
     let eval_fn = Function {
         name: "eval".to_string(),
@@ -6798,7 +6802,7 @@ pub fn compile_repl_expr_pack_wat(
     let mut all_functions = functions.to_vec();
     all_functions.push(eval_fn);
 
-    let prog = Program {
+    let mut prog = Program {
         functions: all_functions,
         imports: vec![],
         exports: vec![ExportDef::simple("eval".to_string())],
@@ -6813,6 +6817,7 @@ pub fn compile_repl_expr_pack_wat(
 
     let full_signatures = collect_signatures(&prog)?;
     type_check(&prog, &full_signatures, &ctx)?;
+    prog.strip_locations();
 
     Ok(generate_wat_pack(
         &prog,

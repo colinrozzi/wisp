@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -480,6 +481,9 @@ pub struct Span {
     pub line: usize,
     pub column: usize,
     pub length: usize,
+    /// Which source it points into (`CompileContext::add_source`): 0 is the file being
+    /// compiled, the others the files it includes.
+    source: usize,
     scopes: ScopeSet,
 }
 
@@ -489,6 +493,7 @@ impl Span {
             line,
             column,
             length,
+            source: 0,
             scopes: ScopeSet::base(),
         }
     }
@@ -499,6 +504,7 @@ impl Span {
             line: 0,
             column: 0,
             length: 0,
+            source: 0,
             scopes: ScopeSet::base(),
         }
     }
@@ -509,6 +515,7 @@ impl Span {
             line: self.line,
             column: self.column,
             length: self.length,
+            source: self.source,
             scopes: self.scopes.with_scope(scope),
         }
     }
@@ -527,6 +534,7 @@ impl Span {
             line: self.line,
             column: self.column,
             length: 1, // Simplified
+            source: self.source,
             scopes: self.scopes.clone(),
         }
     }
@@ -537,7 +545,7 @@ impl Span {
 pub(crate) struct CompileError {
     message: String,
     span: Span,
-    note: Option<String>,
+    note: Option<Box<str>>,
 }
 
 impl CompileError {
@@ -550,7 +558,7 @@ impl CompileError {
     }
 
     fn with_note(mut self, note: impl Into<String>) -> Self {
-        self.note = Some(note.into());
+        self.note = Some(note.into().into_boxed_str());
         self
     }
 
@@ -610,24 +618,47 @@ impl std::fmt::Display for CompileError {
 
 impl std::error::Error for CompileError {}
 
-/// Context for error reporting during compilation
+/// Context for error reporting during compilation: the sources spans point into, each
+/// with its path (`Span::source` is the index).
 pub(crate) struct CompileContext {
-    source: String,
-    file_path: String,
+    sources: RefCell<Vec<(String, String)>>,
 }
 
 impl CompileContext {
     fn new(source: String, file_path: String) -> Self {
-        Self { source, file_path }
+        Self {
+            sources: RefCell::new(vec![(source, file_path)]),
+        }
+    }
+
+    /// Tokenize an included file, its tokens (and so every span) pointing into it.
+    fn add_source(&self, source: String, file_path: String) -> Vec<Token> {
+        let mut sources = self.sources.borrow_mut();
+        let mut tokens = tokenize(&source);
+        for token in &mut tokens {
+            token.span.source = sources.len();
+        }
+        sources.push((source, file_path));
+        tokens
     }
 
     fn error(&self, message: impl Into<String>, span: &Span) -> anyhow::Error {
         self.located(CompileError::new(message, span.clone()))
     }
 
-    /// An error whose span points into this context's source, with its snippet.
+    /// An error whose span points into one of this context's sources, with its snippet.
     fn located(&self, err: CompileError) -> anyhow::Error {
-        anyhow::anyhow!("{}", err.format(&self.source, &self.file_path))
+        let sources = self.sources.borrow();
+        let (source, file_path) = &sources[err.span.source];
+        anyhow::anyhow!("{}", err.format(source, file_path))
+    }
+
+    /// A type checker's error: with its snippet if it says where (`blame`), else as it is.
+    fn located_if_known(&self, err: anyhow::Error) -> anyhow::Error {
+        match err.downcast::<CompileError>() {
+            Ok(err) => self.located(err),
+            Err(err) => err,
+        }
     }
 
     fn error_with_note(
@@ -636,8 +667,7 @@ impl CompileContext {
         span: &Span,
         note: impl Into<String>,
     ) -> anyhow::Error {
-        let err = CompileError::new(message, span.clone()).with_note(note);
-        anyhow::anyhow!("{}", err.format(&self.source, &self.file_path))
+        self.located(CompileError::new(message, span.clone()).with_note(note))
     }
 }
 
@@ -725,9 +755,8 @@ fn expand_includes(
                 span,
             )
         })?;
-        let toks = tokenize(&inc_src);
-        let inc_ctx = CompileContext::new(inc_src, path.display().to_string());
-        let inc_forms = parse_forms(&toks, &inc_ctx)?;
+        let toks = ctx.add_source(inc_src, path.display().to_string());
+        let inc_forms = parse_forms(&toks, ctx)?;
         let inc_dir = canon
             .parent()
             .map(Path::to_path_buf)
@@ -769,9 +798,10 @@ pub(crate) fn analyze(
     let expanded_forms = expand_all_macros(forms, &macros);
     let expanded_forms = expand_derives(expanded_forms, ctx)?;
     let expanded_forms = expand_generics(expanded_forms, ctx)?;
-    let prog = parse_program(expanded_forms, ctx)?;
+    let mut prog = parse_program(expanded_forms, ctx)?;
     let signatures = collect_signatures(&prog)?;
     type_check(&prog, &signatures, ctx)?;
+    prog.strip_locations();
     Ok((prog, signatures))
 }
 
@@ -931,8 +961,24 @@ impl SExpr {
     }
 }
 
+/// Where an expression starts in the source: a `Span` without its hygiene scopes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Loc {
+    source: usize,
+    line: usize,
+    column: usize,
+    length: usize,
+}
+
 #[derive(Debug, Clone)]
 pub enum Expr {
+    /// An expression and where it was written. `parse_expr` puts one around each, for
+    /// the type checker's errors; `strip_locations` takes them all off before a back-end
+    /// sees the program.
+    At {
+        loc: Loc,
+        expr: Box<Expr>,
+    },
     Int {
         value: i64,
         ty: Type,
