@@ -12,7 +12,11 @@ use wasmtime::{
 use crate::compiler::CompileArtifacts;
 
 #[derive(Parser)]
-#[command(name = "wisp", version, about = "Tiny Lisp-to-Wasm compiler")]
+#[command(
+    name = "granite",
+    version,
+    about = "The Granite compiler: typed S-expressions to WebAssembly"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -57,7 +61,7 @@ enum Command {
     },
     /// Run a function exported from a compiled WebAssembly package (component model).
     Run {
-        /// Path to the wasm package produced by `wisp compile`.
+        /// Path to the wasm package produced by `granite compile`.
         #[arg(value_name = "WASM")]
         package: PathBuf,
         /// Name of the exported function to invoke.
@@ -148,7 +152,7 @@ fn run_compile(source: &Path, out: Option<&str>, emit: compiler::EmitOptions) ->
     Ok(())
 }
 
-/// A minimal console host for `wisp eval`: imported `print`/`write-line` calls
+/// A minimal console host for `granite eval`: imported `print`/`write-line` calls
 /// write their string argument to stdout. This is the real-binary counterpart of
 /// the capturing test host — the same `Host` seam, backed by stdout instead of a
 /// `Vec`. More capabilities (a store, a clock, …) slot in as further match arms.

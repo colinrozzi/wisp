@@ -61,8 +61,9 @@
           '';
         };
 
+        # The compiler: nix profile install github:colinrozzi/wisp
         packages.default = pkgs.rustPlatform.buildRustPackage {
-          pname = "wisp";
+          pname = "granite";
           version = "0.1.0";
 
           src = pkgs.lib.cleanSourceWith {
@@ -79,13 +80,17 @@
 
           inherit nativeBuildInputs buildInputs;
 
+          # CI runs the tests; here they would be most of the time an install takes.
+          doCheck = false;
+
           meta = with pkgs.lib; {
-            description = "A Lisp-to-WebAssembly compiler";
+            description = "Granite, a typed S-expression language that compiles to WebAssembly";
             license = licenses.mit;
+            mainProgram = "granite";
           };
         };
 
-        packages.wisp = self.packages.${system}.default;
+        packages.granite = self.packages.${system}.default;
 
         # The released theater-repl: a static musl binary, built from the
         # pinned flake.lock and Cargo.lock so that any builder (the desktop's
