@@ -53,10 +53,17 @@
     (value-case (list-get args 1)
       ((sequence items) (sequence (copy-list items 0 (list-push (list-new value) (list-get args 0)))))
       (else (failure "cons expects a list as its second argument")))))
-; + - * / = and the comparisons
+; + - * / = and the comparisons. + - * / take two or more numbers and work from the
+; left, (- a b c) being (- (- a b) c); the others take two.
 (fn rt-binary ((name string) (args (list value))) value
-  (if (i32.ne (list-len args) 2) (failure "expected two arguments")
-    (apply-numeric-builtin name (list-get args 0) (list-get args 1))))
+  (if (i32.eq (list-len args) 2)
+    (apply-numeric-builtin name (list-get args 0) (list-get args 1))
+    (if (i32.or (string=? name "=") (comparison? name)) (failure "expected two arguments")
+      (if (i32.lt_s (list-len args) 2) (failure (string-append name " expects two or more numbers"))
+        (fold-numbers name args 1 (list-get args 0))))))
+(fn fold-numbers ((name string) (args (list value)) (index s32) (acc value)) value
+  (if (i32.or (failed? acc) (i32.ge_s index (list-len args))) acc
+    (fold-numbers name args (i32.add index 1) (apply-numeric-builtin name acc (list-get args index)))))
 
 ; (from evaluator.wisp)
 (fn apply-list-query ((name string) (args (list value))) value

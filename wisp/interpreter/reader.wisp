@@ -31,8 +31,9 @@
 
 (fn read-atom ((s string)) value
   (if (string=? s "...") (symbol s)
-    (if (string=? s "true") (boolean 1)
-      (if (string=? s "false") (boolean 0)
+    ; #t and #f are Scheme's names for them; they print as true and false.
+    (if (i32.or (string=? s "true") (string=? s "#t")) (boolean 1)
+      (if (i32.or (string=? s "false") (string=? s "#f")) (boolean 0)
         (if (numeric-token? s) (read-number s) (symbol s))))))
 
 ; A one-byte string holding `code` (0-255). A string is a [len:u32][bytes]

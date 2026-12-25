@@ -712,8 +712,8 @@ impl Emitter {
         }
         Ok(match e {
             SExpr::Sym(s, _) => match s.as_str() {
-                "true" => "(boolean 1)".into(),
-                "false" => "(boolean 0)".into(),
+                "true" | "#t" => "(boolean 1)".into(),
+                "false" | "#f" => "(boolean 0)".into(),
                 _ => format!("(symbol {})", granite_string(s)),
             },
             SExpr::Int { value, .. } => format!("(integer {value})"),
@@ -744,8 +744,8 @@ impl Emitter {
             return Ok(l.expr.clone());
         }
         match s {
-            "true" => return Ok("(boolean 1)".into()),
-            "false" => return Ok("(boolean 0)".into()),
+            "true" | "#t" => return Ok("(boolean 1)".into()),
+            "false" | "#f" => return Ok("(boolean 0)".into()),
             _ => {}
         }
         let found = match self.lookup_global(s) {

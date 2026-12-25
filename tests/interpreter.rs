@@ -398,7 +398,6 @@ fn test_interpreter_errors_preserve_existing_definitions() {
         "((lambda (a) a))",
         "(3 4)",
         "(+ 1)",
-        "(+ 1 2 3)",
         "(+ 1 \"x\")",
         "(/ -2147483648 -1)",
         "(car nil)",
@@ -442,6 +441,42 @@ fn test_interpreter_bool_literals_and_conditionals() {
     // bound and returned like any other value.
     eval(&mut s, "(define flag true)", "true");
     eval(&mut s, "(if flag 100 200)", "100");
+    // Scheme's spelling reads as the same values.
+    eval(&mut s, "(list #t #f)", "(true false)");
+    eval(&mut s, "'(#t #f)", "(true false)");
+    eval(&mut s, "(if #f 1 2)", "2");
+    eval(&mut s, "(not #t)", "false");
+}
+
+#[test]
+fn test_interpreter_arithmetic_takes_several_numbers() {
+    let mut s = session();
+    for (source, expected) in [
+        ("(+ 1 2 3)", "6"),
+        ("(- 10 1 2)", "7"),
+        ("(* 2 3 4 5)", "120"),
+        ("(/ 100 5 2)", "10"),
+        ("(+ 1s64 2s64 3s64)", "6s64"),
+        ("(+ 0.5 0.25 0.25)", "1f64"),
+        ("(+ 1u64 2u64 3u64)", "6u64"),
+        ("(define add +)", "#<builtin +>"),
+        ("(add 1 2 3 4)", "10"),
+        ("(/ 1 0 2)", "error: division by zero"),
+        (
+            "(+ 1 2 3s64)",
+            "error: expected matching integer types, got s32 and s64; give a literal the type, like 1000u64, or cast with (s64 x)",
+        ),
+        (
+            "(+ 1 2 \"x\")",
+            "error: expected matching integer types, got s32 and string; give a literal the type, like 1000u64, or cast with (s64 x)",
+        ),
+        ("(+ 1)", "error: + expects two or more numbers"),
+        ("(-)", "error: - expects two or more numbers"),
+        ("(= 1 1 1)", "error: expected two arguments"),
+        ("(< 1 2 3)", "error: expected two arguments"),
+    ] {
+        eval(&mut s, source, expected);
+    }
 }
 
 #[test]
