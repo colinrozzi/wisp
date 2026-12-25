@@ -13,9 +13,33 @@ repo root (the `granite` crate + `granite` CLI).
 macros) written *in* Granite and compiled by it. It lives under `wisp/` and runs as a
 Theater actor. This is the actual Lisp. Both languages are first-class.
 
+## Install
+
+The `granite` compiler, with [Nix](https://nixos.org/) (flakes enabled):
+
+```sh
+nix profile install github:colinrozzi/wisp
+```
+
+or with a recent stable Rust toolchain and a C compiler:
+
+```sh
+cargo install --locked --git https://github.com/colinrozzi/wisp granite
+```
+
+Either builds it from source, which takes a few minutes, and gives you `granite`:
+
+```sh
+granite --version
+granite compile prog.wisp    # writes compiled/prog.wasm
+```
+
+(`install.sh` installs `theater-repl`, the Wisp daemon, not the compiler.)
+
 ## Getting started
 
-Enter the development environment with [Nix](https://nixos.org/):
+To work on Granite itself, or run the samples in this repo, enter the
+development environment with [Nix](https://nixos.org/):
 
 ```sh
 nix develop
@@ -27,7 +51,8 @@ The Nix shell provides Rust, Wasmtime, and native build dependencies. With an
 existing recent stable Rust toolchain, Cargo can also be used directly;
 native dependencies include a C/C++ toolchain, pkg-config, and OpenSSL.
 
-Compile the sample program:
+Compile the sample program (`cargo run -p granite --` runs the compiler you just
+built; an installed `granite` takes the same arguments):
 
 ```sh
 cargo run -p granite -- compile examples/prog.wisp
