@@ -6667,7 +6667,7 @@ pub fn compile_repl_expr_pack(
         bail!("empty expression");
     }
 
-    let (sexpr, _) = parse_sexpr(&tokens, 0);
+    let (sexpr, _) = parse_sexpr(&tokens, 0).map_err(|e| ctx.located(e))?;
 
     // Inline variable bindings by transforming the SExpr
     let inlined_sexpr = inline_bindings(&sexpr, bindings);
@@ -6756,7 +6756,7 @@ pub fn compile_repl_expr_pack_wat(
         bail!("empty expression");
     }
 
-    let (sexpr, _) = parse_sexpr(&tokens, 0);
+    let (sexpr, _) = parse_sexpr(&tokens, 0).map_err(|e| ctx.located(e))?;
     let inlined_sexpr = inline_bindings(&sexpr, bindings);
 
     let mut signatures: HashMap<String, Signature> = HashMap::new();

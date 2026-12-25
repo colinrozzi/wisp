@@ -122,7 +122,8 @@ fn read_forms(path: &Path) -> Result<Vec<SExpr>, String> {
     let mut forms = Vec::new();
     let mut pos = 0;
     while pos < tokens.len() {
-        let (form, next) = parse_sexpr(&tokens, pos);
+        let (form, next) =
+            parse_sexpr(&tokens, pos).map_err(|e| e.format(&text, &path.display().to_string()))?;
         if next <= pos {
             return Err(format!("{}: cannot read past token {pos}", path.display()));
         }

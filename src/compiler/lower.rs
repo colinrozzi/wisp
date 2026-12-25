@@ -218,7 +218,7 @@ pub(crate) fn type_str_to_expr(s: &str) -> Option<SExpr> {
     if toks.is_empty() {
         return None;
     }
-    let (e, _) = parse_sexpr(&toks, 0);
+    let (e, _) = parse_sexpr(&toks, 0).ok()?;
     Some(e)
 }
 

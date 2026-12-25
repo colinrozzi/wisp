@@ -79,3 +79,35 @@ fn session_rolls_back_a_rejected_definition() {
         other => panic!("expected an evaluation, got {other:?}"),
     }
 }
+
+#[test]
+fn session_survives_parse_errors() {
+    let mut s = ReplSession::new();
+    s.feed("(fn sq ((x s32)) s32 (i32.mul x x))", &mut NoHost)
+        .unwrap();
+    s.feed("(define n 7)", &mut NoHost).unwrap();
+
+    for (typo, message) in [
+        ("(sq", "unclosed parenthesis"),
+        ("(sq (i32.add n 1)", "unclosed parenthesis"),
+        ("(fn bad () s32 (sq 2)", "unclosed parenthesis"),
+        (")", "unexpected closing parenthesis"),
+        ("`", "unexpected end of input"),
+    ] {
+        let error = s.feed(typo, &mut NoHost).unwrap_err().to_string();
+        assert!(error.contains(message), "{typo}: {error}");
+        assert!(
+            error.contains(&format!("1 | {typo}")),
+            "no snippet: {error}"
+        );
+    }
+
+    // everything defined before the typos is still there
+    assert!(matches!(
+        s.feed("(sq n)", &mut NoHost).unwrap(),
+        Outcome::Evaluated {
+            value: Value::Int(49),
+            ..
+        }
+    ));
+}

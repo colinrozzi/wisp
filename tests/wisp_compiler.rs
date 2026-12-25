@@ -1008,3 +1008,20 @@ fn a_failing_define_fails_the_whole_package() {
         }
     }
 }
+
+#[test]
+fn an_unclosed_paren_in_a_module_is_an_error() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let file = std::env::temp_dir().join(format!("wisp_unclosed_{}.wisp", std::process::id()));
+    std::fs::write(&file, "(module m\n  (define (f x) x)\n").unwrap();
+    let error = compiler::emit_wisp_module(
+        &file,
+        &[root.join("wisp")],
+        &root.join("wisp/interpreter/runtime.wisp"),
+    )
+    .expect_err("an unclosed module");
+    std::fs::remove_file(&file).unwrap();
+    let error = format!("{error:#}");
+    assert!(error.contains("unclosed parenthesis"), "{error}");
+    assert!(error.contains("1 | (module m"), "no snippet: {error}");
+}

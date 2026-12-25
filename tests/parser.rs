@@ -1591,3 +1591,72 @@ fn test_parse_dotted_symbol() {
     );
     assert_eq!(compile_and_run(&source), 7);
 }
+
+/// Compile `source` as `name` in a fresh directory beside `others`, and return the error.
+fn compile_error(name: &str, source: &str, others: &[(&str, &str)]) -> String {
+    let test_id = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "test_parser_error_{}_{}",
+        std::process::id(),
+        test_id
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, text) in others.iter().chain([&(name, source)]) {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    let error = compiler::compile(
+        &dir.join(name),
+        &dir.join("out"),
+        compiler::EmitOptions::default(),
+    )
+    .expect_err("expected a parse error");
+    std::fs::remove_dir_all(&dir).unwrap();
+    format!("{error:#}")
+}
+
+#[test]
+fn unclosed_paren_is_an_error_with_a_snippet() {
+    let error = compile_error(
+        "main.wisp",
+        "(export (fn f () s32 1))\n(fn g () s32\n  (i32.add 1 2)",
+        &[],
+    );
+    assert!(error.contains("error: unclosed parenthesis"), "{error}");
+    assert!(error.contains("main.wisp:2:1"), "{error}");
+    assert!(
+        error.contains("2 | (fn g () s32\n  | ^"),
+        "no snippet: {error}"
+    );
+}
+
+#[test]
+fn stray_closing_paren_is_an_error_with_a_snippet() {
+    let error = compile_error("main.wisp", "(export (fn f () s32 1)))", &[]);
+    assert!(
+        error.contains("error: unexpected closing parenthesis"),
+        "{error}"
+    );
+    assert!(error.contains("main.wisp:1:25"), "{error}");
+    assert!(error.contains("1 | (export (fn f () s32 1)))"), "{error}");
+}
+
+#[test]
+fn prefix_with_nothing_after_it_is_an_error() {
+    for prefix in ["`", ",", ",@", "#'", "#`", "#,", "#,@"] {
+        let error = compile_error("main.wisp", &format!("(fn f () s32 1)\n{prefix}"), &[]);
+        assert!(error.contains("error: unexpected end of input"), "{error}");
+        assert!(error.contains("main.wisp:2:1"), "{error}");
+    }
+}
+
+#[test]
+fn parse_error_in_an_included_file_names_that_file() {
+    let error = compile_error(
+        "main.wisp",
+        "(include \"lib.wisp\")\n(export (fn f () s32 (g)))",
+        &[("lib.wisp", "; a library\n(fn g () s32 1")],
+    );
+    assert!(error.contains("error: unclosed parenthesis"), "{error}");
+    assert!(error.contains("lib.wisp:2:1"), "{error}");
+    assert!(error.contains("2 | (fn g () s32 1"), "{error}");
+}

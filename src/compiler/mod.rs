@@ -622,7 +622,11 @@ impl CompileContext {
     }
 
     fn error(&self, message: impl Into<String>, span: &Span) -> anyhow::Error {
-        let err = CompileError::new(message, span.clone());
+        self.located(CompileError::new(message, span.clone()))
+    }
+
+    /// An error whose span points into this context's source, with its snippet.
+    fn located(&self, err: CompileError) -> anyhow::Error {
         anyhow::anyhow!("{}", err.format(&self.source, &self.file_path))
     }
 
@@ -722,13 +726,8 @@ fn expand_includes(
             )
         })?;
         let toks = tokenize(&inc_src);
-        let mut inc_forms = Vec::new();
-        let mut pos = 0;
-        while pos < toks.len() {
-            let (s, next) = parse_sexpr(&toks, pos);
-            inc_forms.push(s);
-            pos = next;
-        }
+        let inc_ctx = CompileContext::new(inc_src, path.display().to_string());
+        let inc_forms = parse_forms(&toks, &inc_ctx)?;
         let inc_dir = canon
             .parent()
             .map(Path::to_path_buf)
@@ -736,6 +735,18 @@ fn expand_includes(
         out.extend(expand_includes(inc_forms, &inc_dir, visited, ctx)?);
     }
     Ok(out)
+}
+
+/// Parse every top-level form of `ctx`'s source.
+fn parse_forms(tokens: &[Token], ctx: &CompileContext) -> Result<Vec<SExpr>> {
+    let mut forms = Vec::new();
+    let mut pos = 0;
+    while pos < tokens.len() {
+        let (form, next) = parse_sexpr(tokens, pos).map_err(|e| ctx.located(e))?;
+        forms.push(form);
+        pos = next;
+    }
+    Ok(forms)
 }
 
 /// The shared front-end + middle of the pipeline: tokenize, parse, expand includes
@@ -749,13 +760,7 @@ pub(crate) fn analyze(
     ctx: &CompileContext,
 ) -> Result<(Program, HashMap<String, Signature>)> {
     let tokens = tokenize(src);
-    let mut forms = Vec::new();
-    let mut pos = 0;
-    while pos < tokens.len() {
-        let (sexpr, next) = parse_sexpr(&tokens, pos);
-        forms.push(sexpr);
-        pos = next;
-    }
+    let forms = parse_forms(&tokens, ctx)?;
     if forms.is_empty() {
         bail!("no function definitions found in source");
     }
