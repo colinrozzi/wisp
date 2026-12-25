@@ -248,7 +248,8 @@ pub(crate) fn eval_repl_sexpr(
         &HashMap::new(),
         &HashMap::new(),
         &HashMap::new(),
-    )?;
+    )
+    .map_err(|e| ctx.located_if_known(e))?;
     let eval_fn = Function {
         name: "eval".to_string(),
         params: vec![],
@@ -257,7 +258,7 @@ pub(crate) fn eval_repl_sexpr(
     };
     let mut all_functions = functions.to_vec();
     all_functions.push(eval_fn);
-    let prog = Program {
+    let mut prog = Program {
         functions: all_functions,
         imports: imports.to_vec(),
         exports: vec![ExportDef::simple("eval".to_string())],
@@ -271,6 +272,7 @@ pub(crate) fn eval_repl_sexpr(
     };
     let full_signatures = collect_signatures(&prog)?;
     type_check(&prog, &full_signatures, &ctx)?;
+    prog.strip_locations();
     Ok((eval_program(&prog, "eval", host)?, return_type))
 }
 
@@ -291,6 +293,7 @@ fn eval_expr(ctx: &EvalCtx, expr: &Expr, env: &Env) -> Result<Value> {
 
 fn eval_inner(ctx: &EvalCtx, expr: &Expr, env: &Env) -> Result<Value> {
     match expr {
+        Expr::At { .. } => unreachable!("strip_locations ran before eval"),
         Expr::Int { value, .. } => Ok(Value::Int(*value)),
         Expr::Float { value, .. } => Ok(Value::Float(*value)),
         Expr::StringLiteral(s) => Ok(Value::Str(s.clone())),

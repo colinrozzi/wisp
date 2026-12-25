@@ -107,7 +107,7 @@ enum SExprKind {
 ### Phase 2.6: Integration
 - [x] Update `parse_program` to use new types
 - [x] Update `parse_expr` to use new types
-- [ ] Update type checker to report spans (future work)
+- [x] Update type checker to report spans
 - [x] Test with intentional errors
 
 ## Error Format
@@ -142,7 +142,7 @@ Phase 2 is complete when:
 - [x] Error messages show the problematic source code snippet
 - [ ] Macro-generated code tracks its origin (future work)
 - [x] All existing examples still compile
-- [ ] Type errors show precise locations (future work)
+- [x] Type errors show precise locations
 
 ## Future Work (Phase 3)
 

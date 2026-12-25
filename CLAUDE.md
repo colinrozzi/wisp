@@ -109,7 +109,8 @@ wasmtime runtime for `run`.
 - `macros.rs` — defmacro, syntax-rules, syntax-case, pattern matching.
 - `lower.rs` — `expand_generics()`/`Lowering`: monomorphize generics/traits, expand
   `derive`, resolve generic ADTs by name.
-- `typecheck.rs` — `check_expr()` (inference with numeric widening) and
+- `typecheck.rs` — `check_expr()` (inference with numeric widening; its errors are placed
+  by the `Expr::At` locations `parse_expr` leaves, stripped before either back-end) and
   `check_fn_linearity()`/`linear_uses()` (the substructural checker).
 - `codegen.rs` — `generate_wat_pack()` (the one code generator), `generate_pact()`, CGRF/Pack encode+decode glue.
 - `heap.rs` — the heap runtime it emits: block headers, size-class allocator, growth, debug heap.
