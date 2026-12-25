@@ -593,7 +593,10 @@ fn test_typed_functions_reject_invalid_calls_and_returns() {
         s.evaluate("(fn bad () s32 \"bad\")").unwrap(),
         "#<function>"
     );
-    assert_eq!(s.evaluate("(bad)").unwrap(), "error: expected s32");
+    assert_eq!(
+        s.evaluate("(bad)").unwrap(),
+        "error: expected s32 (in bad, module main)"
+    );
     for expr in [
         "(fn broken ((x mystery)) s32 1)",
         "(fn broken ((x s32) (x s32)) s32 x)",

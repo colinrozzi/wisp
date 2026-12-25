@@ -96,7 +96,7 @@ async fn test_event_ring_drops_oldest_and_counts() -> anyhow::Result<()> {
     tick("bad".into()).await?;
     assert_eq!(
         session.evaluate("(poll-events)").await?,
-        r#"(("on-tick" "bad" error: bad))"#
+        r#"(("on-tick" "bad" error: bad (in on-tick, module main)))"#
     );
     // 0 turns buffering off; handlers still run. The firing still takes a seq,
     // so a reader is told it was dropped rather than never hearing of it.

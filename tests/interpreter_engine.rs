@@ -1027,7 +1027,7 @@ async fn reload_declarations_session(first: &mut WasmtimeInstance, files: &Files
     assert_eq!(evaluate(first, "(x-of (make 1))").await, "1");
     assert_eq!(
         evaluate(first, "(x-of p)").await,
-        "error: expected record pt"
+        "error: expected record pt (in x-of, module shapes)"
     );
     assert_eq!(evaluate(first, "(match p ((pt a b) (+ a b)))").await, "4");
     assert_eq!(evaluate(first, "(hits)").await, "2");

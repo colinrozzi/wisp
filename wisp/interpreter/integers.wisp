@@ -63,7 +63,7 @@
 
 (fn argument-type ((callee value) (index s32)) string
   (value-case callee
-    ((typed-function params result body)
+    ((typed-function params result body at)
       (if (i32.lt_s index (list-len params)) (symbol-name (field-type (list-get params index))) ""))
     ((checked-function target types result)
       (if (i32.lt_s index (list-len types)) (symbol-name (list-get types index)) ""))

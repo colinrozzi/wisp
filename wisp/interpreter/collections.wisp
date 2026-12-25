@@ -44,7 +44,7 @@
     ((aggregate name id case-name fields) (symbol name))
     ((typed-list element items) (unary-type "list" element))
     ((bytes b) (unary-type "list" (symbol "u8")))
-    ((typed-function params result body) (callable-type v))
+    ((typed-function params result body at) (callable-type v))
     ((checked-function target params result) (callable-type v))
     ((compound ty case-name fields) ty)
     (else (failure "value has no supported compiled type"))))
