@@ -193,7 +193,8 @@ pub fn eval_repl_expr_with_host(
     if tokens.is_empty() {
         bail!("empty expression");
     }
-    let (sexpr, _) = parse_sexpr(&tokens, 0);
+    let ctx = CompileContext::new(expr_source.to_string(), "<repl>".to_string());
+    let (sexpr, _) = parse_sexpr(&tokens, 0).map_err(|e| ctx.located(e))?;
     eval_repl_sexpr(&sexpr, expr_source, bindings, functions, imports, host)
 }
 

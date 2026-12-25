@@ -1417,9 +1417,14 @@ pub(crate) fn ensure_numeric(ty: &Type, msg: &str) -> Result<()> {
     }
 }
 
-pub fn parse_sexpr(tokens: &[Token], pos: usize) -> (SExpr, usize) {
+/// Parse the form at `pos`, returning it and the position after it. An error carries the
+/// span to blame; `CompileContext::located` adds the source snippet.
+pub(crate) fn parse_sexpr(
+    tokens: &[Token],
+    pos: usize,
+) -> std::result::Result<(SExpr, usize), CompileError> {
     let token = tokens.get(pos);
-    match token.map(|t| (&t.kind, &t.span)) {
+    Ok(match token.map(|t| (&t.kind, &t.span)) {
         Some((TokenKind::LParen, start_span)) => {
             let mut elems = Vec::new();
             let mut i = pos + 1;
@@ -1427,27 +1432,27 @@ pub fn parse_sexpr(tokens: &[Token], pos: usize) -> (SExpr, usize) {
                 match tokens.get(i).map(|t| (&t.kind, &t.span)) {
                     Some((TokenKind::RParen, end_span)) => {
                         let span = start_span.merge(end_span);
-                        return (SExpr::List(elems, span), i + 1);
+                        return Ok((SExpr::List(elems, span), i + 1));
                     }
                     Some(_) => {
-                        let (sexpr, next) = parse_sexpr(tokens, i);
+                        let (sexpr, next) = parse_sexpr(tokens, i)?;
                         elems.push(sexpr);
                         i = next;
                     }
                     None => {
-                        panic!(
-                            "Unclosed parenthesis at line {}, column {}",
-                            start_span.line, start_span.column
-                        );
+                        return Err(CompileError::new(
+                            "unclosed parenthesis",
+                            start_span.clone(),
+                        ));
                     }
                 }
             }
         }
         Some((TokenKind::RParen, span)) => {
-            panic!(
-                "Unexpected closing parenthesis at line {}, column {}",
-                span.line, span.column
-            );
+            return Err(CompileError::new(
+                "unexpected closing parenthesis",
+                span.clone(),
+            ));
         }
         Some((TokenKind::Symbol(s), span)) => (SExpr::Sym(s.clone(), span.clone()), pos + 1),
         Some((TokenKind::Number(NumericToken::Int { value, ty }), span)) => (
@@ -1468,33 +1473,36 @@ pub fn parse_sexpr(tokens: &[Token], pos: usize) -> (SExpr, usize) {
         ),
         Some((TokenKind::String(s), span)) => (SExpr::Str(s.clone(), span.clone()), pos + 1),
         Some((TokenKind::Quasiquote, span)) => {
-            let (inner, next) = parse_sexpr(tokens, pos + 1);
+            let (inner, next) = parse_sexpr(tokens, pos + 1)?;
             (SExpr::Quasiquote(Box::new(inner), span.clone()), next)
         }
         Some((TokenKind::Unquote, span)) => {
-            let (inner, next) = parse_sexpr(tokens, pos + 1);
+            let (inner, next) = parse_sexpr(tokens, pos + 1)?;
             (SExpr::Unquote(Box::new(inner), span.clone()), next)
         }
         Some((TokenKind::UnquoteSplice, span)) => {
-            let (inner, next) = parse_sexpr(tokens, pos + 1);
+            let (inner, next) = parse_sexpr(tokens, pos + 1)?;
             (SExpr::UnquoteSplice(Box::new(inner), span.clone()), next)
         }
         Some((TokenKind::SyntaxQuote, span)) => {
-            let (inner, next) = parse_sexpr(tokens, pos + 1);
+            let (inner, next) = parse_sexpr(tokens, pos + 1)?;
             (SExpr::SyntaxQuote(Box::new(inner), span.clone()), next)
         }
         Some((TokenKind::Quasisyntax, span)) => {
-            let (inner, next) = parse_sexpr(tokens, pos + 1);
+            let (inner, next) = parse_sexpr(tokens, pos + 1)?;
             (SExpr::Quasisyntax(Box::new(inner), span.clone()), next)
         }
         Some((TokenKind::Unsyntax, span)) => {
-            let (inner, next) = parse_sexpr(tokens, pos + 1);
+            let (inner, next) = parse_sexpr(tokens, pos + 1)?;
             (SExpr::Unsyntax(Box::new(inner), span.clone()), next)
         }
         Some((TokenKind::UnsyntaxSplice, span)) => {
-            let (inner, next) = parse_sexpr(tokens, pos + 1);
+            let (inner, next) = parse_sexpr(tokens, pos + 1)?;
             (SExpr::UnsyntaxSplice(Box::new(inner), span.clone()), next)
         }
-        None => panic!("Unexpected end of tokens"),
-    }
+        None => {
+            let span = tokens.last().map_or_else(Span::dummy, |t| t.span.clone());
+            return Err(CompileError::new("unexpected end of input", span));
+        }
+    })
 }

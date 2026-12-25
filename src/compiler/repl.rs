@@ -70,7 +70,8 @@ impl ReplSession {
         if tokens.is_empty() {
             bail!("empty input");
         }
-        let (form, _) = parse_sexpr(&tokens, 0);
+        let ctx = CompileContext::new(input.to_string(), "<repl>".to_string());
+        let (form, _) = parse_sexpr(&tokens, 0).map_err(|e| ctx.located(e))?;
         if let SExpr::List(items, _) = &form
             && let Some(SExpr::Sym(head, _)) = items.first()
         {
