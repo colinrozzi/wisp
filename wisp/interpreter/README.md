@@ -57,7 +57,7 @@ Forms include `define`, `lambda`,
 and several bindings of either kind at once: `(let ((x 1) (y : s64 2)) body ...)`. Their
 expressions are evaluated outside the `let`, as in Scheme, so none sees another's name.
 Arithmetic/comparisons `+`, `-`, `*`, `/`, `=`, `<`, `>`, `<=`, `>=` take two numbers of the same
-type (s32, s64, f32, f64, or the unsigned u64, u32 and u16 that host calls return,
+type (s32, s64, f32, f64, or the unsigned u64, u32, u16 and u8,
 which compare unsigned and wrap at their width). `+`, `-`, `*` and `/` also take more
 than two, working from the left: `(- 10 1 2)` is 7. `#t` and `#f` read as `true` and `false`. `list`
 takes any number of values, with `cons`, `car`, and `cdr` for list operations.
@@ -114,6 +114,18 @@ quoted values keep their types; they do not implicitly widen. Use `(s64 expr)` o
 `(expr : s64)` to convert an s32 value, and `(s32 expr)` to keep the low 32 bits of
 an s64. `i64.extend_i32_s`, `i64.extend_i32_u`, and `i32.wrap_i64` are also available.
 
+The unsigned types that host calls return and bytes are made of have casts too: `(u8 x)`,
+`(u16 x)`, `(u32 x)` and `(u64 x)`, or `(x : u32)`. An integer keeps its low bits; a literal
+must fit the type. A float truncates toward zero and must fit. `s32`, `s64`, `f32` and `f64`
+cast them back.
+
+```lisp
+(/ (now) (u64 1000))                 ; the same as (/ (now) 1000u64)
+(u32 -1s64)                          ; 4294967295u32
+(u8 256)                             ; error: integer out of u8 range
+(s64 (u32 -1s64))                    ; 4294967295s64
+```
+
 ```lisp
 (i64.add 4294967296 2)                ; 4294967298s64
 (define wide 9223372036854775807s64)
@@ -145,11 +157,17 @@ also accept stored s32 values in the range 0–255. Values outside that range ar
 diagnostics, with no list/global mutation. A byte prints as `#<u8 255>` (a display
 form, not reader syntax). Wasm instructions expecting s32 accept byte operands,
 matching the compiler; ordinary typed s32 parameters remain distinct.
+`+`, `<`, `=` and the rest take two bytes, wrapping at 8 bits. A byte and another type is an
+error, as for any two types: cast the byte with `(s32 b)`, or the number with `(u8 n)`.
 
 ```lisp
 (define bytes (list-push (list-new u8) 255))
 (list-get bytes 0)                   ; #<u8 255>
 (i32.add (list-get bytes 0) 1)        ; 256
+(define a (car (string->bytes "a")))  ; #<u8 97>
+(+ (s32 a) 1)                        ; 98
+(+ a (u8 1))                         ; #<u8 98>
+(+ (u8 255) (u8 1))                  ; #<u8 0>
 (fn finished () unit (tuple))
 (finished)                          ; (tuple)
 ```

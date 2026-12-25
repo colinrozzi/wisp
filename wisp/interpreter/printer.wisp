@@ -143,7 +143,7 @@
     ((integer n) (show-integer n))
     ((byte-value n) (string-append "#<u8 " (string-append (show-integer n) ">")))
     ((wide-integer n) (show-wide n))
-    ((u32-value n) (string-append (show-integer n) "u32"))
+    ((u32-value n) (string-append (if (i32.eq n 0) "0" (wide-digits (i64.extend_i32_u n) "")) "u32"))
     ((u16-value n) (string-append (show-integer n) "u16"))
     ((integer-literal n) "#<integer-literal>")
     ((single n) (show-float (f64.promote_f32 n) 9 "f32"))

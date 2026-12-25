@@ -821,6 +821,8 @@ fn compiled_number_literals_are_the_readers() {
 (export (fn t-digits () string (begin (budget) (shown (w--literals--digits)))))
 (export (fn t-several () string (begin (budget) (shown (w--literals--several)))))
 (export (fn t-quoted () string (begin (budget) (shown (w--literals--quoted)))))
+(export (fn t-casts () string (begin (budget) (shown (w--literals--casts)))))
+(export (fn t-misfit () string (begin (budget) (shown (w--literals--misfit)))))
 "#;
     let mut pkg = Package::compile(&format!("{source}\n{exports}"), "literals");
     for (f, want) in [
@@ -831,6 +833,8 @@ fn compiled_number_literals_are_the_readers() {
         ("t-digits", "\"1234567890123\""),
         ("t-quoted", "(1 10u64 2.5f64)"),
         ("t-several", "(true false (true) 6 7)"),
+        ("t-casts", "(5000000000u64 5u32 1u16 #<u8 255> #<u8 44> 97)"),
+        ("t-misfit", "error: integer out of u8 range"),
     ] {
         assert_eq!(
             pkg.call(f, Value::Tuple(vec![])),
