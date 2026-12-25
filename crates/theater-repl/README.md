@@ -140,7 +140,9 @@ The compile-and-run cycle includes full WASM-to-WASM compilation through the sel
 
 ## Requirements
 
-The following files must exist relative to the working directory:
+The following files must exist relative to the working directory. They are build output,
+not in git; compile them from the `.wisp` beside them, for example
+`granite compile examples/wisp-compiler.wisp examples/wisp-compiler`:
 - `examples/actors/spawn-repl-actor.wasm`
 - `examples/wisp-compiler.wasm`
 
