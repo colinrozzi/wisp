@@ -136,6 +136,7 @@ const DEMO_EXPORTS: &str = r#"
       (i32.add (i32.mul 100 (len-of (w--demo--classify (integer 0))))
         (i32.add (i32.mul 10 (len-of (w--demo--classify (integer 500))))
           (len-of (w--demo--classify (integer 5)))))))))
+(export (fn t-swapped () s32 (begin (budget) (int-of (w--demo--swapped (integer 1) (integer 2))))))
 (export (fn t-unbound () s32
   (begin (budget)
     (value-case (w--demo--broken)
@@ -160,6 +161,8 @@ fn m2_compiled_wisp_module_runs_with_the_interpreters_answers() {
     assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-join"), 7);
     // classify -5 0 500 5 = "neg" "zero" "big" "small": lengths 3 4 3 5
     assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-classify"), 3435);
+    // (define (swapped a b) (let ((a b) (b a)) ...)) of 1 and 2: 10*2 + 1 + 100
+    assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-swapped"), 121);
     // an infinite loop ends with the step limit, as a failure, never a trap
     assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-spin"), 1);
     // mutual recursion ends at the limit too: every compiled function entry charges

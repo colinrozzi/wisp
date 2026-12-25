@@ -105,8 +105,9 @@ fn pure(e: &SExpr) -> bool {
                 x => pure(x),
             }),
             Some("let") => {
-                let binding = v.get(1).and_then(items);
-                binding.is_some_and(|b| b.iter().skip(1).all(pure)) && v[2..].iter().all(pure)
+                let bindings = v.get(1).and_then(let_bindings);
+                bindings.is_some_and(|b| b.iter().filter_map(|b| b.get(1)).all(pure))
+                    && v[2..].iter().all(pure)
             }
             Some(h) if PURE_BUILTINS.contains(&h) => v[1..].iter().all(pure),
             _ => false,
@@ -144,6 +145,18 @@ fn items(e: &SExpr) -> Option<&[SExpr]> {
     match e {
         SExpr::List(v, _) => Some(v),
         _ => None,
+    }
+}
+
+/// A let's bindings, each a list like `(name value)`: one, as `(let (name value) ...)`,
+/// or several, as `(let ((name value) ...) ...)` (the interpreter's let-list?). None if
+/// they aren't lists.
+fn let_bindings(e: &SExpr) -> Option<Vec<&[SExpr]>> {
+    let pair = items(e)?;
+    match pair.first() {
+        Some(SExpr::List(..)) => pair.iter().map(items).collect(),
+        Some(_) => Some(vec![pair]),
+        None => Some(vec![]),
     }
 }
 
@@ -215,6 +228,21 @@ pub(crate) fn read_module(path: &Path, roots: &[PathBuf]) -> Result<WispModule, 
                 m.requires.push(resolve(path, &rel, roots)?);
             }
             Some("define") => {
+                // (define (name param ...) body ...) is (define name (lambda (param ...) body ...))
+                if let Some(SExpr::List(header, span)) = f.get(1) {
+                    let n = header.first().and_then(sym).ok_or("define needs a name")?;
+                    if f.len() < 3 {
+                        return Err(format!("{}: define {n} needs a body", m.name));
+                    }
+                    let mut lambda = vec![
+                        SExpr::Sym("lambda".into(), span.clone()),
+                        SExpr::List(header[1..].to_vec(), span.clone()),
+                    ];
+                    lambda.extend_from_slice(&f[2..]);
+                    m.defines
+                        .push((n.to_string(), SExpr::List(lambda, span.clone())));
+                    continue;
+                }
                 let n = f.get(1).and_then(sym).ok_or("define needs a name")?;
                 let v = f.get(2).ok_or("define needs a value")?;
                 if f.len() != 3 {
@@ -864,20 +892,32 @@ impl Emitter {
             }
             "begin" => self.body(&v[1..], locals),
             "let" => {
-                let pair = v.get(1).and_then(items).ok_or("let expects (name value)")?;
-                let [name, value] = pair else {
-                    return Err("let in the compiled subset takes (name value)".into());
-                };
-                let name = sym(name).ok_or("let binds a symbol")?;
-                let n = self.fresh(name);
-                let ve = self.expr(value, locals)?;
+                let bindings = v
+                    .get(1)
+                    .and_then(let_bindings)
+                    .ok_or("let expects (name value) or ((name value) ...)")?;
+                // every value is compiled outside the let: no binding sees another
                 let mut inner = locals.to_vec();
-                inner.push(Local {
-                    name: name.into(),
-                    expr: n.clone(),
-                });
+                let mut values = vec![];
+                for pair in bindings {
+                    let [name, value] = pair else {
+                        return Err("let in the compiled subset takes (name value)".into());
+                    };
+                    let name = sym(name).ok_or("let binds a symbol")?;
+                    if inner[locals.len()..].iter().any(|l| l.name == name) {
+                        return Err(format!("let binds {name} twice"));
+                    }
+                    let n = self.fresh(name);
+                    values.push((n.clone(), self.expr(value, locals)?));
+                    inner.push(Local {
+                        name: name.into(),
+                        expr: n,
+                    });
+                }
                 let body = self.body(&v[2..], &inner)?;
-                Ok(format!("(let ({n} {ve}) (if (failed? {n}) {n} {body}))"))
+                Ok(values.into_iter().rev().fold(body, |body, (n, ve)| {
+                    format!("(let ({n} {ve}) (if (failed? {n}) {n} {body}))")
+                }))
             }
             "and" | "or" => {
                 if v.len() == 1 {
@@ -1093,12 +1133,17 @@ impl Emitter {
                     }
                 }
                 Some("let") => {
-                    if let Some([name, value]) = v.get(1).and_then(items) {
-                        Self::free(value, bound, out);
-                        let mark = bound.len();
-                        if let Some(n) = sym(name) {
-                            bound.push(n.into());
+                    if let Some(bindings) = v.get(1).and_then(let_bindings) {
+                        for value in bindings.iter().filter_map(|b| b.get(1)) {
+                            Self::free(value, bound, out);
                         }
+                        let mark = bound.len();
+                        bound.extend(
+                            bindings
+                                .iter()
+                                .filter_map(|b| b.first().and_then(sym))
+                                .map(String::from),
+                        );
                         for f in &v[2..] {
                             Self::free(f, bound, out);
                         }

@@ -111,8 +111,13 @@
           (if (i32.and (string=? name "lambda") (i32.eq index 1)) item
             (if (i32.and (string=? name "match") (i32.ge_s index 2)) (specialize-pair item bindings)
               (if (i32.and (string=? name "let") (i32.eq index 1))
-                (specialize-let item bindings) (specialize-body item bindings))))))
+                (if (let-list? (items-of item)) (sequence (specialize-lets (items-of item) 0 bindings (list-new value)))
+                  (specialize-let item bindings))
+                (specialize-body item bindings))))))
           (specialize-body-items items (i32.add index 1) name bindings (list-push out next)))))))
+(fn specialize-lets ((pairs (list value)) (index s32) (bindings (list binding)) (out (list value))) (list value)
+  (if (i32.ge_s index (list-len pairs)) out
+    (specialize-lets pairs (i32.add index 1) bindings (list-push out (specialize-let (list-get pairs index) bindings)))))
 (fn specialize-let ((pair value) (bindings (list binding))) value
   (let (parts (items-of pair))
     (if (if (i32.eq (list-len parts) 4) (string=? (symbol-name (list-get parts 1)) ":") 0)

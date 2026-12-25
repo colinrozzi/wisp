@@ -19,4 +19,8 @@
   (define ping (lambda (n) (pong (+ n 1))))
   (define pong (lambda (n) (ping (+ n 1))))
   ; a name neither defined, imported nor a builtin: the interpreter's error, when evaluated
-  (define broken (lambda () (no-such-fn 1))))
+  (define broken (lambda () (no-such-fn 1)))
+
+  ; the function shorthand, and a let of several bindings: each value is evaluated
+  ; outside the let, so this swaps, and the lambda captures both
+  (define (swapped a b) (let ((a b) (b a)) ((lambda (c) (+ (* 10 a) (+ b c))) 100))))
