@@ -1037,6 +1037,97 @@ fn test_interpreter_lambda_and_let_bodies_are_implicit_begin() {
 }
 
 #[test]
+fn test_interpreter_define_function_shorthand() {
+    let mut s = session();
+    eval(&mut s, "(define (sq x) (* x x))", "#<closure>");
+    eval(&mut s, "(sq 7)", "49");
+    eval(&mut s, "(define (seven) 7)", "#<closure>");
+    eval(&mut s, "(seven)", "7");
+    // The body is an implicit begin, and the function can call itself.
+    eval(
+        &mut s,
+        "(define (count n) n (if (= n 0) 0 (count (- n 1))))",
+        "#<closure>",
+    );
+    eval(&mut s, "(count 10000)", "0");
+    eval(&mut s, "(define (f x x) x)", "error: duplicate parameter");
+    eval(
+        &mut s,
+        "(define (f x))",
+        "error: define expects a body after (name param ...)",
+    );
+    eval(
+        &mut s,
+        "(define ((f x) y) y)",
+        "error: define expects (define (name param ...) body ...)",
+    );
+    eval(&mut s, "(define () 1)", "error: define expects a symbol");
+    eval(
+        &mut s,
+        "(define-syntax def (syntax-rules () ((_ n v) (define (n) v)))) (def eight 8) (eight)",
+        "8",
+    );
+    // A module's error still names the definition.
+    eval(
+        &mut s,
+        "(module m (define (go x x) x))",
+        "error: in (define (go x x) ...): duplicate parameter",
+    );
+}
+
+#[test]
+fn test_interpreter_let_binds_several_names() {
+    let mut s = session();
+    eval(&mut s, "(let ((x 1) (y 2)) (+ x y))", "3");
+    eval(&mut s, "(let ((x 41)) x (+ x 1))", "42");
+    eval(&mut s, "(let () 5)", "5");
+    eval(&mut s, "(let ((x : s64 1) (y 2)) (list x y))", "(1s64 2)");
+    // As in Scheme, no binding sees another.
+    eval(&mut s, "(define x 10)", "10");
+    eval(&mut s, "(let ((x 1) (y x)) y)", "10");
+    eval(&mut s, "(let ((a 1) (b a)) b)", "error: unbound symbol: a");
+    eval(
+        &mut s,
+        "(let ((a 1) (a 2)) a)",
+        "error: duplicate let binding",
+    );
+    eval(
+        &mut s,
+        "(let ((a 1) b) a)",
+        "error: invalid let binding or unsupported type",
+    );
+    eval(&mut s, "(let ((5 1)) 2)", "error: let expects a symbol");
+    eval(
+        &mut s,
+        "(let go ((n 3)) (go n))",
+        "error: let expects (name value) or ((name value) ...); there is no named let, so define a function that calls itself",
+    );
+    // Closures capture the names, and the body's last form is a tail call.
+    eval(
+        &mut s,
+        "((let ((a 1) (b 2)) (lambda (c) (+ a (+ b c)))) 3)",
+        "6",
+    );
+    eval(
+        &mut s,
+        "(define loop (lambda (n) (let ((m (- n 1)) (z 0)) (if (< m z) z (loop m)))))",
+        "#<closure>",
+    );
+    eval(&mut s, "(loop 10000)", "0");
+    // Hygienic macros keep their names apart, and generics fill in type variables.
+    eval(
+        &mut s,
+        "(define-syntax with-temp (syntax-rules () ((_ body) (let ((tmp 0) (u 1)) body)))) (let ((tmp 42)) (with-temp tmp))",
+        "42",
+    );
+    eval(
+        &mut s,
+        "(fn twice ((x T)) (list T) (where T) (let ((a : T x) (e (list-new T))) (list-push (list-push e a) a))) (twice 3)",
+        "#<list s32 (3 3)>",
+    );
+}
+
+#[test]
 fn test_interpreter_unsigned_arithmetic_and_casts() {
     let mut s = session();
     for (source, expected) in [

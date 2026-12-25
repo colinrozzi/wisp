@@ -202,14 +202,27 @@
                   (if (i32.eq (list-len parts) 1) test (eval-body-expected parts 1 env depth 0 (nil) expected))
                   (eval-cond items (i32.add index 1) env depth expected))))))))))
 
+; (define name value), or (define (name param ...) body ...) for
+; (define name (lambda (param ...) body ...)).
 (fn eval-define ((items (list value)) (env (list binding)) (depth s32) (top s32)) value
   (if (i32.eq top 0) (failure "define is only supported at top level")
-    (if (i32.ne (list-len items) 3) (failure "define expects name and expression")
-      (if (symbol? (list-get items 1))
-        (let (v (eval (list-get items 2) env (i32.add depth 1) 0))
-          (if (failed? v) v
-            (publish (binding-key (list-get items 1)) v)))
-        (failure "define expects a symbol")))))
+    (let (header (if (i32.lt_s (list-len items) 2) (nil) (list-get items 1)))
+      (if (if (sequence? header) (i32.gt_s (list-len (items-of header)) 0) 0)
+        (if (i32.eq (symbol? (list-get (items-of header) 0)) 0) (failure "define expects (define (name param ...) body ...)")
+          (if (i32.lt_s (list-len items) 3) (failure "define expects a body after (name param ...)")
+            (publish-define (list-get (items-of header) 0)
+              (eval-lambda (define-lambda (items-of header) items) env))))
+        (if (i32.ne (list-len items) 3) (failure "define expects name and expression")
+          (if (symbol? header)
+            (publish-define header (eval (list-get items 2) env (i32.add depth 1) 0))
+            (failure "define expects a symbol")))))))
+(fn publish-define ((name value) (v value)) value
+  (if (failed? v) v (publish (binding-key name) v)))
+; (lambda (param ...) body ...) from a define's (name param ...) and its items
+(fn define-lambda ((header (list value)) (items (list value))) (list value)
+  (copy-list items 2
+    (list-push (list-push (list-new value) (symbol "lambda"))
+      (sequence (copy-list header 1 (list-new value))))))
 
 (fn has-name? ((params (list value)) (end s32) (name string)) s32
   (if (i32.lt_s end 0) 0
@@ -236,24 +249,51 @@
           (if (failed? checked) checked (closure params (body-form items 2) env (global.get $current-module)))))
       (else (failure "lambda expects a parameter list")))))
 
-; Support both (let (name value) body ...) and (let (name : type value) body ...).
+; (let (name value) body ...) or (let (name : type value) body ...), and with several
+; bindings (let ((name value) (name : type value) ...) body ...): what comes first in
+; the parentheses, a name or a list, tells them apart. As in Scheme, several bindings'
+; values are all evaluated outside the let, so none sees another.
 ; The body forms run in order (an implicit begin); the last one is in tail position.
 (fn eval-let ((items (list value)) (env (list binding)) (depth s32) (expected string)) value
   (if (i32.lt_s (list-len items) 3) (failure "let expects a binding and a body")
     (value-case (list-get items 1)
-      ((sequence pair) (eval-let-binding pair items env depth expected))
-      (else (failure "let expects (name value)")))))
+      ((sequence pair)
+        (if (let-list? pair) (eval-let-list pair 0 items env env depth expected)
+          (eval-let-binding pair items env depth expected)))
+      (else (failure "let expects (name value) or ((name value) ...); there is no named let, so define a function that calls itself")))))
+
+; Are a let's parentheses a list of bindings, rather than one binding?
+(fn let-list? ((pair (list value))) s32
+  (if (i32.eq (list-len pair) 0) 1 (sequence? (list-get pair 0))))
 
 (fn eval-let-binding ((pair (list value)) (items (list value)) (env (list binding)) (depth s32) (expected string)) value
+  (let (v (let-value pair env depth))
+    (if (failed? v) v
+      (eval-body-expected items 2 (extend-env env (binding (binding-key (list-get pair 0)) v)) depth 0 (nil) expected))))
+
+; INNER is the body's environment so far; the values are evaluated in ENV.
+(fn eval-let-list ((pairs (list value)) (index s32) (items (list value)) (env (list binding)) (inner (list binding)) (depth s32) (expected string)) value
+  (if (i32.ge_s index (list-len pairs)) (eval-body-expected items 2 inner depth 0 (nil) expected)
+    (let (pair (items-of (list-get pairs index)))
+      (if (let-duplicate? pairs (i32.sub index 1) pair) (failure "duplicate let binding")
+        (let (v (let-value pair env depth))
+          (if (failed? v) v
+            (eval-let-list pairs (i32.add index 1) items env
+              (extend-env inner (binding (binding-key (list-get pair 0)) v)) depth expected)))))))
+(fn let-duplicate? ((pairs (list value)) (index s32) (pair (list value))) s32
+  (if (i32.or (i32.lt_s index 0) (i32.eq (list-len pair) 0)) 0
+    (if (string=? (binding-key (list-get (items-of (list-get pairs index)) 0)) (binding-key (list-get pair 0))) 1
+      (let-duplicate? pairs (i32.sub index 1) pair))))
+
+; The value of one binding, (name value) or (name : type value), or why it is not one.
+(fn let-value ((pair (list value)) (env (list binding)) (depth s32)) value
   (if (i32.or (i32.eq (list-len pair) 2)
         (if (i32.eq (list-len pair) 4)
           (i32.and (string=? (symbol-name (list-get pair 1)) ":") (known-type? (list-get pair 2) "")) 0))
     (if (symbol? (list-get pair 0))
-      (let (name (binding-key (list-get pair 0)))
-        (let (raw (eval-expected (list-get pair (i32.sub (list-len pair) 1)) env (i32.add depth 1) 0
-                    (if (i32.eq (list-len pair) 4) (symbol-name (list-get pair 2)) "")))
-          (let (v (if (i32.eq (list-len pair) 4) (require-type raw (list-get pair 2)) raw))
-            (if (failed? v) v (eval-body-expected items 2 (extend-env env (binding name v)) depth 0 (nil) expected)))))
+      (let (raw (eval-expected (list-get pair (i32.sub (list-len pair) 1)) env (i32.add depth 1) 0
+                  (if (i32.eq (list-len pair) 4) (symbol-name (list-get pair 2)) "")))
+        (if (i32.eq (list-len pair) 4) (require-type raw (list-get pair 2)) raw))
       (failure "let expects a symbol"))
     (failure "invalid let binding or unsupported type")))
 

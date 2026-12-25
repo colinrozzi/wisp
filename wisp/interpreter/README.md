@@ -50,7 +50,10 @@ Forms include `define`, `lambda`,
 `global`, `global.get`, `global.set`, `include`, `trait`, `instance`, `derive`, `defmacro`, `define-syntax`, `quasiquote`, and
 `export`. Both `(x s32)` and
 `(x : s32)` parameter/field declarations work.
-`let` supports `(let (name expression) body ...)` and `(let (name : type expression) body ...)`.
+`(define (f x y) body ...)` is short for `(define f (lambda (x y) body ...))`.
+`let` supports `(let (name expression) body ...)` and `(let (name : type expression) body ...)`,
+and several bindings of either kind at once: `(let ((x 1) (y : s64 2)) body ...)`. Their
+expressions are evaluated outside the `let`, as in Scheme, so none sees another's name.
 Arithmetic/comparisons `+`, `-`, `*`, `/`, `=`, `<`, `>`, `<=`, `>=` take two numbers of the same
 type (s32, s64, f32, f64, or the unsigned u64, u32 and u16 that host calls return,
 which compare unsigned and wrap at their width); `list`

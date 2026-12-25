@@ -104,10 +104,15 @@
         (eval-module-body forms (i32.add index 1) depth)))))
 
 ; A short picture of a source form for an error: the head and the atoms after it,
-; up to three items, then "..." for the rest: (define web-connection ...).
+; up to three items, then "..." for the rest: (define web-connection ...). A
+; (define (name param ...) ...) shows its name too: (define (web-connection ...) ...).
 (fn form-summary ((form value)) string
   (value-case form
-    ((sequence items) (summary-items items 0 "("))
+    ((sequence items)
+      (let (header (if (i32.ge_s (list-len items) 2) (items-of (list-get items 1)) (list-new value)))
+        (if (i32.and (string=? (symbol-name (list-get items 0)) "define") (i32.gt_s (list-len header) 0))
+          (string-append "(define " (string-append (summary-items header 0 "(") " ...)"))
+          (summary-items items 0 "("))))
     (else (show-syntax form))))
 (fn summary-items ((items (list value)) (index s32) (out string)) string
   (if (i32.ge_s index (list-len items)) (string-append out ")")
