@@ -33,8 +33,8 @@
 //! condition 1). An export answers -1; an import result traps, since the host
 //! is trusted and a typed import has no error to give.
 
-use super::{RecordDef, Type, VariantDef};
-use std::collections::{BTreeMap, HashMap};
+use super::{Function, Import, RecordDef, Type, VariantDef};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The most nodes an input may have (Pack's own limit is 10M).
 pub(crate) const MAX_NODES: u32 = 1 << 22;
@@ -86,13 +86,15 @@ pub(crate) fn mangle(ty: &Type) -> String {
     }
 }
 
+/// Escaped rather than replaced: `ok?` and `ok!` are different types, and each
+/// needs its own validator and codec.
 fn sanitize(name: &str) -> String {
     name.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || "-_".contains(c) {
-                c
+                c.to_string()
             } else {
-                '_'
+                format!("${:x}$", c as u32)
             }
         })
         .collect()
@@ -122,66 +124,150 @@ fn opaque(ty: &Type) -> bool {
 /// The most compound levels (list, option, result, tuple, record, variant) a
 /// type crossing a package boundary may nest. The codec is generated per type,
 /// and a nested level keeps its locals on the codec stack (`$enc_tuple_sp`,
-/// 0xB000-0xBFFF): at most one frame of at most 24 bytes a level, so 4 KB holds
-/// 170 levels. A value can't go deeper than its type: the validator ties its
-/// shape to the type, and recursive types are refused (lux, #184).
+/// 0xB000-0xBFFF): at most one frame of at most `CODEC_FRAME` bytes a level, so
+/// 4 KB holds 170 levels. Outside a variant a value can't go deeper than its
+/// type: the validator ties its shape to the type, and recursive records are
+/// refused (lux, #184). A recursive variant can, so each variant's codec makes
+/// sure of its own room (cgrf_variant.rs).
 pub(crate) const MAX_CODEC_LEVELS: usize = 128;
+/// The most one level puts on the codec stack.
+pub(crate) const CODEC_FRAME: usize = 24;
 
-/// Why `ty` can't cross a package boundary, or Ok: nested past
-/// `MAX_CODEC_LEVELS`, or a record that contains itself (the codec unrolls a
-/// record's fields, so it would never finish generating). A variant counts as
-/// one level and isn't looked into: its codec doesn't unroll its payloads, and
-/// recursive variants (the runtime's own `value`) cross boundaries today; their
-/// validator recurses by calls, within MAX_DEPTH.
-pub(crate) fn check_boundary_type(
+/// How many compound levels `ty` nests, or why it can't cross a package
+/// boundary: nested past `MAX_CODEC_LEVELS`, an `any` or a resource (neither
+/// has a CGRF node of its own), or a record that contains itself (the codec
+/// unrolls a record's fields, so it would never finish generating). A variant
+/// counts as one level: its codec is a function (cgrf_variant.rs), so it may
+/// contain itself, and its payloads are checked on their own.
+pub(crate) fn codec_levels(
     ty: &Type,
     records: &HashMap<String, RecordDef>,
-) -> Result<(), String> {
-    fn levels(
-        ty: &Type,
-        records: &HashMap<String, RecordDef>,
-        path: &mut Vec<String>,
-    ) -> Result<usize, String> {
-        let deepest = |ts: Vec<&Type>, path: &mut Vec<String>| -> Result<usize, String> {
-            let mut most = 0;
-            for t in ts {
-                most = most.max(levels(t, records, path)?);
-            }
-            Ok(most)
-        };
-        let named =
-            |name: &String, ts: Vec<&Type>, path: &mut Vec<String>| -> Result<usize, String> {
-                if path.contains(name) {
-                    return Err(format!("{name} contains itself"));
-                }
-                path.push(name.clone());
-                let n = deepest(ts, path)?;
-                path.pop();
-                Ok(1 + n)
-            };
-        match ty {
-            Type::List(t) | Type::Option(t) => Ok(1 + levels(t, records, path)?),
-            Type::Result(t, e) => Ok(1 + deepest(vec![t, e], path)?),
-            Type::Tuple(ts) => Ok(1 + deepest(ts.iter().collect(), path)?),
-            Type::Record(name) => {
-                let fields: Vec<&Type> = records
-                    .get(name)
-                    .map(|d| d.fields.iter().map(|f| &f.ty).collect())
-                    .unwrap_or_default();
-                named(name, fields, path)
-            }
-            Type::Variant(_) => Ok(1),
-            _ => Ok(0),
-        }
-    }
-    let n = levels(ty, records, &mut Vec::new())
-        .map_err(|why| format!("a recursive type can't cross a package boundary: {why}"))?;
-    if n > MAX_CODEC_LEVELS {
+    variants: &HashMap<String, VariantDef>,
+) -> Result<usize, String> {
+    let mut levels = Levels {
+        records,
+        variants,
+        checked: HashSet::new(),
+    };
+    within_limit(levels.of(ty, &mut Vec::new())?)
+}
+
+fn within_limit(levels: usize) -> Result<usize, String> {
+    if levels > MAX_CODEC_LEVELS {
         return Err(format!(
-            "a type nested {n} levels deep can't cross a package boundary (at most {MAX_CODEC_LEVELS})"
+            "a type nested {levels} levels deep can't cross a package boundary (at most {MAX_CODEC_LEVELS})"
         ));
     }
+    Ok(levels)
+}
+
+struct Levels<'a> {
+    records: &'a HashMap<String, RecordDef>,
+    variants: &'a HashMap<String, VariantDef>,
+    /// the variants whose payloads are checked, or being checked
+    checked: HashSet<String>,
+}
+
+impl Levels<'_> {
+    /// `path` holds the records `ty` is nested in, up to the closest variant.
+    fn of(&mut self, ty: &Type, path: &mut Vec<String>) -> Result<usize, String> {
+        let inside = match ty {
+            Type::List(t) | Type::Option(t) => self.of(t, path)?,
+            Type::Result(t, e) => self.of(t, path)?.max(self.of(e, path)?),
+            Type::Tuple(ts) => self.deepest(ts, path)?,
+            Type::Record(name) => {
+                if path.contains(name) {
+                    return Err(format!(
+                        "a recursive type can't cross a package boundary: {name} contains itself"
+                    ));
+                }
+                let fields: Vec<Type> = self
+                    .records
+                    .get(name)
+                    .map(|d| d.fields.iter().map(|f| f.ty.clone()).collect())
+                    .unwrap_or_default();
+                path.push(name.clone());
+                let n = self.deepest(&fields, path)?;
+                path.pop();
+                n
+            }
+            Type::Variant(name) => {
+                if self.checked.insert(name.clone())
+                    && let Some(def) = self.variants.get(name)
+                {
+                    for case in &def.cases {
+                        within_limit(self.deepest(&case.payload, &mut Vec::new())?)?;
+                    }
+                }
+                0
+            }
+            Type::Any => {
+                return Err(
+                    "an `any` crosses a package boundary only as the one parameter or the whole result, not inside another type or among several parameters"
+                        .into(),
+                );
+            }
+            Type::Resource(name) => {
+                return Err(format!(
+                    "the resource or capability {name} can't cross a package boundary"
+                ));
+            }
+            Type::Borrow(inner) => return self.of(inner, path),
+            _ => return Ok(0),
+        };
+        Ok(inside + 1)
+    }
+
+    fn deepest(&mut self, ts: &[Type], path: &mut Vec<String>) -> Result<usize, String> {
+        let mut most = 0;
+        for t in ts {
+            most = most.max(self.of(t, path)?);
+        }
+        Ok(most)
+    }
+}
+
+/// Why a function with these types can't be called across a package boundary,
+/// or Ok. An `any` is a whole CGRF buffer: fine as the result, and as the one
+/// parameter where `any_param` says so.
+fn check_signature<'t>(
+    params: impl ExactSizeIterator<Item = &'t Type>,
+    result: &Type,
+    any_param: bool,
+    records: &HashMap<String, RecordDef>,
+    variants: &HashMap<String, VariantDef>,
+) -> Result<(), String> {
+    let any_param = any_param && params.len() == 1;
+    for ty in params {
+        if !(any_param && matches!(ty, Type::Any)) {
+            codec_levels(ty, records, variants)?;
+        }
+    }
+    if !matches!(result, Type::Any) {
+        codec_levels(result, records, variants)?;
+    }
     Ok(())
+}
+
+/// Why `func` can't be exported, or Ok.
+pub(crate) fn check_export(
+    func: &Function,
+    records: &HashMap<String, RecordDef>,
+    variants: &HashMap<String, VariantDef>,
+) -> Result<(), String> {
+    let params = func.params.iter().map(|p| &p.ty);
+    check_signature(params, &func.return_type, true, records, variants)
+}
+
+/// Why `import` can't be called by name, or Ok (`raw-invoke` passes CGRF as it
+/// is, whatever the declared types).
+pub(crate) fn check_import(
+    import: &Import,
+    records: &HashMap<String, RecordDef>,
+    variants: &HashMap<String, VariantDef>,
+) -> Result<(), String> {
+    let params = import.params.iter().map(|p| &p.ty);
+    check_signature(params, &import.return_type, false, records, variants)
 }
 
 /// The input type an export's validator checks its root against: the single

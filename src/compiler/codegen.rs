@@ -1048,7 +1048,7 @@ pub(crate) fn gen_expr(
             );
             let store_instr = match inner_type {
                 Type::S32 => "i32.store",
-                Type::S64 => "i64.store",
+                Type::S64 | Type::U64 => "i64.store",
                 Type::F32 => "f32.store",
                 Type::F64 => "f64.store",
                 _ => "i32.store",
@@ -1105,7 +1105,7 @@ pub(crate) fn gen_expr(
             );
             let store_instr = match ok_type {
                 Type::S32 => "i32.store",
-                Type::S64 => "i64.store",
+                Type::S64 | Type::U64 => "i64.store",
                 Type::F32 => "f32.store",
                 Type::F64 => "f64.store",
                 _ => "i32.store",
@@ -1144,7 +1144,7 @@ pub(crate) fn gen_expr(
             );
             let store_instr = match err_type {
                 Type::S32 => "i32.store",
-                Type::S64 => "i64.store",
+                Type::S64 | Type::U64 => "i64.store",
                 Type::F32 => "f32.store",
                 Type::F64 => "f64.store",
                 _ => "i32.store",
@@ -1187,7 +1187,7 @@ pub(crate) fn gen_expr(
                 }
                 out.push_str(&format!("{}local.get {}\n", pad, val_local));
                 let store_instr = match val_ty {
-                    Type::S64 => "i64.store",
+                    Type::S64 | Type::U64 => "i64.store",
                     Type::F32 => "f32.store",
                     Type::F64 => "f64.store",
                     _ => "i32.store", // s32, u8, pointers
@@ -1380,7 +1380,7 @@ pub(crate) fn gen_expr(
             out.push_str(&format!("{}local.get {}\n", pad, value_local));
             let store_instr = match &elem_type {
                 Type::S32 => "i32.store",
-                Type::S64 => "i64.store",
+                Type::S64 | Type::U64 => "i64.store",
                 Type::F32 => "f32.store",
                 Type::F64 => "f64.store",
                 _ => "i32.store",
@@ -1444,7 +1444,7 @@ pub(crate) fn gen_expr(
                 "{pad}local.get {list_local}\n{pad}i32.load offset=8\n{pad}local.get {index_local}\n{pad}i32.const {elem_size}\n{pad}i32.mul\n{pad}i32.add\n{pad}local.set {addr_local}\n"
             ));
             let (load_instr, store_instr) = match &elem_type {
-                Type::S64 => ("i64.load", "i64.store"),
+                Type::S64 | Type::U64 => ("i64.load", "i64.store"),
                 Type::F32 => ("f32.load", "f32.store"),
                 Type::F64 => ("f64.load", "f64.store"),
                 _ => ("i32.load", "i32.store"),
@@ -1551,7 +1551,7 @@ pub(crate) fn gen_expr(
             // Load element
             let load_instr = match &elem_type {
                 Type::S32 => "i32.load",
-                Type::S64 => "i64.load",
+                Type::S64 | Type::U64 => "i64.load",
                 Type::F32 => "f32.load",
                 Type::F64 => "f64.load",
                 _ => "i32.load",
@@ -3314,7 +3314,7 @@ pub(crate) fn generate_wat_pack(
 /// so whatever the declared type, a call is an ordinary `(err ...)` in Wisp. A typed
 /// call is different: its wrapper would decode this as the declared type, so for a
 /// return other than result, any or unit the wrapper traps instead
-/// ([`generate_denied_trap_wrapper`]). A stub never invents a value (lux).
+/// ([`generate_trap_wrapper`]). A stub never invents a value (lux).
 pub(crate) fn denied_import_answer(import: &Import) -> Result<Vec<u8>, String> {
     use pack::abi::{Value, ValueType};
     let value = if is_unit_type(&import.return_type) {
@@ -3344,15 +3344,17 @@ fn denied_answer_decodes(import: &Import) -> bool {
         || matches!(import.return_type, Type::Any | Type::Result(_, _))
 }
 
-/// The typed wrapper for a denied import whose return type its stub can't answer: a
-/// call traps, which stops the actor, rather than decode a value of the wrong type.
-fn generate_denied_trap_wrapper(out: &mut String, import: &Import) {
+/// The typed wrapper for an import that has no working one: a denied import whose
+/// return type its stub can't answer, or one whose types have no codec (the checker
+/// refuses a typed call to that; `raw-invoke` doesn't use the wrapper). A call traps,
+/// which stops the actor, rather than decode a value of the wrong type.
+fn generate_trap_wrapper(out: &mut String, import: &Import, why: &str) {
     out.push_str(&format!("  (func ${} ", import.name));
     for param in &import.params {
         out.push_str(&format!("(param ${} {}) ", param.name, wat_type(&param.ty)));
     }
     out.push_str(&format!(
-        "{}\n    ;; {}.{} is not granted to this package (0305)\n    unreachable)\n",
+        "{}\n    ;; {}.{} {why}\n    unreachable)\n",
         emit_wat_result(&import.return_type),
         import.module,
         import.name
@@ -3494,18 +3496,20 @@ pub(crate) fn generate_wat_pack_denying(
     // the same function name (store.exists / filesystem.exists) would otherwise emit
     // two `$exists` wrappers. The bare-name-called wrappers all have unique names.
     let mut wrapped = std::collections::HashSet::new();
-    for import in &prog.imports {
-        if wrapped.insert(import.name.clone()) {
-            generate_import_wrapper(&mut out, import);
+    let mut codecs = super::cgrf_variant::VariantCodecs::new(&records_map, &variants_map);
+    let imports = prog.imports.iter().map(|import| (import, false));
+    for (import, denied) in imports.chain(denied.iter().map(|(import, _)| (import, true))) {
+        if !wrapped.insert(import.name.clone()) {
+            continue;
         }
-    }
-    for (import, _) in denied {
-        if wrapped.insert(import.name.clone()) {
-            if denied_answer_decodes(import) {
-                generate_import_wrapper(&mut out, import);
-            } else {
-                generate_denied_trap_wrapper(&mut out, import);
-            }
+        if denied && !denied_answer_decodes(import) {
+            generate_trap_wrapper(&mut out, import, "is not granted to this package (0305)");
+        } else if super::cgrf_validate::check_import(import, &records_map, &variants_map).is_err() {
+            generate_trap_wrapper(&mut out, import, "has a type no typed call can carry");
+        } else {
+            generate_import_wrapper(&mut out, import);
+            import.params.iter().for_each(|p| codecs.add_encoded(&p.ty));
+            codecs.add_decoded(&import.return_type);
         }
     }
 
@@ -3568,22 +3572,19 @@ pub(crate) fn generate_wat_pack_denying(
             let types: Vec<Type> = func.params.iter().map(|p| p.ty.clone()).collect();
             validators.add(&super::cgrf_validate::params_type(&types));
         }
+        func.params.iter().for_each(|p| codecs.add_decoded(&p.ty));
+        codecs.add_encoded(&func.return_type);
     }
     // import wrappers use its checked reads
     if !prog.exports.is_empty() || !prog.imports.is_empty() {
         validators.emit(&mut out);
     }
+    codecs.emit(&mut out);
 
     // Generate Pack wrappers for exported functions
     for export in &prog.exports {
         let func = find_function(prog, &export.func_name);
-        generate_pack_wrapper(
-            &mut out,
-            func,
-            &export.export_name,
-            &records_map,
-            &variants_map,
-        );
+        generate_pack_wrapper(&mut out, func, &export.export_name);
     }
 
     // Static data (every literal is interned by now), then the heap.
@@ -3623,13 +3624,7 @@ pub(crate) fn generate_wat_pack_denying(
 /// The wrapper has signature: (in_ptr, in_len, out_ptr_ptr, out_len_ptr) -> status
 /// Guest-allocates ABI: guest allocates output buffer, writes ptr/len to provided slots.
 /// Returns 0 on success, -1 on error.
-pub(crate) fn generate_pack_wrapper(
-    out: &mut String,
-    func: &Function,
-    export_name: &str,
-    records: &HashMap<String, RecordDef>,
-    variants: &HashMap<String, VariantDef>,
-) {
+pub(crate) fn generate_pack_wrapper(out: &mut String, func: &Function, export_name: &str) {
     let wrapper_name = format!("{}__export", func.name);
     let internal_name = format!("${}", func.name);
 
@@ -3643,146 +3638,26 @@ pub(crate) fn generate_pack_wrapper(
     out.push_str("    (local $bytes_written i32)\n");
 
     // Declare local for the result value (locals must be at the top)
-    // S64 and F32/F64 use their native types; everything else is i32 (value or pointer)
-    match &func.return_type {
-        Type::S64 => out.push_str("    (local $value i64)\n"),
-        Type::F32 => out.push_str("    (local $value f32)\n"),
-        Type::F64 => out.push_str("    (local $value f64)\n"),
-        _ => out.push_str("    (local $value i32)\n"),
-    }
+    out.push_str(&format!(
+        "    (local $value {})\n",
+        wat_type(&func.return_type)
+    ));
 
     // Declare locals for parameters
     for param in &func.params {
-        let local_type = match &param.ty {
-            Type::S64 => "i64",
-            Type::F32 => "f32",
-            Type::F64 => "f64",
-            _ => "i32", // s32, string, records, etc. are all i32
-        };
         out.push_str(&format!(
             "    (local $param_{} {})\n",
-            param.name, local_type
+            param.name,
+            wat_type(&param.ty)
         ));
-    }
-
-    // Additional locals needed for string decoding
-    let needs_string_decode = func.params.iter().any(|p| matches!(p.ty, Type::Str));
-    if needs_string_decode {
-        out.push_str("    (local $str_len i32)\n");
-        out.push_str("    (local $str_ptr i32)\n");
-    }
-
-    // Additional locals needed for record/option/variant/result decoding
-    let needs_compound_decode = func.params.iter().any(|p| {
-        matches!(
-            p.ty,
-            Type::Record(_) | Type::Option(_) | Type::Variant(_) | Type::Result(_, _)
-        )
-    });
-    if needs_compound_decode {
-        out.push_str("    (local $rec_ptr i32)\n");
-        out.push_str("    (local $field_val i32)\n");
-        // Tree traversal locals needed for v2 format decoding
-        out.push_str("    (local $child_idx i32)\n");
-        out.push_str("    (local $child_offset i32)\n");
-        out.push_str("    (local $scan_i i32)\n");
-        out.push_str("    (local $payload_len i32)\n");
-    }
-
-    // Local for runtime offset tracking in tuple decoding
-    // Needed when any tuple element has variable size (strings, lists, etc.)
-    let needs_runtime_offset = func.params.len() > 1
-        && func
-            .params
-            .iter()
-            .any(|p| matches!(p.ty, Type::Str | Type::List(_)));
-    if needs_runtime_offset {
-        out.push_str("    (local $node_offset i32)\n");
-        out.push_str("    (local $data_len i32)\n");
-    }
-
-    // Additional locals for list decoding
-    let needs_list_decode = func.params.iter().any(|p| matches!(p.ty, Type::List(_)));
-    if needs_list_decode {
-        out.push_str("    (local $list_ptr i32)\n");
-        out.push_str("    (local $list_len i32)\n");
-        out.push_str("    (local $list_data i32)\n");
-        out.push_str("    (local $list_i i32)\n");
-        out.push_str("    (local $elem_offset i32)\n");
-    }
-
-    // Additional locals for tree traversal (multi-param with complex types)
-    let needs_tree_traversal = func.params.len() > 1
-        && func.params.iter().any(|p| {
-            matches!(
-                p.ty,
-                Type::Record(_)
-                    | Type::Option(_)
-                    | Type::Variant(_)
-                    | Type::Result(_, _)
-                    | Type::Tuple(_)
-                    | Type::List(_)
-            )
-        });
-    if needs_tree_traversal {
-        out.push_str("    (local $tuple_offset i32)\n");
-        // Only declare tree traversal locals not already declared by needs_compound_decode
-        if !needs_compound_decode {
-            out.push_str("    (local $child_idx i32)\n");
-            out.push_str("    (local $child_offset i32)\n");
-            out.push_str("    (local $scan_i i32)\n");
-            out.push_str("    (local $payload_len i32)\n");
-        }
-        // Only declare if not already declared above
-        if !needs_string_decode {
-            out.push_str("    (local $str_len i32)\n");
-        }
-        if !needs_runtime_offset {
-            out.push_str("    (local $data_len i32)\n");
-        }
     }
 
     // Locals for recursive CGRF encoding of return value
     generate_cgrf_array_locals(out);
-    out.push_str("    (local $buf_cursor i32)\n");
-    out.push_str("    (local $node_idx i32)\n");
-    out.push_str("    (local $enc_root_idx i32)\n");
-    out.push_str("    (local $enc_header_start i32)\n");
-    out.push_str("    (local $enc_tmp i32)\n");
-    out.push_str("    (local $enc_tmp_i64 i64)\n");
-    out.push_str("    (local $enc_tmp_f32 f32)\n");
-    out.push_str("    (local $enc_tmp_f64 f64)\n");
-    out.push_str("    (local $enc_save_child i32)\n");
-    out.push_str("    (local $enc_save_root i32)\n");
-    out.push_str("    (local $enc_result_ptr i32)\n");
-    out.push_str("    (local $enc_result_tag i32)\n");
-    out.push_str("    (local $enc_str_ptr i32)\n");
-    out.push_str("    (local $enc_tuple_header i32)\n");
-    out.push_str("    (local $enc_tuple_ci_pos i32)\n");
-    out.push_str("    (local $enc_list_header i32)\n");
-    out.push_str("    (local $enc_list_ci_pos i32)\n");
-    out.push_str("    (local $enc_list_i i32)\n");
-    out.push_str("    (local $enc_list_len i32)\n");
-    out.push_str("    (local $enc_list_data i32)\n");
-    out.push_str("    (local $enc_list_root_idx i32)\n");
+    emit_encoder_locals(out);
 
     // Locals for recursive CGRF decoding of input parameters
-    out.push_str("    (local $dec_node_offset i32)\n");
-    out.push_str("    (local $dec_result i32)\n");
-    out.push_str("    (local $dec_child_idx i32)\n");
-    out.push_str("    (local $dec_scan_offset i32)\n");
-    out.push_str("    (local $dec_scan_i i32)\n");
-    out.push_str("    (local $dec_payload_len i32)\n");
-    out.push_str("    (local $dec_tmp i32)\n");
-    out.push_str("    (local $dec_opt_ptr i32)\n");
-    out.push_str("    (local $dec_opt_node_offset i32)\n");
-    out.push_str("    (local $dec_tuple_ptr i32)\n");
-    out.push_str("    (local $dec_tuple_node_offset i32)\n");
-    out.push_str("    (local $dec_list_ptr i32)\n");
-    out.push_str("    (local $dec_list_data i32)\n");
-    out.push_str("    (local $dec_list_len i32)\n");
-    out.push_str("    (local $dec_list_i i32)\n");
-    out.push_str("    (local $dec_list_node_offset i32)\n");
+    emit_decoder_locals(out);
     // the argument tuple's node, while each argument is decoded
     out.push_str("    (local $args_node i32)\n");
 
@@ -3806,89 +3681,28 @@ pub(crate) fn generate_pack_wrapper(
     if !func.params.is_empty() {
         out.push_str("    ;; Decode input parameters from CGRF\n");
 
-        if func.params.len() == 1 {
-            // Single parameter: use recursive decoder for compound types,
-            // fall back to old decoder for simple types
-            let param = &func.params[0];
-            // The small scalars have no arm in generate_cgrf_decode_param (they
-            // decoded as 0); the recursive decoder reads them.
-            // A record too: generate_cgrf_decode_param's record arm reads only scalar
-            // fields at fixed offsets (a string field decoded empty); the recursive
-            // decoder's reads its node.
-            let use_recursive = matches!(
-                param.ty,
-                Type::Option(_)
-                    | Type::List(_)
-                    | Type::Tuple(_)
-                    | Type::Result(_, _)
-                    | Type::Bool
-                    | Type::U8
-                    | Type::U16
-                    | Type::U32
-            ) || (matches!(param.ty, Type::Record(_))
-                && decodes_by_index(&param.ty));
-            if use_recursive {
-                // Read root_index from CGRF header
-                out.push_str("    local.get $in_ptr\n");
-                out.push_str("    i32.const 12\n");
-                out.push_str("    i32.add\n");
-                out.push_str("    i32.load\n");
-                out.push_str("    local.set $dec_child_idx\n");
-                // Find root node offset
-                generate_dec_find_node_by_index(out);
+        if let [param] = func.params.as_slice() {
+            if matches!(param.ty, Type::Any) {
+                emit_decode_any_param(out, &param.name);
+            } else {
+                emit_find_root(out);
                 // A declared tuple is the value itself, not an argument wrapper.
                 if !matches!(param.ty, Type::Tuple(_)) {
-                    // Check if root is a Tuple wrapper (e.g. Theater sends Tuple(state, params))
-                    // If so, unwrap by following child_indices[0] to the actual parameter node
-                    // Node tag byte: Tuple = 0x0B
-                    out.push_str("    ;; Check if root is a Tuple wrapper and unwrap if so\n");
-                    out.push_str("    local.get $in_ptr\n");
-                    out.push_str("    local.get $dec_node_offset\n");
-                    out.push_str("    i32.add\n");
-                    out.push_str("    i32.load8_u\n");
-                    out.push_str(&format!("    i32.const {}\n", CGRF_TUPLE));
-                    out.push_str("    i32.eq\n");
-                    out.push_str("    (if\n");
-                    out.push_str("      (then\n");
-                    // Tuple node: [tag:4][payload_len:4][child_count:4][child_indices:4*N]
-                    // child_indices[0] is at node_offset + 12
-                    out.push_str("        local.get $in_ptr\n");
-                    out.push_str("        local.get $dec_node_offset\n");
-                    out.push_str("        i32.add\n");
-                    out.push_str("        i32.const 12\n");
-                    out.push_str("        i32.add\n");
-                    out.push_str("        i32.load\n");
-                    out.push_str("        local.set $dec_child_idx\n");
-                    // Find the actual parameter node
+                    // Theater passes the arguments as a tuple, so a root tuple holds the
+                    // parameter: [kind:4][payload_len:4][count:4][child indices]
+                    out.push_str(&format!(
+                        "    ;; Unwrap an argument tuple\n    local.get $in_ptr\n    local.get $dec_node_offset\n    i32.add\n    i32.load8_u\n    i32.const {CGRF_TUPLE}\n    i32.eq\n    if\n    local.get $in_ptr\n    local.get $dec_node_offset\n    i32.add\n    i32.load offset=12\n    local.set $dec_child_idx\n"
+                    ));
                     generate_dec_find_node_by_index(out);
-                    out.push_str("      )\n");
-                    out.push_str("    )\n");
-                    // Decode recursively (now pointing at the actual parameter node)
+                    out.push_str("    end\n");
                 }
-                generate_cgrf_decode_recursive(out, &param.ty);
-                // Store result
-                out.push_str("    local.get $dec_result\n");
-                out.push_str(&format!("    local.set $param_{}\n", param.name));
-            } else {
-                generate_cgrf_decode_param(
-                    out,
-                    &param.ty,
-                    &param.name,
-                    0,
-                    false,
-                    records,
-                    variants,
-                );
+                emit_decode_param(out, param);
             }
-        } else if func.params.iter().all(|p| decodes_by_index(&p.ty)) {
-            // Multiple parameters: the root is a tuple of them. Find each one by
-            // its child index, as a single tuple parameter is decoded, rather
-            // than at the fixed offsets below, which misread a list among them.
+        } else {
+            // Several parameters: the root is a tuple of them, each found by its
+            // child index, as a single tuple parameter's fields are.
             out.push_str("    ;; Multiple params: each by the argument tuple's child index\n");
-            out.push_str(
-                "    local.get $in_ptr\n    i32.load offset=12\n    local.set $dec_child_idx\n",
-            );
-            generate_dec_find_node_by_index(out);
+            emit_find_root(out);
             out.push_str("    local.get $dec_node_offset\n    local.set $args_node\n");
             for (i, param) in func.params.iter().enumerate() {
                 out.push_str(&format!("    ;; argument {} '{}'\n", i, param.name));
@@ -3898,49 +3712,7 @@ pub(crate) fn generate_pack_wrapper(
                     12 + 4 * i
                 ));
                 generate_dec_find_node_by_index(out);
-                let direct = match &param.ty {
-                    Type::S64 => Some("i64.load"),
-                    Type::F32 => Some("f32.load"),
-                    Type::F64 => Some("f64.load"),
-                    _ => None,
-                };
-                if let Some(load) = direct {
-                    // 64-bit and float scalars straight into their own typed local
-                    out.push_str(&format!(
-                        "    local.get $in_ptr\n    local.get $dec_node_offset\n    i32.add\n    {load} offset=8\n    local.set $param_{}\n",
-                        param.name
-                    ));
-                } else {
-                    generate_cgrf_decode_recursive(out, &param.ty);
-                    out.push_str(&format!(
-                        "    local.get $dec_result\n    local.set $param_{}\n",
-                        param.name
-                    ));
-                }
-            }
-        } else {
-            // Multiple parameters: root is a tuple, decode each element
-            out.push_str("    ;; Multiple params - expecting tuple root\n");
-
-            if needs_runtime_offset {
-                // Initialize node offset to 16 (start of first child node)
-                out.push_str("    i32.const 16\n");
-                out.push_str("    local.set $node_offset\n");
-            }
-
-            // Child nodes are encoded first (depth-first), so they start at offset 16
-            // and are laid out sequentially by node index
-            for (idx, param) in func.params.iter().enumerate() {
-                generate_cgrf_decode_tuple_param(
-                    out,
-                    &param.ty,
-                    &param.name,
-                    idx,
-                    &func.params,
-                    needs_runtime_offset,
-                    records,
-                    variants,
-                );
+                emit_decode_param(out, param);
             }
         }
     }
@@ -4105,6 +3877,41 @@ pub(crate) fn generate_pack_wrapper(
     out.push_str("  )\n");
 }
 
+/// Find the root node: its offset in `$dec_node_offset`.
+fn emit_find_root(out: &mut String) {
+    out.push_str("    local.get $in_ptr\n    i32.load offset=12\n    local.set $dec_child_idx\n");
+    generate_dec_find_node_by_index(out);
+}
+
+/// Decode the node at `$dec_node_offset` into the parameter's local: a 64-bit or float
+/// scalar straight into it (`$dec_result` is an i32), anything else recursively.
+fn emit_decode_param(out: &mut String, param: &Parameter) {
+    let direct = match &param.ty {
+        Type::S64 | Type::U64 => Some("i64.load"),
+        Type::F32 => Some("f32.load"),
+        Type::F64 => Some("f64.load"),
+        _ => None,
+    };
+    if let Some(load) = direct {
+        out.push_str(&format!(
+            "    local.get $in_ptr\n    local.get $dec_node_offset\n    i32.add\n    {load} offset=8\n"
+        ));
+    } else {
+        generate_cgrf_decode_recursive(out, &param.ty);
+        out.push_str("    local.get $dec_result\n");
+    }
+    out.push_str(&format!("    local.set $param_{}\n", param.name));
+}
+
+/// An export's only parameter, an `any`: the whole input buffer is the value. Copy it
+/// into a length-prefixed blob [len:u32][cgrf bytes], as constructed values are.
+fn emit_decode_any_param(out: &mut String, param_name: &str) {
+    // The bytes before the length, as in the string decoder.
+    out.push_str(&format!(
+        "    ;; Decode `any`: copy input CGRF into a len-prefixed blob\n    local.get $in_len\n    i32.const 4\n    i32.add\n    call $__alloc\n    local.set $any_ptr\n    local.get $any_ptr\n    i32.const 4\n    i32.add\n    local.get $in_ptr\n    local.get $in_len\n    memory.copy\n    local.get $any_ptr\n    local.get $in_len\n    i32.store\n    local.get $any_ptr\n    local.set $param_{param_name}\n"
+    ));
+}
+
 /// The internal symbol for an import's raw CGRF entry point, qualified by
 /// interface so same-named functions in different interfaces don't collide
 /// (e.g. store.exists vs filesystem.exists). The WASM import's module/name are
@@ -4158,26 +3965,12 @@ pub(crate) fn generate_import_wrapper(out: &mut String, import: &Import) {
             | Type::List(_)
             | Type::Result(_, _)
             | Type::Record(_)
+            | Type::Variant(_)
             | Type::Str
     );
     if needs_complex_decode {
         out.push_str("    (local $in_ptr i32)\n"); // for decoder - points to output buffer
-        out.push_str("    (local $dec_node_offset i32)\n");
-        out.push_str("    (local $dec_result i32)\n");
-        out.push_str("    (local $dec_child_idx i32)\n");
-        out.push_str("    (local $dec_scan_offset i32)\n");
-        out.push_str("    (local $dec_scan_i i32)\n");
-        out.push_str("    (local $dec_payload_len i32)\n");
-        out.push_str("    (local $dec_tmp i32)\n");
-        out.push_str("    (local $dec_opt_ptr i32)\n");
-        out.push_str("    (local $dec_opt_node_offset i32)\n");
-        out.push_str("    (local $dec_tuple_ptr i32)\n");
-        out.push_str("    (local $dec_tuple_node_offset i32)\n");
-        out.push_str("    (local $dec_list_ptr i32)\n");
-        out.push_str("    (local $dec_list_data i32)\n");
-        out.push_str("    (local $dec_list_len i32)\n");
-        out.push_str("    (local $dec_list_i i32)\n");
-        out.push_str("    (local $dec_list_node_offset i32)\n");
+        emit_decoder_locals(out);
     }
 
     // Local for the dynamic `any` boundary codec (len-prefixed CGRF blob)
@@ -4206,27 +3999,7 @@ pub(crate) fn generate_import_wrapper(out: &mut String, import: &Import) {
         // generic single-arg encoder below, which needs $buf_cursor et al.
         || (import.params.len() == 1 && !matches!(import.params[0].ty, Type::S32));
     if needs_complex_encode {
-        out.push_str("    (local $buf_cursor i32)\n");
-        out.push_str("    (local $node_idx i32)\n");
-        out.push_str("    (local $enc_root_idx i32)\n");
-        out.push_str("    (local $enc_header_start i32)\n");
-        out.push_str("    (local $enc_tmp i32)\n");
-        out.push_str("    (local $enc_tmp_i64 i64)\n");
-        out.push_str("    (local $enc_tmp_f32 f32)\n");
-        out.push_str("    (local $enc_tmp_f64 f64)\n");
-        out.push_str("    (local $enc_save_child i32)\n");
-        out.push_str("    (local $enc_save_root i32)\n");
-        out.push_str("    (local $enc_result_ptr i32)\n");
-        out.push_str("    (local $enc_result_tag i32)\n");
-        out.push_str("    (local $enc_str_ptr i32)\n");
-        out.push_str("    (local $enc_tuple_header i32)\n");
-        out.push_str("    (local $enc_tuple_ci_pos i32)\n");
-        out.push_str("    (local $enc_list_header i32)\n");
-        out.push_str("    (local $enc_list_ci_pos i32)\n");
-        out.push_str("    (local $enc_list_i i32)\n");
-        out.push_str("    (local $enc_list_len i32)\n");
-        out.push_str("    (local $enc_list_data i32)\n");
-        out.push_str("    (local $enc_list_root_idx i32)\n");
+        emit_encoder_locals(out);
     }
 
     // Allocate I/O buffers from heap (avoids collisions when modules are composed)
@@ -4833,6 +4606,7 @@ pub(crate) fn generate_import_wrapper(out: &mut String, import: &Import) {
             | Type::List(_)
             | Type::Result(_, _)
             | Type::Record(_)
+            | Type::Variant(_)
             | Type::Str => {
                 // Use recursive decoder for complex types
                 // Set up $in_ptr to point to the output buffer (becomes input for decoding)
@@ -4870,7 +4644,9 @@ pub(crate) fn generate_import_wrapper(out: &mut String, import: &Import) {
                 out.push_str("    i32.store\n");
                 out.push_str("    local.get $any_ptr\n");
             }
-            _ => out.push_str("    i32.const 0\n"),
+            Type::Resource(_) | Type::Borrow(_) => {
+                unreachable!("codec_levels refuses {:?}", import.return_type)
+            }
         }
         let section = out.split_off(decode_start);
         out.push_str(&super::cgrf_validate::checked_reads(&section));
@@ -5224,9 +5000,10 @@ pub(crate) fn enc_local_for_type(ty: &Type) -> &'static str {
 /// Width of a primitive element in a packed CGRF Array node.
 pub(crate) fn cgrf_array_width(ty: &Type) -> Option<usize> {
     match ty {
-        Type::U8 => Some(1),
-        Type::S32 | Type::F32 => Some(4),
-        Type::S64 | Type::F64 => Some(8),
+        Type::Bool | Type::U8 => Some(1),
+        Type::U16 => Some(2),
+        Type::S32 | Type::U32 | Type::F32 => Some(4),
+        Type::S64 | Type::U64 | Type::F64 => Some(8),
         _ => None,
     }
 }
@@ -5239,13 +5016,61 @@ pub(crate) fn generate_cgrf_array_locals(out: &mut String) {
     }
 }
 
+/// The locals `generate_cgrf_encode_recursive` works in, besides `$out_ptr` and the
+/// array locals.
+pub(crate) fn emit_encoder_locals(out: &mut String) {
+    out.push_str("    (local $buf_cursor i32)\n");
+    out.push_str("    (local $node_idx i32)\n");
+    out.push_str("    (local $enc_root_idx i32)\n");
+    out.push_str("    (local $enc_header_start i32)\n");
+    out.push_str("    (local $enc_tmp i32)\n");
+    out.push_str("    (local $enc_tmp_i64 i64)\n");
+    out.push_str("    (local $enc_tmp_f32 f32)\n");
+    out.push_str("    (local $enc_tmp_f64 f64)\n");
+    out.push_str("    (local $enc_save_child i32)\n");
+    out.push_str("    (local $enc_save_root i32)\n");
+    out.push_str("    (local $enc_result_ptr i32)\n");
+    out.push_str("    (local $enc_result_tag i32)\n");
+    out.push_str("    (local $enc_str_ptr i32)\n");
+    out.push_str("    (local $enc_tuple_header i32)\n");
+    out.push_str("    (local $enc_tuple_ci_pos i32)\n");
+    out.push_str("    (local $enc_list_header i32)\n");
+    out.push_str("    (local $enc_list_ci_pos i32)\n");
+    out.push_str("    (local $enc_list_i i32)\n");
+    out.push_str("    (local $enc_list_len i32)\n");
+    out.push_str("    (local $enc_list_data i32)\n");
+    out.push_str("    (local $enc_list_root_idx i32)\n");
+}
+
+/// The locals `generate_cgrf_decode_recursive` works in, besides `$in_ptr` and the
+/// array locals.
+pub(crate) fn emit_decoder_locals(out: &mut String) {
+    out.push_str("    (local $dec_node_offset i32)\n");
+    out.push_str("    (local $dec_result i32)\n");
+    out.push_str("    (local $dec_child_idx i32)\n");
+    out.push_str("    (local $dec_scan_offset i32)\n");
+    out.push_str("    (local $dec_scan_i i32)\n");
+    out.push_str("    (local $dec_payload_len i32)\n");
+    out.push_str("    (local $dec_tmp i32)\n");
+    out.push_str("    (local $dec_opt_ptr i32)\n");
+    out.push_str("    (local $dec_opt_node_offset i32)\n");
+    out.push_str("    (local $dec_tuple_ptr i32)\n");
+    out.push_str("    (local $dec_tuple_node_offset i32)\n");
+    out.push_str("    (local $dec_list_ptr i32)\n");
+    out.push_str("    (local $dec_list_data i32)\n");
+    out.push_str("    (local $dec_list_len i32)\n");
+    out.push_str("    (local $dec_list_i i32)\n");
+    out.push_str("    (local $dec_list_node_offset i32)\n");
+}
+
 /// Primitive lists use one Array node: [element tag:u8, count:u32, packed data].
-/// Wisp stores u8 list elements in four-byte slots, so those need repacking.
+/// Granite keeps elements narrower than 32 bits in four-byte slots, so those are repacked.
 pub(crate) fn generate_cgrf_encode_array(out: &mut String, elem_ty: &Type, value_local: &str) {
     let width = cgrf_array_width(elem_ty).expect("primitive array element");
     let stride = type_size(elem_ty);
     let (load, store) = match width {
         1 => ("i32.load8_u", "i32.store8"),
+        2 => ("i32.load16_u", "i32.store16"),
         4 => ("i32.load", "i32.store"),
         8 => ("i64.load", "i64.store"),
         _ => unreachable!(),
@@ -5318,9 +5143,16 @@ pub(crate) fn generate_cgrf_decode_array(out: &mut String, elem_ty: &Type) {
     let stride = type_size(elem_ty);
     let (load, store) = match width {
         1 => ("i32.load8_u", "i32.store"),
+        2 => ("i32.load16_u", "i32.store"),
         4 => ("i32.load", "i32.store"),
         8 => ("i64.load", "i64.store"),
         _ => unreachable!(),
+    };
+    // Any nonzero byte is a true to Pack; Granite's is 1.
+    let normalize = if matches!(elem_ty, Type::Bool) {
+        "i32.const 0\n        i32.ne"
+    } else {
+        ""
     };
     out.push_str(&format!(
         r#"    local.get $in_ptr
@@ -5366,6 +5198,7 @@ pub(crate) fn generate_cgrf_decode_array(out: &mut String, elem_ty: &Type) {
         i32.mul
         i32.add
         {load} offset=13
+        {normalize}
         {store}
         local.get $array_i
         i32.const 1
@@ -6141,8 +5974,9 @@ pub(crate) fn generate_cgrf_encode_recursive(out: &mut String, ty: &Type, value_
             out.push_str("    local.get $enc_save_root\n");
             out.push_str("    local.set $enc_root_idx\n");
         }
-        _ => {
-            out.push_str(&format!("    ;; TODO: recursive encode for {:?}\n", ty));
+        Type::Variant(name) => super::cgrf_variant::emit_encode_call(out, name, value_local),
+        Type::Any | Type::Resource(_) | Type::Borrow(_) => {
+            unreachable!("codec_levels refuses {ty:?}")
         }
     }
 }
@@ -6150,56 +5984,6 @@ pub(crate) fn generate_cgrf_encode_recursive(out: &mut String, ty: &Type, value_
 // =============================================================================
 // Recursive CGRF decoding
 // =============================================================================
-
-/// Can an argument of this type be decoded by following the argument tuple's
-/// child index: a 64-bit or float scalar loaded directly, or anything the
-/// recursive decoder reads. Records, variants, `any`, resources and `u64` keep
-/// the older positional path.
-fn decodes_by_index(ty: &Type) -> bool {
-    decodes_by_index_through(ty, &mut Vec::new())
-}
-
-/// `decodes_by_index`, through a record's fields (the recursive decoder's record arm reads
-/// any record node); `seen` keeps a record that contains itself from looping.
-fn decodes_by_index_through(ty: &Type, seen: &mut Vec<String>) -> bool {
-    match ty {
-        Type::Record(name) => {
-            if seen.contains(name) {
-                return true;
-            }
-            seen.push(name.clone());
-            let fields: Option<Vec<Type>> = ENC_RECORDS.with(|t| {
-                t.borrow()
-                    .get(name)
-                    .map(|d| d.fields.iter().map(|f| f.ty.clone()).collect())
-            });
-            // a 64-bit field is stored at its own width (emit_store_payload, 3ceba0ec)
-            fields.is_some_and(|fs| fs.iter().all(|f| decodes_by_index_through(f, seen)))
-        }
-        Type::List(t) | Type::Option(t) => decodes_by_index_through(t, seen),
-        Type::Result(t, e) => {
-            decodes_by_index_through(t, seen) && decodes_by_index_through(e, seen)
-        }
-        Type::Tuple(ts) => ts.iter().all(|t| decodes_by_index_through(t, seen)),
-        other => decodes_by_index_scalar(other),
-    }
-}
-
-/// The scalars and strings the recursive decoder reads by index.
-fn decodes_by_index_scalar(ty: &Type) -> bool {
-    matches!(
-        ty,
-        Type::S32
-            | Type::S64
-            | Type::F32
-            | Type::F64
-            | Type::Bool
-            | Type::U8
-            | Type::U16
-            | Type::U32
-            | Type::Str
-    )
-}
 
 /// Generate WAT to scan from offset 16 to find node at index $dec_child_idx.
 /// After execution, $dec_node_offset holds the byte offset of the target node.
@@ -6382,11 +6166,6 @@ pub(crate) fn generate_cgrf_decode_recursive(out: &mut String, ty: &Type) {
             out.push_str("    call $__alloc\n");
             out.push_str("    local.set $dec_result\n");
 
-            // Store length
-            out.push_str("    local.get $dec_result\n");
-            out.push_str("    local.get $dec_tmp\n");
-            out.push_str("    i32.store\n");
-
             // Copy string data: src = in_ptr + node + 12, dest = result + 4
             out.push_str("    local.get $dec_result\n");
             out.push_str("    i32.const 4\n");
@@ -6398,6 +6177,12 @@ pub(crate) fn generate_cgrf_decode_recursive(out: &mut String, ty: &Type) {
             out.push_str("    i32.add\n"); // src: node + 8 (header) + 4 (len prefix)
             out.push_str("    local.get $dec_tmp\n"); // len
             out.push_str("    memory.copy\n");
+
+            // Then the length, once the bytes are read: a caller may place the input
+            // just below the heap, where a new block can lie over the end of it.
+            out.push_str("    local.get $dec_result\n");
+            out.push_str("    local.get $dec_tmp\n");
+            out.push_str("    i32.store\n");
         }
         Type::Option(inner_ty) => {
             let tag_size = type_tag_size(inner_ty);
@@ -6810,10 +6595,9 @@ pub(crate) fn generate_cgrf_decode_recursive(out: &mut String, ty: &Type) {
             out.push_str("    local.get $dec_tuple_ptr\n");
             out.push_str("    local.set $dec_result\n");
         }
-        _ => {
-            out.push_str(&format!("    ;; TODO: recursive decode for {:?}\n", ty));
-            out.push_str("    i32.const 0\n");
-            out.push_str("    local.set $dec_result\n");
+        Type::Variant(name) => super::cgrf_variant::emit_decode_call(out, name),
+        Type::Any | Type::Resource(_) | Type::Borrow(_) => {
+            unreachable!("codec_levels refuses {ty:?}")
         }
     }
 }
@@ -6822,7 +6606,7 @@ pub(crate) fn generate_cgrf_decode_recursive(out: &mut String, ty: &Type) {
 /// from its node's payload (`$dec_node_offset`, which nothing has moved since its decode
 /// found it) and stored at its own width: `$dec_result` is an i32, which truncated it
 /// (3ceba0ec). Anything else is `$dec_result`, stored as i32 (f32's bits included).
-fn emit_store_payload(out: &mut String, ty: &Type, dest: &str, offset: usize) {
+pub(crate) fn emit_store_payload(out: &mut String, ty: &Type, dest: &str, offset: usize) {
     out.push_str(&format!("    local.get {dest}\n"));
     if offset > 0 {
         out.push_str(&format!("    i32.const {offset}\n    i32.add\n"));
@@ -6841,7 +6625,7 @@ fn emit_store_payload(out: &mut String, ty: &Type, dest: &str, offset: usize) {
 }
 
 /// Whether a value of `ty` is a 64-bit scalar stored in place (see emit_store_payload).
-fn wide_scalar(ty: &Type) -> bool {
+pub(crate) fn wide_scalar(ty: &Type) -> bool {
     matches!(ty, Type::S64 | Type::U64 | Type::F64)
 }
 
@@ -6864,1630 +6648,6 @@ fn emit_dec_field(out: &mut String, ty: &Type, offset: usize) {
 /// Whether decoding `t` itself uses the tuple decoder's locals (a tuple or a record).
 fn uses_dec_tuple_locals(t: &Type) -> bool {
     matches!(t, Type::Tuple(_) | Type::Record(_))
-}
-
-// =============================================================================
-// CGRF Decoding functions (for export parameter decoding)
-// =============================================================================
-
-/// Generate WAT code to decode an s32 from CGRF input buffer.
-/// Assumes $in_ptr contains the input buffer pointer.
-/// Result is left on the stack.
-pub(crate) fn generate_cgrf_decode_s32(out: &mut String) {
-    // CGRF layout:
-    // - Header: 16 bytes (magic, version, flags, node_count, root_index)
-    // - Root node at offset 16: 8 bytes header (kind, flags, reserved, payload_len)
-    // - Payload at offset 24: 4 bytes (s32 value)
-    out.push_str("    ;; Decode s32 from CGRF\n");
-    out.push_str("    local.get $in_ptr\n");
-    out.push_str("    i32.const 24\n"); // 16 (header) + 8 (node header) = 24
-    out.push_str("    i32.add\n");
-    out.push_str("    i32.load\n");
-}
-
-/// Generate WAT code to decode an s64 from CGRF input buffer.
-pub(crate) fn generate_cgrf_decode_s64(out: &mut String) {
-    out.push_str("    ;; Decode s64 from CGRF\n");
-    out.push_str("    local.get $in_ptr\n");
-    out.push_str("    i32.const 24\n");
-    out.push_str("    i32.add\n");
-    out.push_str("    i64.load\n");
-}
-
-/// Generate WAT code to decode an f32 from CGRF input buffer.
-pub(crate) fn generate_cgrf_decode_f32(out: &mut String) {
-    out.push_str("    ;; Decode f32 from CGRF\n");
-    out.push_str("    local.get $in_ptr\n");
-    out.push_str("    i32.const 24\n");
-    out.push_str("    i32.add\n");
-    out.push_str("    f32.load\n");
-}
-
-/// Generate WAT code to decode an f64 from CGRF input buffer.
-pub(crate) fn generate_cgrf_decode_f64(out: &mut String) {
-    out.push_str("    ;; Decode f64 from CGRF\n");
-    out.push_str("    local.get $in_ptr\n");
-    out.push_str("    i32.const 24\n");
-    out.push_str("    i32.add\n");
-    out.push_str("    f64.load\n");
-}
-
-/// Generate WAT code to decode a string from CGRF input buffer.
-/// Returns a pointer to a wisp string (len: i32, data: bytes) on the stack.
-/// Allocates memory for the string on the heap.
-pub(crate) fn generate_cgrf_decode_string(out: &mut String) {
-    // CGRF string node:
-    // - Header at offset 16: kind=0x06, flags, reserved, payload_len
-    // - Payload at offset 24: length (u32), then UTF-8 bytes
-    //
-    // Wisp string layout: (len: i32, data: bytes...)
-    // We need to allocate heap space and copy the string data
-
-    out.push_str("    ;; Decode string from CGRF\n");
-
-    // Read string length from CGRF payload (offset 24)
-    out.push_str("    local.get $in_ptr\n");
-    out.push_str("    i32.const 24\n");
-    out.push_str("    i32.add\n");
-    out.push_str("    i32.load\n");
-    out.push_str("    local.set $str_len\n");
-
-    // Allocate space for wisp string: 4 bytes for length + string data
-
-    // size = 4 + str_len
-    out.push_str("    i32.const 4\n");
-    out.push_str("    local.get $str_len\n");
-    out.push_str("    i32.add\n");
-    out.push_str("    call $__alloc\n");
-    out.push_str("    local.set $str_ptr\n");
-
-    // Copy string data from CGRF to wisp string FIRST, then write the length
-    // header. Order matters: the caller may place the input just below the heap
-    // base, so $str_ptr (= heap_ptr) can land inside the still-unread CGRF input
-    // for inputs larger than ~45 KB. Writing the 4-byte length header before the
-    // copy would clobber source bytes that memory.copy is about to read,
-    // corrupting the decoded string (the self-hosting size cliff). memory.copy is
-    // memmove-safe, so the overlapping copy itself is fine; and after it the
-    // source is consumed, so writing the header at $str_ptr is then safe.
-    // Source: $in_ptr + 28 (24 for header+node + 4 for length prefix in payload)
-    // Dest: $str_ptr + 4
-    out.push_str("    local.get $str_ptr\n");
-    out.push_str("    i32.const 4\n");
-    out.push_str("    i32.add\n"); // dest
-    out.push_str("    local.get $in_ptr\n");
-    out.push_str("    i32.const 28\n");
-    out.push_str("    i32.add\n"); // src
-    out.push_str("    local.get $str_len\n"); // len
-    out.push_str("    memory.copy\n");
-
-    // Write length to wisp string (after the copy has consumed the source)
-    out.push_str("    local.get $str_ptr\n");
-    out.push_str("    local.get $str_len\n");
-    out.push_str("    i32.store\n");
-
-    // Return the wisp string pointer
-    out.push_str("    local.get $str_ptr\n");
-}
-
-/// Generate WAT code to decode a record from CGRF input buffer.
-/// CGRF record layout (depth-first encoding):
-/// - Field nodes come first (node 0, 1, 2, ...)
-/// - Record node comes last (root)
-///
-/// For v2 Record([S32(10), S32(20)]):
-/// - Record node at offset 16 with v2 payload
-///   - Payload: [type_name_len, type_name, field_count, field_names, child_indices]
-/// - Field nodes start after record node payload
-///
-/// We allocate heap space for the wisp record and copy field values into it.
-pub(crate) fn generate_cgrf_decode_record(
-    out: &mut String,
-    rec_name: &str,
-    param_name: &str,
-    records: &HashMap<String, RecordDef>,
-) {
-    let record_def = match records.get(rec_name) {
-        Some(r) => r,
-        None => {
-            out.push_str(&format!(
-                "    ;; ERROR: unknown record type '{}'\n",
-                rec_name
-            ));
-            out.push_str("    i32.const 0\n");
-            out.push_str(&format!("    local.set $param_{}\n", param_name));
-            return;
-        }
-    };
-
-    out.push_str(&format!("    ;; Decode record '{}' (CGRF v2)\n", rec_name));
-
-    // Calculate total size needed for wisp record
-    let record_size: usize = record_def.fields.iter().map(|f| type_size(&f.ty)).sum();
-
-    // Allocate heap space
-    emit_alloc_const(out, "    ", record_size);
-    out.push_str("    local.set $rec_ptr\n");
-
-    // In CGRF, children are encoded BEFORE their parent.
-    // For a record with N scalar fields, the layout is:
-    // - Header: 16 bytes (magic, version, flags, node_count, root)
-    // - Node 0: first child value
-    // - Node 1: second child value
-    // - ...
-    // - Node N-1: last child value
-    // - Node N: the record node (root)
-    //
-    // So children are at the BEGINNING of the node array, not after the record.
-
-    // Child nodes start at offset 16 (right after CGRF header)
-    let mut child_node_offset = 16;
-
-    for (i, field) in record_def.fields.iter().enumerate() {
-        let wisp_field_offset = record_def.field_offset(i);
-
-        out.push_str(&format!(
-            "    ;; Field {} '{}' at wisp offset {}\n",
-            i, field.name, wisp_field_offset
-        ));
-
-        // Calculate CGRF node payload offset (skip 8-byte node header)
-        let payload_offset = child_node_offset + 8;
-
-        match &field.ty {
-            Type::S32 => {
-                // Load from CGRF child node
-                out.push_str("    local.get $in_ptr\n");
-                out.push_str(&format!("    i32.const {}\n", payload_offset));
-                out.push_str("    i32.add\n");
-                out.push_str("    i32.load\n");
-                out.push_str("    local.set $field_val\n");
-
-                // Store to wisp record
-                out.push_str("    local.get $rec_ptr\n");
-                if wisp_field_offset > 0 {
-                    out.push_str(&format!("    i32.const {}\n", wisp_field_offset));
-                    out.push_str("    i32.add\n");
-                }
-                out.push_str("    local.get $field_val\n");
-                out.push_str("    i32.store\n");
-
-                child_node_offset += 12; // 8 header + 4 payload for S32
-            }
-            Type::S64 => {
-                out.push_str("    local.get $rec_ptr\n");
-                if wisp_field_offset > 0 {
-                    out.push_str(&format!("    i32.const {}\n", wisp_field_offset));
-                    out.push_str("    i32.add\n");
-                }
-                out.push_str("    local.get $in_ptr\n");
-                out.push_str(&format!("    i32.const {}\n", payload_offset));
-                out.push_str("    i32.add\n");
-                out.push_str("    i64.load\n");
-                out.push_str("    i64.store\n");
-
-                child_node_offset += 16; // 8 header + 8 payload for S64
-            }
-            Type::F32 => {
-                out.push_str("    local.get $rec_ptr\n");
-                if wisp_field_offset > 0 {
-                    out.push_str(&format!("    i32.const {}\n", wisp_field_offset));
-                    out.push_str("    i32.add\n");
-                }
-                out.push_str("    local.get $in_ptr\n");
-                out.push_str(&format!("    i32.const {}\n", payload_offset));
-                out.push_str("    i32.add\n");
-                out.push_str("    f32.load\n");
-                out.push_str("    f32.store\n");
-
-                child_node_offset += 12; // 8 header + 4 payload for F32
-            }
-            Type::F64 => {
-                out.push_str("    local.get $rec_ptr\n");
-                if wisp_field_offset > 0 {
-                    out.push_str(&format!("    i32.const {}\n", wisp_field_offset));
-                    out.push_str("    i32.add\n");
-                }
-                out.push_str("    local.get $in_ptr\n");
-                out.push_str(&format!("    i32.const {}\n", payload_offset));
-                out.push_str("    i32.add\n");
-                out.push_str("    f64.load\n");
-                out.push_str("    f64.store\n");
-
-                child_node_offset += 16; // 8 header + 8 payload for F64
-            }
-            _ => {
-                out.push_str(&format!(
-                    "    ;; TODO: decode non-scalar field '{}'\n",
-                    field.name
-                ));
-                child_node_offset += 12; // Assume 12 as fallback
-            }
-        }
-    }
-
-    // Return the record pointer
-    out.push_str("    local.get $rec_ptr\n");
-    out.push_str(&format!("    local.set $param_{}\n", param_name));
-}
-
-/// Generate WAT code to decode an option from CGRF input buffer.
-/// CGRF option layout:
-/// - For Some: child node first, then option node
-/// - For None: just option node
-///
-/// Option node payload: [has_value: u8, child_index: u32 (if has_value)]
-pub(crate) fn generate_cgrf_decode_option(out: &mut String, inner_ty: &Type, param_name: &str) {
-    out.push_str("    ;; Decode option\n");
-
-    // Wisp option layout: [tag: i32 (0=none, 1=some), payload if some]
-    let inner_size = type_size(inner_ty);
-    let option_size = 4 + inner_size; // tag + optional payload
-
-    // Allocate heap space
-    emit_alloc_const(out, "    ", option_size);
-    out.push_str("    local.set $rec_ptr\n");
-
-    // For a single option param:
-    // - If Some: node 0 is the inner value, node 1 is the option (root)
-    // - If None: node 0 is the option (root)
-    //
-    // We need to check the option node's payload to determine which case.
-    // The option node is the root, at variable offset depending on whether there's a child.
-    //
-    // Actually, we can read the root_index from header (offset 12) to find the option node.
-    // Then read its has_value byte from the payload.
-
-    // Read root_index
-    out.push_str("    local.get $in_ptr\n");
-    out.push_str("    i32.const 12\n");
-    out.push_str("    i32.add\n");
-    out.push_str("    i32.load\n");
-    out.push_str("    local.set $field_val\n"); // reuse as root_index
-
-    // Calculate option node offset: 16 + root_index * node_size
-    // For option node, we need to scan to find it. For simplicity, assume:
-    // - If root_index == 0, option is at offset 16 (None case, or Some with 0-sized inner)
-    // - If root_index == 1, there's one child node first
-
-    // Read has_value from option node payload
-    // Option node: header(8) + payload(1 byte has_value + optional 4 byte child_index)
-    // If Some(scalar): child at node 0, option at node 1
-    //   - Node 0 at offset 16 (inner value)
-    //   - Node 1 at offset 16 + inner_node_size (option)
-
-    // For simplicity, check node count to determine Some vs None
-    out.push_str("    local.get $in_ptr\n");
-    out.push_str("    i32.const 8\n");
-    out.push_str("    i32.add\n");
-    out.push_str("    i32.load\n"); // node_count
-
-    // If node_count == 1, it's None (only option node)
-    // If node_count == 2, it's Some (child + option node)
-    out.push_str("    i32.const 1\n");
-    out.push_str("    i32.eq\n");
-    out.push_str("    (if\n");
-    out.push_str("      (then\n");
-    out.push_str("        ;; None case: store tag = 0\n");
-    out.push_str("        local.get $rec_ptr\n");
-    out.push_str("        i32.const 0\n");
-    out.push_str("        i32.store\n");
-    out.push_str("      )\n");
-    out.push_str("      (else\n");
-    out.push_str("        ;; Some case: store tag = 1 and decode inner value\n");
-    out.push_str("        local.get $rec_ptr\n");
-    out.push_str("        i32.const 1\n");
-    out.push_str("        i32.store\n");
-
-    // Inner value is at node 0, offset 16, payload at 24
-    match inner_ty {
-        Type::S32 => {
-            out.push_str("        local.get $rec_ptr\n");
-            out.push_str("        i32.const 4\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        local.get $in_ptr\n");
-            out.push_str("        i32.const 24\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        i32.load\n");
-            out.push_str("        i32.store\n");
-        }
-        Type::S64 => {
-            out.push_str("        local.get $rec_ptr\n");
-            out.push_str("        i32.const 4\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        local.get $in_ptr\n");
-            out.push_str("        i32.const 24\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        i64.load\n");
-            out.push_str("        i64.store\n");
-        }
-        Type::F32 => {
-            out.push_str("        local.get $rec_ptr\n");
-            out.push_str("        i32.const 4\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        local.get $in_ptr\n");
-            out.push_str("        i32.const 24\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        f32.load\n");
-            out.push_str("        f32.store\n");
-        }
-        Type::F64 => {
-            out.push_str("        local.get $rec_ptr\n");
-            out.push_str("        i32.const 4\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        local.get $in_ptr\n");
-            out.push_str("        i32.const 24\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        f64.load\n");
-            out.push_str("        f64.store\n");
-        }
-        _ => {
-            out.push_str("        ;; TODO: decode non-scalar option inner\n");
-        }
-    }
-
-    out.push_str("      )\n");
-    out.push_str("    )\n");
-
-    // Return the option pointer
-    out.push_str("    local.get $rec_ptr\n");
-    out.push_str(&format!("    local.set $param_{}\n", param_name));
-}
-
-/// Generate WAT code to decode a variant parameter from CGRF.
-///
-/// CGRF v2 variant encoding (depth-first):
-/// - No payload: variant node is at index 0 (offset 16)
-///   - Payload: [type_name_len:u32, type_name:utf8, case_name_len:u32, case_name:utf8,
-///     tag:u32, payload_count:u32]
-/// - With payload: child node first, then variant node
-///   - Child node at offset 16
-///   - Variant node at offset 16 + child_size
-///   - Payload: [type_name_len:u32, type_name:utf8, case_name_len:u32, case_name:utf8,
-///     tag:u32, payload_count:u32, child_indices:u32*]
-///
-/// Wisp variant layout: [discriminant: i32, payload...]
-pub(crate) fn generate_cgrf_decode_variant(
-    out: &mut String,
-    variant_name: &str,
-    param_name: &str,
-    variants: &HashMap<String, VariantDef>,
-) {
-    let variant_def = match variants.get(variant_name) {
-        Some(v) => v,
-        None => {
-            out.push_str(&format!(
-                "    ;; ERROR: unknown variant '{}'\n",
-                variant_name
-            ));
-            out.push_str("    i32.const 0\n");
-            out.push_str(&format!("    local.set $param_{}\n", param_name));
-            return;
-        }
-    };
-
-    out.push_str(&format!(
-        "    ;; Decode variant '{}' from CGRF v2\n",
-        variant_name
-    ));
-
-    // Calculate variant size for allocation
-    let variant_size = variant_def.size();
-
-    // Allocate wisp variant on heap
-    emit_alloc_const(out, "    ", variant_size);
-    out.push_str("    local.set $rec_ptr\n");
-
-    // Use node_count to determine if there's a payload
-    // node_count == 1: no payload (just variant node at offset 16)
-    // node_count == 2: has payload (child at offset 16, variant after)
-
-    out.push_str("    local.get $in_ptr\n");
-    out.push_str("    i32.const 8\n");
-    out.push_str("    i32.add\n");
-    out.push_str("    i32.load\n"); // node_count
-    out.push_str("    local.set $field_val\n");
-
-    out.push_str("    local.get $field_val\n");
-    out.push_str("    i32.const 1\n");
-    out.push_str("    i32.eq\n");
-    out.push_str("    (if\n");
-    out.push_str("      (then\n");
-    out.push_str("        ;; No payload case: variant node at offset 16\n");
-    // For v2, we need to skip type_name and case_name to find tag
-    // Payload starts at offset 24 (16 + 8 header)
-    // Read type_name_len at 24, skip type_name, read case_name_len, skip case_name, then read tag
-    out.push_str("        ;; Read type_name_len\n");
-    out.push_str("        local.get $in_ptr\n");
-    out.push_str("        i32.const 24\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        i32.load\n");
-    out.push_str("        local.set $child_idx\n"); // reuse as type_name_len
-    out.push_str("        ;; Calculate case_name_len offset: 24 + 4 + type_name_len\n");
-    out.push_str("        i32.const 28\n");
-    out.push_str("        local.get $child_idx\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        local.set $child_offset\n"); // case_name_len offset
-    out.push_str("        ;; Read case_name_len\n");
-    out.push_str("        local.get $in_ptr\n");
-    out.push_str("        local.get $child_offset\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        i32.load\n");
-    out.push_str("        local.set $scan_i\n"); // reuse as case_name_len
-    out.push_str("        ;; Calculate tag offset: case_name_len_offset + 4 + case_name_len\n");
-    out.push_str("        local.get $child_offset\n");
-    out.push_str("        i32.const 4\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        local.get $scan_i\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        local.set $payload_len\n"); // reuse as tag_offset
-    out.push_str("        ;; Read tag\n");
-    out.push_str("        local.get $rec_ptr\n");
-    out.push_str("        local.get $in_ptr\n");
-    out.push_str("        local.get $payload_len\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        i32.load\n");
-    out.push_str("        i32.store\n"); // store tag as discriminant
-    out.push_str("      )\n");
-    out.push_str("      (else\n");
-    out.push_str("        ;; Has payload case: child at offset 16, variant node after\n");
-    // Child node (s32) is at offset 16, size 12 (8 header + 4 payload)
-    // Variant node is at offset 28
-    // For v2, variant payload starts at offset 36 (28 + 8)
-    out.push_str("        ;; Read type_name_len from variant node\n");
-    out.push_str("        local.get $in_ptr\n");
-    out.push_str("        i32.const 36\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        i32.load\n");
-    out.push_str("        local.set $child_idx\n"); // reuse as type_name_len
-    out.push_str("        ;; Calculate case_name_len offset: 36 + 4 + type_name_len\n");
-    out.push_str("        i32.const 40\n");
-    out.push_str("        local.get $child_idx\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        local.set $child_offset\n"); // case_name_len offset
-    out.push_str("        ;; Read case_name_len\n");
-    out.push_str("        local.get $in_ptr\n");
-    out.push_str("        local.get $child_offset\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        i32.load\n");
-    out.push_str("        local.set $scan_i\n"); // reuse as case_name_len
-    out.push_str("        ;; Calculate tag offset: case_name_len_offset + 4 + case_name_len\n");
-    out.push_str("        local.get $child_offset\n");
-    out.push_str("        i32.const 4\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        local.get $scan_i\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        local.set $payload_len\n"); // reuse as tag_offset
-    out.push_str("        ;; Read tag\n");
-    out.push_str("        local.get $rec_ptr\n");
-    out.push_str("        local.get $in_ptr\n");
-    out.push_str("        local.get $payload_len\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        i32.load\n");
-    out.push_str("        i32.store\n"); // store tag as discriminant
-    // Read payload value from child node (offset 16 + 8 = 24)
-    out.push_str("        local.get $rec_ptr\n");
-    out.push_str("        i32.const 4\n");
-    out.push_str("        i32.add\n"); // payload at offset 4
-    out.push_str("        local.get $in_ptr\n");
-    out.push_str("        i32.const 24\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        i32.load\n");
-    out.push_str("        i32.store\n"); // store payload value
-    out.push_str("      )\n");
-    out.push_str("    )\n");
-
-    // Return the variant pointer
-    out.push_str("    local.get $rec_ptr\n");
-    out.push_str(&format!("    local.set $param_{}\n", param_name));
-}
-
-/// Generate WAT code to decode a result<T, E> parameter from CGRF.
-/// For now, supports result<s32, s32>.
-///
-/// CGRF v2 result encoding:
-/// - Result node at offset 16 (root = 0)
-///   - Payload: [ok_type:type_tag*, err_type:type_tag*, tag:u32, has_payload:u8, child_index:u32]
-/// - Payload value node after result node
-///
-/// Wisp result layout: [tag: i32 (0=ok, 1=err), payload]
-pub(crate) fn generate_cgrf_decode_result(
-    out: &mut String,
-    ok_ty: &Type,
-    err_ty: &Type,
-    param_name: &str,
-) {
-    out.push_str("    ;; Decode result from CGRF v2 (depth-first encoded)\n");
-
-    // Calculate result size for allocation
-    let payload_size = match (ok_ty, err_ty) {
-        (Type::S64, _) | (_, Type::S64) | (Type::F64, _) | (_, Type::F64) => 8,
-        _ => 4,
-    };
-    let result_size = 4 + payload_size; // tag + payload
-
-    // In CGRF depth-first encoding:
-    // - Node 0: payload value (if present) at offset 16
-    // - Node 1: Result node at offset 16 + payload_node_size (or 16 if no payload)
-    //
-    // Result payload v2: [ok_type:type_tag*, err_type:type_tag*, tag:u32, has_payload:u8, child_index?:u32]
-
-    // Calculate payload node size based on type
-    let payload_node_size = match (ok_ty, err_ty) {
-        (Type::S64, _) | (_, Type::S64) | (Type::F64, _) | (_, Type::F64) => 16, // 8 header + 8 payload
-        _ => 12, // 8 header + 4 payload
-    };
-
-    // Calculate offsets for v2 format
-    let ok_tag_size = type_tag_size(ok_ty);
-    let err_tag_size = type_tag_size(err_ty);
-
-    // Allocate wisp result on heap
-    emit_alloc_const(out, "    ", result_size);
-    out.push_str("    local.set $rec_ptr\n");
-
-    // Use node_count to determine if there's a payload
-    // node_count == 1: just result node (at offset 16)
-    // node_count == 2: payload node first (at offset 16), then result node
-    out.push_str("    local.get $in_ptr\n");
-    out.push_str("    i32.const 8\n");
-    out.push_str("    i32.add\n");
-    out.push_str("    i32.load\n"); // node_count
-    out.push_str("    local.set $child_idx\n"); // reuse as node_count
-
-    out.push_str("    local.get $child_idx\n");
-    out.push_str("    i32.const 1\n");
-    out.push_str("    i32.eq\n");
-    out.push_str("    (if\n");
-    out.push_str("      (then\n");
-    out.push_str("        ;; No payload: Result node at offset 16\n");
-    // tag is at: 16 (node start) + 8 (header) + ok_tag_size + err_tag_size
-    let tag_offset_no_payload = 24 + ok_tag_size + err_tag_size;
-    out.push_str("        local.get $rec_ptr\n");
-    out.push_str("        local.get $in_ptr\n");
-    out.push_str(&format!("        i32.const {}\n", tag_offset_no_payload));
-    out.push_str("        i32.add\n");
-    out.push_str("        i32.load\n");
-    out.push_str("        i32.store\n"); // store tag
-    // No payload value to store
-    out.push_str("      )\n");
-    out.push_str("      (else\n");
-    out.push_str("        ;; Has payload: payload at offset 16, Result node after\n");
-    // Result node is at: 16 + payload_node_size
-    let result_node_offset = 16 + payload_node_size;
-    // tag is at: result_node_offset + 8 (header) + ok_tag_size + err_tag_size
-    let tag_offset_with_payload = result_node_offset + 8 + ok_tag_size + err_tag_size;
-    out.push_str("        local.get $rec_ptr\n");
-    out.push_str("        local.get $in_ptr\n");
-    out.push_str(&format!("        i32.const {}\n", tag_offset_with_payload));
-    out.push_str("        i32.add\n");
-    out.push_str("        i32.load\n");
-    out.push_str("        i32.store\n"); // store tag
-    // Read payload value from payload node (at offset 16 + 8 = 24)
-    out.push_str("        local.get $rec_ptr\n");
-    out.push_str("        i32.const 4\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        local.get $in_ptr\n");
-    out.push_str("        i32.const 24\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        i32.load\n");
-    out.push_str("        i32.store\n");
-    out.push_str("      )\n");
-    out.push_str("    )\n");
-
-    // Return the result pointer
-    out.push_str("    local.get $rec_ptr\n");
-    out.push_str(&format!("    local.set $param_{}\n", param_name));
-}
-
-/// Generate WAT code to decode a list<T> parameter from CGRF.
-/// For now, only supports list<s32>.
-///
-/// CGRF v2 uses depth-first encoding:
-/// - Child nodes (elements) are encoded FIRST at nodes 0, 1, 2, ...
-/// - List node is encoded LAST (root)
-/// - List payload: [elem_type:type_tag*, count:u32, child_indices:u32*]
-///
-/// For list [1, 2, 3]:
-/// - Node 0: S32(1) at offset 16
-/// - Node 1: S32(2) at offset 28
-/// - Node 2: S32(3) at offset 40
-/// - Node 3: List at offset 52 (root, contains type tag + count + indices)
-///
-/// Wisp list layout: { len: i32, cap: i32, data_ptr: i32 }
-pub(crate) fn generate_cgrf_decode_list(out: &mut String, elem_ty: &Type, param_name: &str) {
-    out.push_str("    ;; Decode list from CGRF v2 (depth-first encoded)\n");
-
-    // Element nodes are encoded first, starting at offset 16
-    // The list node is at the end (root)
-
-    // Read root index from header (offset 12)
-    out.push_str("    local.get $in_ptr\n");
-    out.push_str("    i32.const 12\n");
-    out.push_str("    i32.add\n");
-    out.push_str("    i32.load\n");
-    out.push_str("    local.set $elem_offset\n"); // reuse as root_index
-
-    // Calculate root node offset: 16 + root_index * node_size
-    // For list<s32>, element nodes are 12 bytes each
-    let elem_node_size = match elem_ty {
-        Type::S64 | Type::F64 => 16, // 8 header + 8 payload
-        _ => 12,                     // 8 header + 4 payload
-    };
-
-    // Root offset = 16 + root_index * elem_node_size
-    // (This assumes uniform node sizes, which works for homogeneous lists)
-    out.push_str("    i32.const 16\n");
-    out.push_str("    local.get $elem_offset\n");
-    out.push_str(&format!("    i32.const {}\n", elem_node_size));
-    out.push_str("    i32.mul\n");
-    out.push_str("    i32.add\n");
-    out.push_str("    local.set $elem_offset\n"); // now holds root node offset
-
-    // For v2, list payload is: [elem_type:type_tag*, count:u32, child_indices:u32*]
-    // The count is at offset: 8 (node header) + type_tag_size(elem_ty)
-    let elem_type_tag_size = type_tag_size(elem_ty);
-    let count_offset = 8 + elem_type_tag_size;
-
-    // Read element count from list node payload
-    out.push_str("    local.get $in_ptr\n");
-    out.push_str("    local.get $elem_offset\n");
-    out.push_str("    i32.add\n");
-    out.push_str(&format!("    i32.const {}\n", count_offset));
-    out.push_str("    i32.add\n");
-    out.push_str("    i32.load\n");
-    out.push_str("    local.set $list_len\n");
-
-    // Allocate wisp list struct (12 bytes: len, cap, data_ptr)
-    emit_alloc_const(out, "    ", 12);
-    out.push_str("    local.set $list_ptr\n");
-
-    // Store len
-    out.push_str("    local.get $list_ptr\n");
-    out.push_str("    local.get $list_len\n");
-    out.push_str("    i32.store\n");
-
-    // Store cap = len
-    out.push_str("    local.get $list_ptr\n");
-    out.push_str("    i32.const 4\n");
-    out.push_str("    i32.add\n");
-    out.push_str("    local.get $list_len\n");
-    out.push_str("    i32.store\n");
-
-    // Calculate element size in wisp data
-    let elem_size = match elem_ty {
-        Type::S64 | Type::F64 => 8,
-        _ => 4, // s32, f32, pointers
-    };
-
-    // Allocate element data: elem_size * len bytes
-    out.push_str(&format!("    i32.const {}\n", elem_size));
-    out.push_str("    local.get $list_len\n");
-    out.push_str("    i32.mul\n");
-    out.push_str("    call $__alloc\n");
-    out.push_str("    local.set $list_data\n");
-
-    // Store data_ptr
-    out.push_str("    local.get $list_ptr\n");
-    out.push_str("    i32.const 8\n");
-    out.push_str("    i32.add\n");
-    out.push_str("    local.get $list_data\n");
-    out.push_str("    i32.store\n");
-
-    // Element nodes are at offsets 16, 16+node_size, 16+2*node_size, ...
-    // Loop to copy elements from CGRF to wisp list data
-    out.push_str("    i32.const 0\n");
-    out.push_str("    local.set $list_i\n");
-
-    out.push_str("    block $break\n");
-    out.push_str("      loop $loop\n");
-    out.push_str("        local.get $list_i\n");
-    out.push_str("        local.get $list_len\n");
-    out.push_str("        i32.ge_u\n");
-    out.push_str("        br_if $break\n");
-
-    // Copy element i from CGRF node to wisp data
-    // CGRF element node i: at offset 16 + i * node_size, value at +8
-    // Wisp data: at $list_data + i * elem_size
-    match elem_ty {
-        Type::S32 => {
-            // Dest: $list_data + $list_i * 4
-            out.push_str("        local.get $list_data\n");
-            out.push_str("        local.get $list_i\n");
-            out.push_str("        i32.const 4\n");
-            out.push_str("        i32.mul\n");
-            out.push_str("        i32.add\n");
-            // Src: load from $in_ptr + 16 + $list_i * 12 + 8
-            out.push_str("        local.get $in_ptr\n");
-            out.push_str("        i32.const 16\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        local.get $list_i\n");
-            out.push_str(&format!("        i32.const {}\n", elem_node_size));
-            out.push_str("        i32.mul\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        i32.const 8\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        i32.load\n");
-            out.push_str("        i32.store\n");
-        }
-        Type::S64 => {
-            out.push_str("        local.get $list_data\n");
-            out.push_str("        local.get $list_i\n");
-            out.push_str("        i32.const 8\n");
-            out.push_str("        i32.mul\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        local.get $in_ptr\n");
-            out.push_str("        i32.const 16\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        local.get $list_i\n");
-            out.push_str(&format!("        i32.const {}\n", elem_node_size));
-            out.push_str("        i32.mul\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        i32.const 8\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        i64.load\n");
-            out.push_str("        i64.store\n");
-        }
-        Type::F32 => {
-            out.push_str("        local.get $list_data\n");
-            out.push_str("        local.get $list_i\n");
-            out.push_str("        i32.const 4\n");
-            out.push_str("        i32.mul\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        local.get $in_ptr\n");
-            out.push_str("        i32.const 16\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        local.get $list_i\n");
-            out.push_str(&format!("        i32.const {}\n", elem_node_size));
-            out.push_str("        i32.mul\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        i32.const 8\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        f32.load\n");
-            out.push_str("        f32.store\n");
-        }
-        Type::F64 => {
-            out.push_str("        local.get $list_data\n");
-            out.push_str("        local.get $list_i\n");
-            out.push_str("        i32.const 8\n");
-            out.push_str("        i32.mul\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        local.get $in_ptr\n");
-            out.push_str("        i32.const 16\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        local.get $list_i\n");
-            out.push_str(&format!("        i32.const {}\n", elem_node_size));
-            out.push_str("        i32.mul\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        i32.const 8\n");
-            out.push_str("        i32.add\n");
-            out.push_str("        f64.load\n");
-            out.push_str("        f64.store\n");
-        }
-        _ => {
-            out.push_str("        ;; TODO: decode non-scalar list element\n");
-        }
-    }
-
-    // Increment loop counter
-    out.push_str("        local.get $list_i\n");
-    out.push_str("        i32.const 1\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        local.set $list_i\n");
-    out.push_str("        br $loop\n");
-    out.push_str("      end\n");
-    out.push_str("    end\n");
-
-    // Return the list pointer
-    out.push_str("    local.get $list_ptr\n");
-    out.push_str(&format!("    local.set $param_{}\n", param_name));
-}
-
-/// Generate WAT code to decode a single parameter from CGRF.
-/// For single-param functions, the root node is the value.
-/// `param_name` is the parameter name (for the local variable).
-/// `param_idx` is unused for single params but kept for consistency.
-/// `is_tuple_element` indicates if we're reading from a tuple (affects offset calculation).
-pub(crate) fn generate_cgrf_decode_param(
-    out: &mut String,
-    param_ty: &Type,
-    param_name: &str,
-    _param_idx: usize,
-    _is_tuple_element: bool,
-    records: &HashMap<String, RecordDef>,
-    variants: &HashMap<String, VariantDef>,
-) {
-    // For single param, root node is at offset 16, payload at offset 24
-    match param_ty {
-        Type::S32 => {
-            generate_cgrf_decode_s32(out);
-            out.push_str(&format!("    local.set $param_{}\n", param_name));
-        }
-        Type::S64 => {
-            generate_cgrf_decode_s64(out);
-            out.push_str(&format!("    local.set $param_{}\n", param_name));
-        }
-        Type::F32 => {
-            generate_cgrf_decode_f32(out);
-            out.push_str(&format!("    local.set $param_{}\n", param_name));
-        }
-        Type::F64 => {
-            generate_cgrf_decode_f64(out);
-            out.push_str(&format!("    local.set $param_{}\n", param_name));
-        }
-        Type::Str => {
-            generate_cgrf_decode_string(out);
-            out.push_str(&format!("    local.set $param_{}\n", param_name));
-        }
-        Type::Record(rec_name) => {
-            generate_cgrf_decode_record(out, rec_name, param_name, records);
-        }
-        Type::Option(inner_ty) => {
-            generate_cgrf_decode_option(out, inner_ty, param_name);
-        }
-        Type::List(elem_ty) => {
-            generate_cgrf_decode_list(out, elem_ty, param_name);
-        }
-        Type::Variant(variant_name) => {
-            generate_cgrf_decode_variant(out, variant_name, param_name, variants);
-        }
-        Type::Result(ok_ty, err_ty) => {
-            generate_cgrf_decode_result(out, ok_ty, err_ty, param_name);
-        }
-        Type::Any => {
-            // A top-level `any` param: the whole input CGRF buffer IS the value.
-            // Copy it into a len-prefixed heap blob [len:u32][cgrf bytes], the
-            // uniform in-guest representation shared with constructed values.
-            out.push_str("    ;; Decode `any`: copy input CGRF into a len-prefixed blob\n");
-            out.push_str("    local.get $in_len\n");
-            out.push_str("    i32.const 4\n");
-            out.push_str("    i32.add\n");
-            out.push_str("    call $__alloc\n");
-            out.push_str("    local.set $any_ptr\n");
-            // Copy CGRF bytes to any_ptr+4 before writing the length prefix
-            // (memory.copy is memmove-safe, so any source overlap is fine).
-            out.push_str("    local.get $any_ptr\n");
-            out.push_str("    i32.const 4\n");
-            out.push_str("    i32.add\n");
-            out.push_str("    local.get $in_ptr\n");
-            out.push_str("    local.get $in_len\n");
-            out.push_str("    memory.copy\n");
-            out.push_str("    local.get $any_ptr\n");
-            out.push_str("    local.get $in_len\n");
-            out.push_str("    i32.store\n");
-            out.push_str("    local.get $any_ptr\n");
-            out.push_str(&format!("    local.set $param_{}\n", param_name));
-        }
-        _ => {
-            // For complex types, we'd need more sophisticated decoding
-            out.push_str(&format!(
-                "    ;; TODO: decode complex param type for {}\n",
-                param_name
-            ));
-            out.push_str("    i32.const 0\n");
-            out.push_str(&format!("    local.set $param_{}\n", param_name));
-        }
-    }
-}
-
-/// Generate WAT code to find a node by index in CGRF.
-/// Scans from offset 16, counting nodes until reaching the target index.
-/// Result is stored in $child_offset.
-///
-/// Requires locals: $scan_i, $child_offset, $payload_len
-/// Input: target index in $child_idx
-pub(crate) fn generate_find_node_by_index(out: &mut String) {
-    out.push_str("    ;; Find node at index $child_idx\n");
-
-    // Start at offset 16 (after CGRF header)
-    out.push_str("    i32.const 16\n");
-    out.push_str("    local.set $child_offset\n");
-
-    // Loop counter = 0
-    out.push_str("    i32.const 0\n");
-    out.push_str("    local.set $scan_i\n");
-
-    // Loop: while scan_i < child_idx
-    out.push_str("    (block $break\n");
-    out.push_str("      (loop $continue\n");
-
-    // Check if scan_i >= child_idx, break if so
-    out.push_str("        local.get $scan_i\n");
-    out.push_str("        local.get $child_idx\n");
-    out.push_str("        i32.ge_u\n");
-    out.push_str("        br_if $break\n");
-
-    // Read payload_len from current node header (at child_offset + 4)
-    out.push_str("        local.get $in_ptr\n");
-    out.push_str("        local.get $child_offset\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        i32.const 4\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        i32.load\n");
-    out.push_str("        local.set $payload_len\n");
-
-    // Advance child_offset by 8 + payload_len
-    out.push_str("        local.get $child_offset\n");
-    out.push_str("        i32.const 8\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        local.get $payload_len\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        local.set $child_offset\n");
-
-    // Increment scan_i
-    out.push_str("        local.get $scan_i\n");
-    out.push_str("        i32.const 1\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        local.set $scan_i\n");
-
-    // Continue loop
-    out.push_str("        br $continue\n");
-    out.push_str("      )\n");
-    out.push_str("    )\n");
-
-    // Now $child_offset points to node at index $child_idx
-}
-
-/// Decode a record from the node at $child_offset.
-/// The record node contains child indices for each field.
-pub(crate) fn generate_decode_record_at_offset(
-    out: &mut String,
-    rec_name: &str,
-    param_name: &str,
-    records: &HashMap<String, RecordDef>,
-) {
-    let rec_def = match records.get(rec_name) {
-        Some(r) => r,
-        None => {
-            out.push_str(&format!("    ;; ERROR: unknown record '{}'\n", rec_name));
-            out.push_str("    i32.const 0\n");
-            out.push_str(&format!("    local.set $param_{}\n", param_name));
-            return;
-        }
-    };
-
-    out.push_str(&format!(
-        "    ;; Decode record '{}' at $child_offset (CGRF v2)\n",
-        rec_name
-    ));
-
-    // Allocate wisp record on heap
-    let rec_size = rec_def.size();
-    emit_alloc_const(out, "    ", rec_size);
-    out.push_str("    local.set $rec_ptr\n");
-
-    // v2 record payload: [type_name_len:u32, type_name:utf8, field_count:u32,
-    //                     field_names:(len:u32, name:utf8)*, child_indices:u32*]
-    //
-    // We need to calculate offset to child_indices:
-    // - 8 bytes: node header
-    // - 4 bytes: type_name_len
-    // - N bytes: type_name (use rec_name.len() since we know the type)
-    // - 4 bytes: field_count
-    // - For each field: 4 bytes len + field_name.len() bytes
-    // Then child_indices start
-    //
-    // Note: The encoded field names may differ from rec_def field names (e.g., "field0" vs "x"),
-    // but the field count and number of child_indices should match.
-
-    // Calculate offset to child_indices from start of node
-    // We read the actual type_name_len and field_name_lens from the payload at runtime
-    // because the encoder may use different names than the wisp source
-
-    // First, read type_name_len to know where field_count is
-    out.push_str("    local.get $in_ptr\n");
-    out.push_str("    local.get $child_offset\n");
-    out.push_str("    i32.add\n");
-    out.push_str("    i32.const 8\n"); // skip node header
-    out.push_str("    i32.add\n");
-    out.push_str("    i32.load\n");
-    out.push_str("    local.set $str_len\n"); // type_name_len
-
-    // field_count is at: header(8) + type_name_len(4) + type_name($str_len) + 0
-    // = 12 + $str_len
-    // We'll read field_count to verify, but we know it from rec_def
-
-    // Calculate offset to field_names: 8 + 4 + $str_len + 4 = 16 + $str_len
-    // Then for each field, skip 4 + field_name_len bytes
-    // After all field names, child_indices start
-
-    // For simplicity with variable-length field names, read them at runtime
-    // Calculate base offset to payload data
-    // child_indices_offset = 8 + 4 + type_name_len + 4 + sum(4 + field_name_len for each field)
-
-    // Store base offset for child_indices calculation
-    // We need to scan through field names to find child_indices
-
-    // Start at offset for first field name: 8 + 4 + type_name_len + 4
-    out.push_str("    i32.const 16\n"); // 8 header + 4 type_name_len + 4 field_count
-    out.push_str("    local.get $str_len\n"); // type_name_len
-    out.push_str("    i32.add\n");
-    out.push_str("    local.set $data_len\n"); // offset to first field name
-
-    // Skip all field names
-    let field_count = rec_def.fields.len();
-    for _i in 0..field_count {
-        // Read field_name_len at current offset
-        out.push_str("    local.get $in_ptr\n");
-        out.push_str("    local.get $child_offset\n");
-        out.push_str("    i32.add\n");
-        out.push_str("    local.get $data_len\n");
-        out.push_str("    i32.add\n");
-        out.push_str("    i32.load\n");
-        out.push_str("    local.set $str_len\n"); // field_name_len
-
-        // Advance: data_len += 4 + field_name_len
-        out.push_str("    local.get $data_len\n");
-        out.push_str("    i32.const 4\n");
-        out.push_str("    i32.add\n");
-        out.push_str("    local.get $str_len\n");
-        out.push_str("    i32.add\n");
-        out.push_str("    local.set $data_len\n");
-    }
-
-    // Now $data_len is the offset to child_indices from node start
-    // For each field, read child_index, find that node, read value
-    for (field_idx, field) in rec_def.fields.iter().enumerate() {
-        // Read child_indices[field_idx] from record node
-        out.push_str("    local.get $in_ptr\n");
-        out.push_str("    local.get $child_offset\n");
-        out.push_str("    i32.add\n");
-        out.push_str("    local.get $data_len\n");
-        out.push_str("    i32.add\n");
-        out.push_str(&format!("    i32.const {}\n", field_idx * 4));
-        out.push_str("    i32.add\n");
-        out.push_str("    i32.load\n");
-        out.push_str("    local.set $child_idx\n");
-
-        // Save current child_offset (we'll need it for other fields)
-        out.push_str("    local.get $child_offset\n");
-        out.push_str("    local.set $tuple_offset\n"); // reuse as temp
-
-        // Find the field's node
-        generate_find_node_by_index(out);
-
-        // Read field value from that node (at child_offset + 8)
-        out.push_str("    local.get $rec_ptr\n");
-        let field_offset = rec_def.field_offset(field_idx);
-        if field_offset > 0 {
-            out.push_str(&format!("    i32.const {}\n", field_offset));
-            out.push_str("    i32.add\n");
-        }
-        out.push_str("    local.get $in_ptr\n");
-        out.push_str("    local.get $child_offset\n");
-        out.push_str("    i32.add\n");
-        out.push_str("    i32.const 8\n");
-        out.push_str("    i32.add\n");
-        match &field.ty {
-            Type::S32 | Type::F32 => out.push_str("    i32.load\n"),
-            Type::S64 | Type::F64 => out.push_str("    i64.load\n"),
-            _ => out.push_str("    i32.load\n"), // default to i32 for now
-        }
-        out.push_str("    i32.store\n");
-
-        // Restore child_offset for next field
-        out.push_str("    local.get $tuple_offset\n");
-        out.push_str("    local.set $child_offset\n");
-    }
-
-    out.push_str("    local.get $rec_ptr\n");
-    out.push_str(&format!("    local.set $param_{}\n", param_name));
-}
-
-/// Decode an option from the node at $child_offset.
-pub(crate) fn generate_decode_option_at_offset(
-    out: &mut String,
-    inner_ty: &Type,
-    param_name: &str,
-) {
-    out.push_str("    ;; Decode option at $child_offset (CGRF v2)\n");
-
-    let inner_size = type_size(inner_ty);
-    let option_size = 4 + inner_size;
-
-    // v2 option payload: [inner_type:type_tag*, presence:u8, child_index?:u32]
-    // Calculate offset to presence byte (after node header + type tag)
-    let inner_type_tag_size = type_tag_size(inner_ty);
-    let presence_offset = 8 + inner_type_tag_size; // 8 = node header
-    let child_index_offset = presence_offset + 1;
-
-    // Allocate wisp option on heap
-    emit_alloc_const(out, "    ", option_size);
-    out.push_str("    local.set $rec_ptr\n");
-
-    // Read presence byte from option node
-    out.push_str("    local.get $in_ptr\n");
-    out.push_str("    local.get $child_offset\n");
-    out.push_str("    i32.add\n");
-    out.push_str(&format!("    i32.const {}\n", presence_offset));
-    out.push_str("    i32.add\n");
-    out.push_str("    i32.load8_u\n");
-    out.push_str("    local.set $field_val\n");
-
-    out.push_str("    local.get $field_val\n");
-    out.push_str("    i32.const 0\n");
-    out.push_str("    i32.eq\n");
-    out.push_str("    (if\n");
-    out.push_str("      (then\n");
-    out.push_str("        ;; None case: store tag = 0\n");
-    out.push_str("        local.get $rec_ptr\n");
-    out.push_str("        i32.const 0\n");
-    out.push_str("        i32.store\n");
-    out.push_str("      )\n");
-    out.push_str("      (else\n");
-    out.push_str("        ;; Some case: store tag = 1 and decode inner value\n");
-    out.push_str("        local.get $rec_ptr\n");
-    out.push_str("        i32.const 1\n");
-    out.push_str("        i32.store\n");
-
-    // Read child_index from option node
-    out.push_str("        local.get $in_ptr\n");
-    out.push_str("        local.get $child_offset\n");
-    out.push_str("        i32.add\n");
-    out.push_str(&format!("        i32.const {}\n", child_index_offset));
-    out.push_str("        i32.add\n");
-    out.push_str("        i32.load\n");
-    out.push_str("        local.set $child_idx\n");
-
-    // Save option node offset
-    out.push_str("        local.get $child_offset\n");
-    out.push_str("        local.set $tuple_offset\n");
-
-    // Find the inner value node
-    generate_find_node_by_index(out);
-
-    // Read inner value and store in option payload
-    out.push_str("        local.get $rec_ptr\n");
-    out.push_str("        i32.const 4\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        local.get $in_ptr\n");
-    out.push_str("        local.get $child_offset\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        i32.const 8\n");
-    out.push_str("        i32.add\n");
-    match inner_ty {
-        Type::S32 | Type::F32 => out.push_str("        i32.load\n"),
-        Type::S64 | Type::F64 => out.push_str("        i64.load\n"),
-        _ => out.push_str("        i32.load\n"),
-    }
-    out.push_str("        i32.store\n");
-
-    out.push_str("      )\n");
-    out.push_str("    )\n");
-
-    out.push_str("    local.get $rec_ptr\n");
-    out.push_str(&format!("    local.set $param_{}\n", param_name));
-}
-
-/// Decode a variant from the node at $child_offset.
-pub(crate) fn generate_decode_variant_at_offset(
-    out: &mut String,
-    var_name: &str,
-    param_name: &str,
-    variants: &HashMap<String, VariantDef>,
-) {
-    let var_def = match variants.get(var_name) {
-        Some(v) => v,
-        None => {
-            out.push_str(&format!("    ;; ERROR: unknown variant '{}'\n", var_name));
-            out.push_str("    i32.const 0\n");
-            out.push_str(&format!("    local.set $param_{}\n", param_name));
-            return;
-        }
-    };
-
-    out.push_str(&format!(
-        "    ;; Decode variant '{}' at $child_offset\n",
-        var_name
-    ));
-
-    let var_size = var_def.size();
-    emit_alloc_const(out, "    ", var_size);
-    out.push_str("    local.set $rec_ptr\n");
-
-    // Variant node payload: [tag: u32, has_payload: u8, child_index?: u32]
-    // Read tag from variant node (at child_offset + 8)
-    out.push_str("    local.get $in_ptr\n");
-    out.push_str("    local.get $child_offset\n");
-    out.push_str("    i32.add\n");
-    out.push_str("    i32.const 8\n");
-    out.push_str("    i32.add\n");
-    out.push_str("    i32.load\n");
-    out.push_str("    local.set $field_val\n"); // tag
-
-    // Store tag as discriminant
-    out.push_str("    local.get $rec_ptr\n");
-    out.push_str("    local.get $field_val\n");
-    out.push_str("    i32.store\n");
-
-    // Read has_payload from variant node (at child_offset + 12)
-    out.push_str("    local.get $in_ptr\n");
-    out.push_str("    local.get $child_offset\n");
-    out.push_str("    i32.add\n");
-    out.push_str("    i32.const 12\n");
-    out.push_str("    i32.add\n");
-    out.push_str("    i32.load8_u\n");
-
-    out.push_str("    i32.const 1\n");
-    out.push_str("    i32.eq\n");
-    out.push_str("    (if\n");
-    out.push_str("      (then\n");
-    out.push_str("        ;; Has payload - read child_index and decode\n");
-    out.push_str("        local.get $in_ptr\n");
-    out.push_str("        local.get $child_offset\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        i32.const 13\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        i32.load\n");
-    out.push_str("        local.set $child_idx\n");
-
-    out.push_str("        local.get $child_offset\n");
-    out.push_str("        local.set $tuple_offset\n");
-
-    generate_find_node_by_index(out);
-
-    // Read payload value
-    out.push_str("        local.get $rec_ptr\n");
-    out.push_str("        i32.const 4\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        local.get $in_ptr\n");
-    out.push_str("        local.get $child_offset\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        i32.const 8\n");
-    out.push_str("        i32.add\n");
-    out.push_str("        i32.load\n");
-    out.push_str("        i32.store\n");
-
-    out.push_str("      )\n");
-    out.push_str("    )\n");
-
-    out.push_str("    local.get $rec_ptr\n");
-    out.push_str(&format!("    local.set $param_{}\n", param_name));
-}
-
-/// Decode a result from the node at $child_offset.
-pub(crate) fn generate_decode_result_at_offset(
-    out: &mut String,
-    ok_ty: &Type,
-    err_ty: &Type,
-    param_name: &str,
-) {
-    out.push_str("    ;; Decode result at $child_offset\n");
-
-    let payload_size = match ok_ty {
-        Type::S64 | Type::F64 => 8,
-        _ => 4,
-    };
-    let result_size = 4 + payload_size;
-
-    emit_alloc_const(out, "    ", result_size);
-    out.push_str("    local.set $rec_ptr\n");
-
-    // Result v2 format: [ok_type:type_tag*, err_type:type_tag*, tag:u32, has_payload:u8, child_index:u32]
-    // Calculate offsets based on type tag sizes
-    let ok_type_size = type_tag_size(ok_ty);
-    let err_type_size = type_tag_size(err_ty);
-    let tag_offset = 8 + ok_type_size + err_type_size;
-    let has_payload_offset = tag_offset + 4;
-    let child_index_offset = has_payload_offset + 1;
-
-    // Read tag from result node
-    out.push_str("    local.get $in_ptr\n");
-    out.push_str("    local.get $child_offset\n");
-    out.push_str("    i32.add\n");
-    out.push_str(&format!("    i32.const {}\n", tag_offset));
-    out.push_str("    i32.add\n");
-    out.push_str("    i32.load\n");
-    out.push_str("    local.set $field_val\n");
-
-    // Store tag
-    out.push_str("    local.get $rec_ptr\n");
-    out.push_str("    local.get $field_val\n");
-    out.push_str("    i32.store\n");
-
-    // Read child_index
-    out.push_str("    local.get $in_ptr\n");
-    out.push_str("    local.get $child_offset\n");
-    out.push_str("    i32.add\n");
-    out.push_str(&format!("    i32.const {}\n", child_index_offset));
-    out.push_str("    i32.add\n");
-    out.push_str("    i32.load\n");
-    out.push_str("    local.set $child_idx\n");
-
-    out.push_str("    local.get $child_offset\n");
-    out.push_str("    local.set $tuple_offset\n");
-
-    generate_find_node_by_index(out);
-
-    // Read payload value
-    out.push_str("    local.get $rec_ptr\n");
-    out.push_str("    i32.const 4\n");
-    out.push_str("    i32.add\n");
-    out.push_str("    local.get $in_ptr\n");
-    out.push_str("    local.get $child_offset\n");
-    out.push_str("    i32.add\n");
-    out.push_str("    i32.const 8\n");
-    out.push_str("    i32.add\n");
-    out.push_str("    i32.load\n");
-    out.push_str("    i32.store\n");
-
-    out.push_str("    local.get $rec_ptr\n");
-    out.push_str(&format!("    local.set $param_{}\n", param_name));
-}
-
-/// Generate WAT code to decode a parameter from a tuple in CGRF.
-/// For multi-param functions, the root is a tuple with child nodes.
-///
-/// CGRF encoding order (depth-first):
-/// - Child nodes are encoded FIRST (node 0, 1, 2, ...)
-/// - Tuple node is encoded LAST (root)
-///
-/// For Tuple([S32(3), S32(5)]):
-/// - Node 0: S32(3) at offset 16
-/// - Node 1: S32(5) at offset 28
-/// - Node 2: Tuple (root) at offset 40
-///
-/// So child i is at offset: 16 + sum(sizes of nodes 0..i-1)
-/// For uniform scalars: 16 + i * node_size
-// Decoding needs both the current parameter and the complete tuple layout.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn generate_cgrf_decode_tuple_param(
-    out: &mut String,
-    param_ty: &Type,
-    param_name: &str,
-    param_idx: usize,
-    all_params: &[Parameter],
-    use_runtime_offset: bool,
-    records: &HashMap<String, RecordDef>,
-    variants: &HashMap<String, VariantDef>,
-) {
-    out.push_str(&format!(
-        "    ;; Decode tuple param {} ({})\n",
-        param_idx, param_name
-    ));
-
-    // When using runtime offsets, $node_offset holds the current position
-    // Otherwise, calculate compile-time offsets for fixed-size types
-    if use_runtime_offset {
-        // Runtime offset mode: use $node_offset local
-        match param_ty {
-            Type::S32 => {
-                // Load payload from $in_ptr + $node_offset + 8
-                out.push_str("    local.get $in_ptr\n");
-                out.push_str("    local.get $node_offset\n");
-                out.push_str("    i32.add\n");
-                out.push_str("    i32.const 8\n");
-                out.push_str("    i32.add\n");
-                out.push_str("    i32.load\n");
-                out.push_str(&format!("    local.set $param_{}\n", param_name));
-                // Advance offset: node_offset += 12 (8 header + 4 payload)
-                out.push_str("    local.get $node_offset\n");
-                out.push_str("    i32.const 12\n");
-                out.push_str("    i32.add\n");
-                out.push_str("    local.set $node_offset\n");
-            }
-            Type::S64 => {
-                out.push_str("    local.get $in_ptr\n");
-                out.push_str("    local.get $node_offset\n");
-                out.push_str("    i32.add\n");
-                out.push_str("    i32.const 8\n");
-                out.push_str("    i32.add\n");
-                out.push_str("    i64.load\n");
-                out.push_str(&format!("    local.set $param_{}\n", param_name));
-                // Advance offset: node_offset += 16 (8 header + 8 payload)
-                out.push_str("    local.get $node_offset\n");
-                out.push_str("    i32.const 16\n");
-                out.push_str("    i32.add\n");
-                out.push_str("    local.set $node_offset\n");
-            }
-            Type::F32 => {
-                out.push_str("    local.get $in_ptr\n");
-                out.push_str("    local.get $node_offset\n");
-                out.push_str("    i32.add\n");
-                out.push_str("    i32.const 8\n");
-                out.push_str("    i32.add\n");
-                out.push_str("    f32.load\n");
-                out.push_str(&format!("    local.set $param_{}\n", param_name));
-                out.push_str("    local.get $node_offset\n");
-                out.push_str("    i32.const 12\n");
-                out.push_str("    i32.add\n");
-                out.push_str("    local.set $node_offset\n");
-            }
-            Type::F64 => {
-                out.push_str("    local.get $in_ptr\n");
-                out.push_str("    local.get $node_offset\n");
-                out.push_str("    i32.add\n");
-                out.push_str("    i32.const 8\n");
-                out.push_str("    i32.add\n");
-                out.push_str("    f64.load\n");
-                out.push_str(&format!("    local.set $param_{}\n", param_name));
-                out.push_str("    local.get $node_offset\n");
-                out.push_str("    i32.const 16\n");
-                out.push_str("    i32.add\n");
-                out.push_str("    local.set $node_offset\n");
-            }
-            Type::Str => {
-                // String node: 8 byte header + 4 byte length + string bytes
-                // Read data_len from header (at offset + 4)
-                out.push_str("    local.get $in_ptr\n");
-                out.push_str("    local.get $node_offset\n");
-                out.push_str("    i32.add\n");
-                out.push_str("    i32.const 4\n");
-                out.push_str("    i32.add\n");
-                out.push_str("    i32.load\n");
-                out.push_str("    local.set $data_len\n");
-
-                // Read string length from payload (at offset + 8)
-                out.push_str("    local.get $in_ptr\n");
-                out.push_str("    local.get $node_offset\n");
-                out.push_str("    i32.add\n");
-                out.push_str("    i32.const 8\n");
-                out.push_str("    i32.add\n");
-                out.push_str("    i32.load\n");
-                out.push_str("    local.set $str_len\n");
-
-                // Allocate wisp string: 4 bytes for length + string data
-                out.push_str("    i32.const 4\n");
-                out.push_str("    local.get $str_len\n");
-                out.push_str("    i32.add\n");
-                out.push_str("    call $__alloc\n");
-                out.push_str("    local.set $str_ptr\n");
-
-                // Write length to wisp string
-                out.push_str("    local.get $str_ptr\n");
-                out.push_str("    local.get $str_len\n");
-                out.push_str("    i32.store\n");
-
-                // Copy string data from CGRF (at offset + 12) to wisp string (at str_ptr + 4)
-                out.push_str("    local.get $str_ptr\n");
-                out.push_str("    i32.const 4\n");
-                out.push_str("    i32.add\n"); // dest
-                out.push_str("    local.get $in_ptr\n");
-                out.push_str("    local.get $node_offset\n");
-                out.push_str("    i32.add\n");
-                out.push_str("    i32.const 12\n");
-                out.push_str("    i32.add\n"); // src
-                out.push_str("    local.get $str_len\n"); // len
-                out.push_str("    memory.copy\n");
-
-                // Set param to wisp string pointer
-                out.push_str("    local.get $str_ptr\n");
-                out.push_str(&format!("    local.set $param_{}\n", param_name));
-
-                // Advance offset: node_offset += 8 + data_len
-                out.push_str("    local.get $node_offset\n");
-                out.push_str("    i32.const 8\n");
-                out.push_str("    i32.add\n");
-                out.push_str("    local.get $data_len\n");
-                out.push_str("    i32.add\n");
-                out.push_str("    local.set $node_offset\n");
-            }
-            _ => {
-                out.push_str(&format!(
-                    "    ;; TODO: decode tuple element of complex type for {}\n",
-                    param_name
-                ));
-                out.push_str("    i32.const 0\n");
-                out.push_str(&format!("    local.set $param_{}\n", param_name));
-            }
-        }
-    } else {
-        // Compile-time offset mode for fixed-size types only
-        let mut node_offset = 16; // Start after header
-        for param in all_params.iter().take(param_idx) {
-            node_offset += match &param.ty {
-                Type::S64 | Type::F64 => 16, // 8 header + 8 payload
-                _ => 12,                     // 8 header + 4 payload (s32, f32, etc.)
-            };
-        }
-
-        // Payload is at node_offset + 8 (skip node header)
-        let payload_offset = node_offset + 8;
-
-        match param_ty {
-            Type::S32 => {
-                out.push_str("    local.get $in_ptr\n");
-                out.push_str(&format!("    i32.const {}\n", payload_offset));
-                out.push_str("    i32.add\n");
-                out.push_str("    i32.load\n");
-                out.push_str(&format!("    local.set $param_{}\n", param_name));
-            }
-            Type::S64 => {
-                out.push_str("    local.get $in_ptr\n");
-                out.push_str(&format!("    i32.const {}\n", payload_offset));
-                out.push_str("    i32.add\n");
-                out.push_str("    i64.load\n");
-                out.push_str(&format!("    local.set $param_{}\n", param_name));
-            }
-            Type::F32 => {
-                out.push_str("    local.get $in_ptr\n");
-                out.push_str(&format!("    i32.const {}\n", payload_offset));
-                out.push_str("    i32.add\n");
-                out.push_str("    f32.load\n");
-                out.push_str(&format!("    local.set $param_{}\n", param_name));
-            }
-            Type::F64 => {
-                out.push_str("    local.get $in_ptr\n");
-                out.push_str(&format!("    i32.const {}\n", payload_offset));
-                out.push_str("    i32.add\n");
-                out.push_str("    f64.load\n");
-                out.push_str(&format!("    local.set $param_{}\n", param_name));
-            }
-            Type::Record(_)
-            | Type::Option(_)
-            | Type::Variant(_)
-            | Type::Result(_, _)
-            | Type::Tuple(_)
-            | Type::List(_) => {
-                // Complex types need tree traversal
-                out.push_str(&format!(
-                    "    ;; Decode tuple element {} ({}) via tree traversal\n",
-                    param_idx, param_name
-                ));
-
-                // Step 1: Find the tuple node (root)
-                // Read root_index from header (offset 12)
-                out.push_str("    local.get $in_ptr\n");
-                out.push_str("    i32.const 12\n");
-                out.push_str("    i32.add\n");
-                out.push_str("    i32.load\n");
-                out.push_str("    local.set $child_idx\n"); // temporarily store root_index
-
-                // Find root node offset
-                generate_find_node_by_index(out);
-                // Now $child_offset points to the tuple node
-
-                // Step 2: Read child_indices[param_idx] from tuple payload
-                // Tuple payload: [child_count: u32, child_indices: [u32; child_count]]
-                // child_indices[param_idx] is at tuple_offset + 8 (header) + 4 (count) + param_idx * 4
-                out.push_str("    local.get $in_ptr\n");
-                out.push_str("    local.get $child_offset\n");
-                out.push_str("    i32.add\n");
-                out.push_str("    i32.const 12\n"); // 8 header + 4 for child_count
-                out.push_str("    i32.add\n");
-                out.push_str(&format!("    i32.const {}\n", param_idx * 4));
-                out.push_str("    i32.add\n");
-                out.push_str("    i32.load\n");
-                out.push_str("    local.set $child_idx\n");
-
-                // Step 3: Find that child node
-                generate_find_node_by_index(out);
-                // Now $child_offset points to the child node for this param
-
-                // Step 4: Decode based on type
-                match param_ty {
-                    Type::Record(rec_name) => {
-                        generate_decode_record_at_offset(out, rec_name, param_name, records);
-                    }
-                    Type::Option(inner_ty) => {
-                        generate_decode_option_at_offset(out, inner_ty, param_name);
-                    }
-                    Type::Variant(var_name) => {
-                        generate_decode_variant_at_offset(out, var_name, param_name, variants);
-                    }
-                    Type::Result(ok_ty, err_ty) => {
-                        generate_decode_result_at_offset(out, ok_ty, err_ty, param_name);
-                    }
-                    Type::Tuple(_) | Type::List(_) => {
-                        // Bridge to recursive decoder: $child_offset -> $dec_node_offset
-                        out.push_str("    local.get $child_offset\n");
-                        out.push_str("    local.set $dec_node_offset\n");
-                        generate_cgrf_decode_recursive(out, param_ty);
-                        out.push_str("    local.get $dec_result\n");
-                        out.push_str(&format!("    local.set $param_{}\n", param_name));
-                    }
-                    _ => unreachable!(),
-                }
-            }
-            _ => {
-                out.push_str(&format!(
-                    "    ;; TODO: decode tuple element of complex type for {}\n",
-                    param_name
-                ));
-                out.push_str("    i32.const 0\n");
-                out.push_str(&format!("    local.set $param_{}\n", param_name));
-            }
-        }
-    }
 }
 
 /// Compile an expression for REPL evaluation, producing a Pack package.

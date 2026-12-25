@@ -62,8 +62,8 @@ available as expressions:
 
 Granite supports:
 
-- Numeric types (`s32`, `s64`, `f32`, `f64`, `u8`), strings, lists, tuples,
-  records, variants, options, and results.
+- Numeric types (`s32`, `s64`, `f32`, `f64`, `u8`, `u16`, `u32`, `u64`), `bool`,
+  strings, lists, tuples, records, variants, options, and results.
 - Lexical bindings, conditionals, pattern matching, recursion, memory operations,
   globals, and function imports/exports.
 - `defmacro`, hygienic `syntax-rules`, and procedural `syntax-case` macros.
@@ -182,6 +182,11 @@ cargo run -p wisp-repl
 # wisp> (i32.add 40 2)
 # S32(42)
 ```
+
+Every type above crosses an export or import, nested up to 128 levels; a variant may
+also contain itself. What can't cross is refused when compiling: a record that
+contains itself other than through a variant, a resource or capability, and an `any`
+anywhere but as the whole result or an export's one parameter.
 
 Primitive lists use packed CGRF Array nodes; lists of compound values use graph
 nodes. Packr map/set values are not yet Wisp language types. The Theater
