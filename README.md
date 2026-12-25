@@ -31,7 +31,8 @@ Either builds it from source, which takes a few minutes, and gives you `granite`
 
 ```sh
 granite --version
-granite compile prog.wisp    # writes compiled/prog.wasm
+granite compile prog.wisp                  # writes compiled/prog.wasm
+granite run compiled/prog.wasm factorial 5 # calls a function it exports
 ```
 
 (`install.sh` installs `theater-repl`, the Wisp daemon, not the compiler.)
@@ -58,8 +59,20 @@ built; an installed `granite` takes the same arguments):
 cargo run -p granite -- compile examples/prog.wisp
 ```
 
-This writes `examples/compiled/prog.wasm`. The compiler embeds interface metadata
-in the module. Request readable output explicitly:
+This writes `examples/compiled/prog.wasm`. Call any function it exports, by name:
+
+```sh
+cargo run -p granite -- run examples/compiled/prog.wasm factorial 5
+# 120
+```
+
+Arguments are read by the types the function declares: numbers, `true`/`false`, and
+strings. A wrong name or argument is answered with the signatures the module has. A
+function whose parameter is a list, record or other compound can't be called from the
+command line; export one that builds the value and calls it. Results of any type print.
+
+The compiler embeds interface metadata in the module. Request readable output
+explicitly:
 
 ```sh
 cargo run -p granite -- compile examples/prog.wisp target/prog --emit-wat --emit-pact
@@ -188,14 +201,15 @@ Exported functions exchange encoded values through memory using four pointer/
 length parameters; they do not expose their source-language signatures directly
 to `wasmtime --invoke`.
 
-The CLI retains two execution commands:
+The CLI has two execution commands:
 
-- `run` loads WebAssembly components from the older component pipeline. It cannot
-  load the raw modules produced by the current `compile` command.
-- `run-module` loads raw modules. Its Pack path supports no arguments or one
-  string via `--input`; positional integers use the raw Wasm calling convention.
+- `run` calls an export of a module `compile` wrote, converting arguments and result
+  by the interface embedded in it. `--dep math=path/to/math.wasm` satisfies the
+  imports from `math` with another compiled module.
+- `run-module` runs any core Wasm module, with raw i32 arguments. For a compiled
+  module it passes nothing, or one string with `--input`. Prefer `run`.
 
-The compiler metadata encoder, `run-module`, and Rust-backed REPL use CGRF v3
+The compiler metadata encoder, both runners, and Rust-backed REPL use CGRF v3
 through Packr v0.24.1 (imported as `pack`). The version is pinned once in the root
 `Cargo.toml` under `[workspace.dependencies]`. Recompile older `.wasm` artifacts
 before using them with these runners; changing an old artifact's header alone
@@ -205,7 +219,7 @@ For example, execute a string-returning export or start the REPL:
 
 ```sh
 cargo run -p granite -- compile examples/string-return-test.wisp target/greet
-cargo run -p granite -- run-module target/greet.wasm greet
+cargo run -p granite -- run target/greet.wasm greet
 # Hello from wisp!
 cargo run -p wisp-repl
 # wisp> (i32.add 40 2)
@@ -227,7 +241,7 @@ integrations remain a separate migration; see the [runtime migration notes](docs
 | --- | --- |
 | `src/compiler/` | Granite compiler pipeline (one file per stage) + the `eval` back-end |
 | `src/lib.rs` | Public compiler library (`granite` crate) |
-| `src/main.rs` | The `granite` CLI (`compile`, `eval`, `run`) |
+| `src/main.rs` | The `granite` CLI (`compile`, `eval`, `run`); `src/run.rs` is `run` |
 | `examples/wisp-compiler.wisp` | Self-hosted Granite compiler (Granite in Granite) |
 | `std/` | Granite standard library sources |
 | `tests/` | Granite language + self-hosting integration tests |
