@@ -1249,8 +1249,8 @@ fn test_inferred_results_cross_a_module_boundary() {
         "()",
     );
     eval(&mut s, "(require results)", "()");
-    eval(&mut s, "(check 1)", "(ok s32 (tuple) 1)");
-    eval(&mut s, "(check 0)", "(err (tuple) string \"zero\")");
+    eval(&mut s, "(check 1)", "(ok 1)");
+    eval(&mut s, "(check 0)", "(err \"zero\")");
     eval(&mut s, "(match (check 1) ((ok v) v) ((err e) e))", "1");
     eval(
         &mut s,
@@ -1356,22 +1356,22 @@ fn test_interpreter_utf8_number_and_hex_helpers() {
         ),
         (r#"(utf8-length 5)"#, "error: utf8-length expects a string"),
         // string->s32 takes an optional "-" and digits, nothing else.
-        (r#"(string->s32 "0")"#, "(some s32 0)"),
-        (r#"(string->s32 "42")"#, "(some s32 42)"),
-        (r#"(string->s32 "007")"#, "(some s32 7)"),
-        (r#"(string->s32 "-17")"#, "(some s32 -17)"),
-        (r#"(string->s32 "2147483647")"#, "(some s32 2147483647)"),
-        (r#"(string->s32 "-2147483648")"#, "(some s32 -2147483648)"),
-        (r#"(string->s32 "2147483648")"#, "(none (tuple))"),
-        (r#"(string->s32 "-2147483649")"#, "(none (tuple))"),
-        (r#"(string->s32 "99999999999")"#, "(none (tuple))"),
-        (r#"(string->s32 "")"#, "(none (tuple))"),
-        (r#"(string->s32 "-")"#, "(none (tuple))"),
-        (r#"(string->s32 "+1")"#, "(none (tuple))"),
-        (r#"(string->s32 " 1")"#, "(none (tuple))"),
-        (r#"(string->s32 "1a")"#, "(none (tuple))"),
-        (r#"(string->s32 "1-")"#, "(none (tuple))"),
-        (r#"(string->s32 "１")"#, "(none (tuple))"),
+        (r#"(string->s32 "0")"#, "(some 0)"),
+        (r#"(string->s32 "42")"#, "(some 42)"),
+        (r#"(string->s32 "007")"#, "(some 7)"),
+        (r#"(string->s32 "-17")"#, "(some -17)"),
+        (r#"(string->s32 "2147483647")"#, "(some 2147483647)"),
+        (r#"(string->s32 "-2147483648")"#, "(some -2147483648)"),
+        (r#"(string->s32 "2147483648")"#, "(none)"),
+        (r#"(string->s32 "-2147483649")"#, "(none)"),
+        (r#"(string->s32 "99999999999")"#, "(none)"),
+        (r#"(string->s32 "")"#, "(none)"),
+        (r#"(string->s32 "-")"#, "(none)"),
+        (r#"(string->s32 "+1")"#, "(none)"),
+        (r#"(string->s32 " 1")"#, "(none)"),
+        (r#"(string->s32 "1a")"#, "(none)"),
+        (r#"(string->s32 "1-")"#, "(none)"),
+        (r#"(string->s32 "１")"#, "(none)"),
         (
             r#"(match (string->s32 "12") ((some n) (+ n 1)) ((none) -1))"#,
             "13",
@@ -1708,7 +1708,7 @@ fn test_interpreter_theater_verbs_answer_plain_errors() {
             &mut s,
             source,
             &format!(
-                "(err (tuple) string \"{import} is not available in the local interpreter: it needs the theater-repl daemon\")"
+                "(err \"{import} is not available in the local interpreter: it needs the theater-repl daemon\")"
             ),
         );
     }

@@ -794,7 +794,7 @@ async fn read_text_session(first: &mut WasmtimeInstance, files: &Files) {
         .insert("notes.txt".to_string(), "hi\nthere".to_string());
     assert_eq!(
         evaluate(first, "(fs-read-text \"notes.txt\")").await,
-        "(ok string string \"hi\\nthere\")"
+        "(ok \"hi\\nthere\")"
     );
     assert_eq!(
         evaluate(
@@ -806,7 +806,7 @@ async fn read_text_session(first: &mut WasmtimeInstance, files: &Files) {
     );
     assert_eq!(
         evaluate(first, "(fs-read-text \"missing.txt\")").await,
-        "(err (list u8) string \"no such file\")"
+        "(err \"no such file\")"
     );
     // The same match takes a host result and one a library built.
     evaluate(
@@ -816,11 +816,11 @@ async fn read_text_session(first: &mut WasmtimeInstance, files: &Files) {
     .await;
     assert_eq!(
         evaluate(first, "(read-or-fail \"notes.txt\")").await,
-        "(ok s32 (tuple) 8)"
+        "(ok 8)"
     );
     assert_eq!(
         evaluate(first, "(read-or-fail \"missing.txt\")").await,
-        "(err (tuple) string \"no such file\")"
+        "(err \"no such file\")"
     );
 }
 

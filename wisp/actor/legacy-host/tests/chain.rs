@@ -59,15 +59,9 @@ async fn a_watched_chain_is_recorded_linked_and_without_payloads() -> anyhow::Re
             .await?
             .contains("not watching")
     );
-    assert_eq!(
-        ask(&alice, "chain-watch", &bob, "").await?,
-        "(ok (tuple) (tuple) ())"
-    );
+    assert_eq!(ask(&alice, "chain-watch", &bob, "").await?, "(ok ())");
     // Watching twice does not subscribe twice.
-    assert_eq!(
-        ask(&alice, "chain-watch", &bob, "").await?,
-        "(ok (tuple) (tuple) ())"
-    );
+    assert_eq!(ask(&alice, "chain-watch", &bob, "").await?, "(ok ())");
     assert_eq!(head(&alice, &bob).await?, "(0 0 true)");
 
     bob.evaluate("(define secret \"PAYLOAD-SECRET-42\")")
@@ -94,7 +88,7 @@ async fn a_watched_chain_is_recorded_linked_and_without_payloads() -> anyhow::Re
     );
     assert_eq!(
         ask(&alice, "chain-verify", &bob, "").await?,
-        "(ok chain-check (tuple) (chain-check true 4 4 0 0 false))"
+        "(ok (chain-check true 4 4 0 0 false))"
     );
 
     // Bad arguments are errors, not traps.
@@ -133,7 +127,7 @@ async fn the_ring_is_bounded_and_counts_what_it_dropped() -> anyhow::Result<()> 
     assert_eq!(
         ask(&alice, "chain-verify", &bob, "").await?,
         format!(
-            "(ok chain-check (tuple) (chain-check true {count} {RING} {} 0 false))",
+            "(ok (chain-check true {count} {RING} {} 0 false))",
             count - RING
         )
     );
@@ -181,20 +175,14 @@ async fn recording_stops_with_the_actor_and_its_ring_stays_readable() -> anyhow:
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_can_record_itself_and_unwatch() -> anyhow::Result<()> {
     let (runtime, alice, _bob) = two_sessions().await?;
-    assert_eq!(
-        alice.evaluate("(chain-watch (self))").await?,
-        "(ok (tuple) (tuple) ())"
-    );
+    assert_eq!(alice.evaluate("(chain-watch (self))").await?, "(ok ())");
     // Its own reads land on its own chain without blocking it.
     for _ in 0..5 {
         alice.evaluate("(chain-tail (self) 3)").await?;
     }
     let verified = alice.evaluate("(chain-verify (self))").await?;
     assert!(verified.contains("(chain-check true "), "{verified}");
-    assert_eq!(
-        alice.evaluate("(chain-unwatch (self))").await?,
-        "(ok (tuple) (tuple) ())"
-    );
+    assert_eq!(alice.evaluate("(chain-unwatch (self))").await?, "(ok ())");
     assert!(
         alice
             .evaluate("(chain-head (self))")

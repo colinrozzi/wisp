@@ -364,11 +364,11 @@ fn test_generic_compound_types_and_runtime_closures() {
         ("(id 42s64)", "42s64"),
         (
             "(fn box ((x T)) (option T) (where T) (some T x)) (box 42s64)",
-            "(some s64 42s64)",
+            "(some 42s64)",
         ),
         (
             "(fn success ((x T)) (result T string) (where T) (ok T string x)) (success 42)",
-            "(ok s32 string 42)",
+            "(ok 42)",
         ),
         (
             "(fn pair ((x T) (y U)) (tuple T U) (where T U) (tuple x y)) (pair 42 2s64)",
@@ -1385,7 +1385,7 @@ fn test_compound_values_match_compiled_exports() {
                 inner_type: ValueType::F64,
                 value: Some(Box::new(Value::F64(2.5))),
             },
-            "(some f64 2.5f64)",
+            "(some 2.5f64)",
         ),
         (
             "make-none",
@@ -1393,7 +1393,7 @@ fn test_compound_values_match_compiled_exports() {
                 inner_type: ValueType::String,
                 value: None,
             },
-            "(none string)",
+            "(none)",
         ),
         (
             "make-ok",
@@ -1402,7 +1402,7 @@ fn test_compound_values_match_compiled_exports() {
                 err_type: ValueType::String,
                 value: Ok(Box::new(Value::S64(4294967296))),
             },
-            "(ok s64 string 4294967296s64)",
+            "(ok 4294967296s64)",
         ),
         (
             "make-err",
@@ -1411,7 +1411,7 @@ fn test_compound_values_match_compiled_exports() {
                 err_type: ValueType::String,
                 value: Err(Box::new(Value::String("oops".into()))),
             },
-            "(err s64 string \"oops\")",
+            "(err \"oops\")",
         ),
         (
             "make-tuple",
@@ -1423,7 +1423,7 @@ fn test_compound_values_match_compiled_exports() {
                     value: Some(Box::new(Value::String("x".into()))),
                 },
             ]),
-            "(tuple 42 2.5f64 (some string \"x\"))",
+            "(tuple 42 2.5f64 (some \"x\"))",
         ),
         (
             "make-nested",
@@ -1440,7 +1440,7 @@ fn test_compound_values_match_compiled_exports() {
                     },
                 ],
             },
-            "#<list (option s32) ((some s32 42) (none s32))>",
+            "#<list (option s32) ((some 42) (none))>",
         ),
     ] {
         assert_eq!(
@@ -1480,10 +1480,10 @@ fn test_compound_types_validate_nested_and_absent_payloads() {
             "(let (xs : (list s32) (list-push (list-new s32) 42)) (list-get xs 0))",
             "42",
         ),
-        ("(some f64 42)", "(some f64 42f64)"),
+        ("(some f64 42)", "(some 42f64)"),
         (
             "(ok (tuple s32 string) (list s32) (tuple 42 \"x\"))",
-            "(ok (tuple s32 string) (list s32) (tuple 42 \"x\"))",
+            "(ok (tuple 42 \"x\"))",
         ),
         (
             "(define push list-push) (list-get (push (list-new f32) 42) 0)",
@@ -1627,9 +1627,7 @@ fn test_malformed_compound_forms_do_not_trap_or_publish() {
         "(list-new ())",
         "(list-new (list))",
         "(some)",
-        "(some s32)",
         "(some s32 1 2)",
-        "(none)",
         "(none s32 1)",
         "(none (option))",
         "(ok)",
@@ -1718,7 +1716,7 @@ fn test_global_types_mutability_and_session_isolation() {
         ),
         (
             "(global $maybe (option s32) mut 0) (global.set $maybe (none s32))",
-            "(none s32)",
+            "(none)",
         ),
         (
             "(global $tuple (tuple s32 string) mut 0) (global.set $tuple (tuple 42 \"x\"))",
@@ -2597,21 +2595,15 @@ fn test_syntax_case_failures_do_not_publish() {
 fn test_inferred_result_constructors() {
     let mut s = session();
     for (source, expected) in [
-        // Same printing as a host result: (case ok-type err-type payload).
-        ("(ok 1)", "(ok s32 (tuple) 1)"),
-        ("(err \"x\")", "(err (tuple) string \"x\")"),
-        (
-            "(ok (list 1 \"a\"))",
-            "(ok (tuple s32 string) (tuple) (1 \"a\"))",
-        ),
-        ("(ok (list))", "(ok (tuple) (tuple) ())"),
-        ("(err 'nope)", "(err (tuple) (tuple) nope)"),
-        (
-            "(ok (ok 1))",
-            "(ok (result s32 (tuple)) (tuple) (ok s32 (tuple) 1))",
-        ),
-        // The form they print as builds the same value.
-        ("(ok s32 (tuple) 1)", "(ok s32 (tuple) 1)"),
+        // Same printing as a host result: the payload, without its type labels.
+        ("(ok 1)", "(ok 1)"),
+        ("(err \"x\")", "(err \"x\")"),
+        ("(ok (list 1 \"a\"))", "(ok (1 \"a\"))"),
+        ("(ok (list))", "(ok ())"),
+        ("(err 'nope)", "(err nope)"),
+        ("(ok (ok 1))", "(ok (ok 1))"),
+        // The typed form builds the same value.
+        ("(ok s32 (tuple) 1)", "(ok 1)"),
         // Matching.
         ("(match (ok 7) ((ok v) v) ((err e) e))", "7"),
         ("(match (err \"x\") ((ok v) v) ((err e) e))", "\"x\""),
@@ -2631,21 +2623,18 @@ fn test_inferred_result_constructors() {
         ("(unwrap (safe 2))", "2"),
         ("(unwrap (safe 0))", "\"zero\""),
         // The payload is evaluated once, in the caller's scope.
-        ("(let (x 5) (ok (+ x 1)))", "(ok s32 (tuple) 6)"),
-        // The wire keeps the labels.
-        ("(unmarshal (marshal (ok 1)))", "(ok s32 (tuple) 1)"),
-        (
-            "(unmarshal (marshal (err \"x\")))",
-            "(err (tuple) string \"x\")",
-        ),
+        ("(let (x 5) (ok (+ x 1)))", "(ok 6)"),
+        // Over the wire and back.
+        ("(unmarshal (marshal (ok 1)))", "(ok 1)"),
+        ("(unmarshal (marshal (err \"x\")))", "(err \"x\")"),
         (
             "(unmarshal (marshal (ok (list 1 \"a\"))))",
-            "(ok (tuple s32 string) (tuple) (1 \"a\"))",
+            "(ok (1 \"a\"))",
         ),
         // Through a generic function: the payload is not a type position.
         (
             "(fn wrap ((x T)) (result T (tuple)) (where T) (ok x)) (wrap 42)",
-            "(ok s32 (tuple) 42)",
+            "(ok 42)",
         ),
     ] {
         assert_eq!(s.evaluate(source).unwrap(), expected, "{source}");
@@ -2658,6 +2647,57 @@ fn test_inferred_result_constructors() {
         // Only one and three arguments construct.
         "(ok 1 2)",
         "(match (ok 1) ((ok) 0))",
+    ] {
+        let output = s.evaluate(source).unwrap();
+        assert!(output.starts_with("error:"), "{source}: {output}");
+    }
+}
+
+#[test]
+fn test_result_and_option_print_without_type_labels() {
+    let mut s = session();
+    for (typed, printed) in [
+        ("(ok string (tuple) \"hi\")", "(ok \"hi\")"),
+        ("(ok (list))", "(ok ())"),
+        ("(err (list u8) string \"no\")", "(err \"no\")"),
+        ("(some s32 42)", "(some 42)"),
+        ("(none (list s32))", "(none)"),
+        ("(some (option s32) (none s32))", "(some (none))"),
+        ("(ok (option s64) string (some s64 7))", "(ok (some 7s64))"),
+    ] {
+        assert_eq!(s.evaluate(typed).unwrap(), printed, "{typed}");
+        // What prints reads back: evaluating it prints the same again.
+        assert_eq!(s.evaluate(printed).unwrap(), printed, "{printed}");
+    }
+    // The labels are still on the value, just not in the text.
+    for (source, expected) in [
+        (
+            "(fn typed ((r (result s32 string))) s32 7) (typed (ok s32 string 1))",
+            "7",
+        ),
+        (
+            "(fn inferred ((r (result s32 (tuple)))) s32 8) (inferred (ok 1))",
+            "8",
+        ),
+        ("(inferred (unmarshal (marshal (ok 1))))", "8"),
+        ("(fn maybe ((o (option s32))) s32 9) (maybe (some 1))", "9"),
+        (
+            "(fn wrap-some ((x T)) (option T) (where T) (some x)) (maybe (wrap-some 1))",
+            "9",
+        ),
+        ("(match (some 3) ((some n) n) ((none) 0))", "3"),
+        ("(match (none) ((some n) n) ((none) 0))", "0"),
+    ] {
+        assert_eq!(s.evaluate(source).unwrap(), expected, "{source}");
+    }
+    for source in [
+        "(typed (ok 1))",
+        "(maybe (some \"x\"))",
+        "(maybe (none string))",
+        "(some unbound-name)",
+        "(some)",
+        "(some s32 1 2)",
+        "(none s32 1)",
     ] {
         let output = s.evaluate(source).unwrap();
         assert!(output.starts_with("error:"), "{source}: {output}");

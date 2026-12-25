@@ -577,10 +577,11 @@ evaluation still has a budget of 1,000,000 steps, and `sort` reaches it at about
 ## Driving Theater — host verbs
 
 Every verb hands results back as ordinary, inspectable Wisp values (records,
-variants, lists, options…). Results are left **faithful**, e.g. a `result` prints
-as `(ok <ok-ty> <err-ty> <value>)` / `(err …)`.
-A library can return the same shape with `(ok v)` / `(err e)`; see
-[the interpreter README](../interpreter/README.md) for the labels they print.
+variants, lists, options…). A `result` prints as
+`(ok <value>)` / `(err <value>)`, and an `option` as `(some <value>)` / `(none)`:
+the types are left out, in `--literal` output too.
+A library can return the same shapes by writing them; see
+[the interpreter README](../interpreter/README.md) for the types they carry.
 
 | Interface | Verbs |
 | --- | --- |

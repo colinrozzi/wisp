@@ -129,13 +129,13 @@ fn maps_get_set_delete_in_insertion_order() {
         "(define m (hash-map \"a\" 1 \"b\" 2))",
         "#<map ((\"a\" 1) (\"b\" 2))>",
     );
-    eval(&mut s, "(map-get m \"a\")", "(some s32 1)");
+    eval(&mut s, "(map-get m \"a\")", "(some 1)");
     eval(
         &mut s,
         "(match (map-get m \"zz\") ((some v) v) ((none) \"missing\"))",
         "\"missing\"",
     );
-    eval(&mut s, "(map-get m \"zz\")", "(none (tuple))");
+    eval(&mut s, "(map-get m \"zz\")", "(none)");
     eval(&mut s, "(map-has? m \"b\")", "1");
     eval(&mut s, "(map-set! m \"c\" 3)", "3");
     eval(&mut s, "(map-set! m \"a\" 10)", "10");
@@ -150,13 +150,9 @@ fn maps_get_set_delete_in_insertion_order() {
     eval(&mut s, "(map-set! m 1 \"one\")", "\"one\"");
     eval(&mut s, "(map-set! m 'a \"symbol\")", "\"symbol\"");
     eval(&mut s, "(map-set! m (list 1 \"x\") \"pair\")", "\"pair\"");
-    eval(
-        &mut s,
-        "(map-get m (list 1 \"x\"))",
-        "(some string \"pair\")",
-    );
-    eval(&mut s, "(map-get m 'a)", "(some string \"symbol\")");
-    eval(&mut s, "(map-get m \"a\")", "(some s32 10)");
+    eval(&mut s, "(map-get m (list 1 \"x\"))", "(some \"pair\")");
+    eval(&mut s, "(map-get m 'a)", "(some \"symbol\")");
+    eval(&mut s, "(map-get m \"a\")", "(some 10)");
     eval(
         &mut s,
         "(map-set! m 1.5 0)",
@@ -215,7 +211,7 @@ fn maps_grow_and_compact_over_many_keys() {
         "#<closure>",
     );
     eval(&mut s, "(check 0 0)", "0");
-    eval(&mut s, "(map-get m 4999)", "(some s32 14997)");
+    eval(&mut s, "(map-get m 4999)", "(some 14997)");
     eval(&mut s, "(car (map-keys m))", "1");
 }
 

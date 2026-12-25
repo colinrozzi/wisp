@@ -930,7 +930,7 @@ impl Emitter {
             "define" => Err("define is only supported at top level".into()),
             "ok" | "err" => {
                 // (ok e) / (err e): the payload's type inferred, the other side (tuple), as
-                // the interpreter's eval-inferred-result
+                // the interpreter's eval-inferred-payload
                 if v.len() != 2 {
                     return Err(format!(
                         "({h} T E e) isn't in the compiled subset; ({h} e) is"
