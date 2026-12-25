@@ -32,6 +32,58 @@ fn eval(session: &mut Interpreter, source: &str, expected: &str) {
 }
 
 #[test]
+fn test_interpreter_unbound_names_say_what_to_write() {
+    let mut s = session();
+    for (source, expected) in [
+        (
+            "(print \"hi\")",
+            "error: unbound symbol: print; the REPL shows each input's value, and (log \"text\") writes to the actor's log",
+        ),
+        (
+            "(map car (list))",
+            "error: unbound symbol: map; it is in the standard library: (require list \"std/list.wisp\")",
+        ),
+        (
+            "(set! x 1)",
+            "error: unbound symbol: set!; a binding can't be changed: keep state in a (global ...), a vector or a hash map",
+        ),
+        ("(first (list 1))", "error: unbound symbol: first; use car"),
+        // Only whole names match, and other names say no more than before.
+        ("(firs (list 1))", "error: unbound symbol: firs"),
+        ("(prin 1)", "error: unbound symbol: prin"),
+        ("nonesuch", "error: unbound symbol: nonesuch"),
+        // A definition of one of these names is just a definition.
+        ("(define print (lambda (x) x))", "#<closure>"),
+        ("(print 3)", "3"),
+        ("(let (map 4) map)", "4"),
+    ] {
+        eval(&mut s, source, expected);
+    }
+}
+
+/// Every name the standard library provides points at the file that provides it.
+#[test]
+fn test_interpreter_unbound_library_names_name_their_file() {
+    let mut s = session();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for module in ["list", "str", "result"] {
+        let source = std::fs::read_to_string(root.join(format!("wisp/std/{module}.wisp"))).unwrap();
+        let provided = source.split_once("(provide ").unwrap().1;
+        let provided = provided.split_once(')').unwrap().0;
+        assert!(provided.split_whitespace().count() > 5, "{provided}");
+        for name in provided.split_whitespace() {
+            eval(
+                &mut s,
+                name,
+                &format!(
+                    "error: unbound symbol: {name}; it is in the standard library: (require {module} \"std/{module}.wisp\")"
+                ),
+            );
+        }
+    }
+}
+
+#[test]
 fn test_interpreter_persistent_bindings_and_isolated_sessions() {
     let mut a = session();
     eval(&mut a, "(define x 40)", "40");
