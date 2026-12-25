@@ -1,6 +1,7 @@
 # Self-Hosted Wisp Compiler
 
-**Status**: In Progress
+**Status**: Frozen as a bootstrap demo at its fixpoint (2026-12-25); see
+[SELF-HOSTED-PARITY.md](SELF-HOSTED-PARITY.md)
 **Started**: 2026-01-25
 **Target**: Write a Wisp compiler in Wisp itself
 

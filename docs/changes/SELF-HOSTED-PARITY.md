@@ -1,6 +1,16 @@
 # Self-Hosted Compiler — Feature Parity Audit
 
-**Status:** Audit complete (2026-09-22). No code changes yet.
+**Status:** Frozen (decided 2026-12-25, ticket t-888c61). The self-hosted compiler is a
+bootstrap demo, kept at its fixpoint: it compiles its own source to byte-identical WAT,
+and `test_bootstrap_fixpoint` in `tests/self_hosted.rs` keeps that true. It does not
+track the Rust compiler, so new Granite features are not added to it and the gaps below
+are not work to do. It has no `include`, `syntax-rules`, `syntax-case`, in-place list
+operations (`list-set!` and the like) or reference counting.
+
+The rest of this file is the audit of 2026-09-22 and the work done after it, kept as
+history. Casts, higher-order parameters, `defmacro`, generics, traits and `derive`, listed
+under "Missing" below, were added later: see [SELF-HOSTED-TYPES.md](SELF-HOSTED-TYPES.md).
+The REPLs in use today don't use this compiler; only the legacy `crates/` do.
 
 **Goal:** Know *exactly* what the self-hosted compiler (`examples/wisp-compiler.wisp`,
 compiled to `examples/wisp-compiler.wasm`) is missing relative to the Rust reference
@@ -97,7 +107,7 @@ These are **not** the same target — decide which we're chasing:
    much closer; the remaining blocker is the M8 memory/stack limit (recursive tokenizer
    on the ~42 KB self-source), **not** missing features.
 
-## Roadmap (all of these are wanted — this is the order)
+## Roadmap (as of 2026-10-04; ended by the freeze)
 
 1. **Self-hosting closure** — ✅ **DONE (2026-09-24)**. The M8 "recursion/stack limit"
    framing was stale; the real blocker was string-escape decoding in the tokenizer.
@@ -105,5 +115,6 @@ These are **not** the same target — decide which we're chasing:
    [SELF-HOSTED-COMPILER.md](SELF-HOSTED-COMPILER.md) M8.
 2. **Option/Result + tuples** — ✅ **DONE (2026-09-24)**. See "Done since the audit".
 3. **Macros** — ✅ **DONE (2026-10-04)**. `defmacro` + quasiquotation, unhygienic.
-4. **Traits + generics + `derive`** — monomorphization. **← next (largest remaining)**
-5. Remainder: `->` params, `include`, `string-from/to-bytes`, resource/borrow types.
+4. **Traits + generics + `derive`** — ✅ **DONE (2026-10-04)**, with `->` params. See
+   [SELF-HOSTED-TYPES.md](SELF-HOSTED-TYPES.md).
+5. Remainder: `include`, `string-from/to-bytes`, resource/borrow types. Not planned.

@@ -110,8 +110,12 @@ Granite supports:
   library in `std/num.wisp` supplies operators such as `+` through traits.
 
 See [examples/](examples/), [test fixtures](tests/fixtures/), and the
-[standard library](std/) for executable examples. Features in the Rust and
-self-hosted compilers are tested separately; support is not identical.
+[standard library](std/) for executable examples.
+
+`examples/wisp-compiler.wisp` is a Granite compiler written in Granite. It is a bootstrap
+demo, frozen at its fixpoint: it compiles itself to byte-identical output, and does not
+get the Rust compiler's new features
+([details](docs/changes/SELF-HOSTED-PARITY.md)).
 
 ## Memory
 
@@ -242,7 +246,7 @@ integrations remain a separate migration; see the [runtime migration notes](docs
 | `src/compiler/` | Granite compiler pipeline (one file per stage) + the `eval` back-end |
 | `src/lib.rs` | Public compiler library (`granite` crate) |
 | `src/main.rs` | The `granite` CLI (`compile`, `eval`, `run`); `src/run.rs` is `run` |
-| `examples/wisp-compiler.wisp` | Self-hosted Granite compiler (Granite in Granite) |
+| `examples/wisp-compiler.wisp` | Self-hosted Granite compiler (Granite in Granite), a frozen bootstrap demo |
 | `std/` | Granite standard library sources |
 | `tests/` | Granite language + self-hosting integration tests |
 | `wisp-repl/` | Granite's host-side typed REPL |

@@ -1,6 +1,7 @@
 # Session inbox: reading events without destroying them
 
-Status: approved (ticket 0018); implemented in ticket 0023 (see §10).
+**Status:** Done. Approved in ticket 0018 and built in ticket 0023; §10 says where the
+code differs.
 It builds on ticket 0015 (quinn), which adds a 256-firing ring buffer with a
 drop counter to `$events` (`WISP-RETENTION.md` §2.3). This proposal adds
 sequence numbers and cursors to that ring, and does not change its bound or

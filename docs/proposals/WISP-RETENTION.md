@@ -1,6 +1,11 @@
 # Wisp retention: what the interpreter keeps alive, and a policy for it
 
-Status: proposal (ticket 0012). Companion to `MEMORY.md` (ticket 0011), which
+**Status:** Done. The three fixes it proposes are built: redefining a name or a macro
+replaces it, and `$events` is a bounded buffer that counts drops. `list-push` has value
+semantics, and reference counting frees the rest. "Today" below means before that work
+(2026-10); §4.3 measures after it.
+
+Ticket 0012. Companion to `MEMORY.md` (ticket 0011), which
 designs how Granite frees memory. This doc covers the other half: what the Wisp
 interpreter actor (`wisp/interpreter/`, `wisp/actor/`) keeps **reachable on
 purpose**, so no collector can free it.

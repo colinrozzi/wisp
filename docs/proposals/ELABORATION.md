@@ -1,6 +1,9 @@
 # Proposal: Elaboration — Bidirectional Types and the Road to Type-Aware Macros
 
-**Status:** Vision (blue-sky). No code committed to this beyond the bottom-up half.
+**Status:** Live. Expected types flow down, literals adopt them, and structural
+unification is built (2026-08). Two parts are left, in this order: inference with
+postponement (t-4e85fc), then type-aware macros (t-13cf72). They were paused on purpose
+in 2026-08 ("Deliberate pause" below) and approved on 2026-12-25.
 **Related:** [changes/GENERICS-AND-TRAITS.md](../changes/GENERICS-AND-TRAITS.md) (what
 is built), [proposals/METAPROGRAMMING.md](METAPROGRAMMING.md) (the macro vision),
 [proposals/TYPE-SYSTEM.md](TYPE-SYSTEM.md).
@@ -114,7 +117,7 @@ A likely staging:
 - [ ] Type-aware macros / elaborators (Design C): macros that may query the expected
       type — the unified metaprogramming mechanism envisioned in METAPROGRAMMING.md.
 
-## Deliberate pause (2026-08-11)
+## Deliberate pause (2026-08-11; ended 2026-12-25)
 
 The top-down half is done (the three boxes above). We **stop here on purpose** rather
 than build the heavy machinery next, for two reasons:
