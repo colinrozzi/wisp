@@ -736,10 +736,7 @@ fn test_repl_store_bool_and_u64_results() {
         Value::String(s) => s,
         other => panic!("{other:?}"),
     };
-    assert!(
-        exists.contains("bool") && exists.contains("false"),
-        "store-exists: {exists}"
-    );
+    assert_eq!(exists, "(ok false)", "store-exists");
     let size = match g.call("evaluate", Value::String("(store-size \"s\")".into())) {
         Value::String(s) => s,
         other => panic!("{other:?}"),
@@ -825,12 +822,12 @@ fn test_repl_interface_qualified_collision() {
         Value::String(s) => s,
         other => panic!("{other:?}"),
     };
-    assert!(store.contains("bool") && store.contains("false"), "{store}");
+    assert_eq!(store, "(ok false)");
     let fs = match g.call("evaluate", Value::String("(fs-exists \"f\")".into())) {
         Value::String(s) => s,
         other => panic!("{other:?}"),
     };
-    assert!(fs.contains("bool") && fs.contains("true"), "{fs}");
+    assert_eq!(fs, "(ok true)");
 }
 
 #[test]

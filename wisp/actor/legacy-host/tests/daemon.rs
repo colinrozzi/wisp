@@ -284,7 +284,7 @@ fn packed_bytes_behave_like_a_typed_list_of_u8() {
                 &s,
                 "(begin (define hk (hash-map)) (map-set! hk P 1) (map-get hk T))"
             ]),
-            "ok: (some s32 1)",
+            "ok: (some 1)",
             "a map keyed by the packed bytes finds the typed list"
         );
         for e in exprs {
@@ -550,6 +550,37 @@ fn every_interpreter_in_the_runtime_is_a_session() {
     );
     daemon.ok(&["stop", &unnamed]);
     assert_eq!(daemon.ok(&["eval", "wisp-interpreter", "2"]), "2");
+}
+
+/// A host result prints as (ok "hi"), without its type labels, in the default
+/// output and in --literal, and what prints evaluates to the same text again.
+#[test]
+fn host_results_print_without_type_labels() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/daemon-test")
+        .join(format!("{}-plain-results", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let config = root.join("config.toml");
+    std::fs::write(
+        &config,
+        format!("[filesystem]\nroot = {:?}\n", root.display().to_string()),
+    )
+    .unwrap();
+
+    let daemon = Daemon::start_with(&root, &["--config", config.to_str().unwrap()]);
+    daemon.ok(&["new", "s"]);
+    for (form, printed) in [
+        ("(fs-write \"a.txt\" \"hi\")", "(ok ())"),
+        ("(fs-read-text \"a.txt\")", "(ok \"hi\")"),
+        ("(string->s32 \"7\")", "(some 7)"),
+        ("(string->s32 \"x\")", "(none)"),
+    ] {
+        for source in [form, printed] {
+            assert_eq!(daemon.ok(&["eval", "s", source]), printed);
+            assert_eq!(daemon.ok(&["eval", "--literal", "s", source]), printed);
+        }
+    }
 }
 
 #[test]

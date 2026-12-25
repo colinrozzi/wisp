@@ -154,7 +154,7 @@
     ; packed bytes print as the (list u8) they are
     ((bytes b)
       (string-append "#<list u8 " (string-append (show-list-at (bytes-items b) 0 "(" depth) ">")))
-    ((compound ty case-name fields) (show-compound ty case-name fields depth))
+    ((compound ty case-name fields) (show-compound case-name fields depth))
     ((text s) (string-append "\"" (string-append (escape-text s 0 "") "\"")))
     ((symbol s) s)
     ((identifier name key) name)

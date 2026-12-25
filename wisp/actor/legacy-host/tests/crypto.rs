@@ -107,10 +107,7 @@ fn keys_sign_and_verify_with_a_configured_directory() {
     let eval = daemon.session();
 
     // The directory appears with the first key.
-    assert_eq!(
-        eval("(key-list)"),
-        "(ok (list string) string #<list string ()>)"
-    );
+    assert_eq!(eval("(key-list)"), "(ok #<list string ()>)");
 
     // key-new: a 0600 file in a 0700 directory, holding a 32-byte hex seed.
     let new = eval("(match (key-new \"author.1\") ((ok v) v) ((err e) e))");
@@ -369,14 +366,8 @@ fn web_push_sealed_boxes_and_passwords() {
     assert_eq!(mode(&dir.join("other.x25519")), 0o600);
     assert_eq!(ok("(x25519-public \"other\")"), other);
     assert!(eval("(x25519-key-new \"other\")").contains("x25519 key 'other' exists"));
-    assert_eq!(
-        eval("(open \"other\" box)"),
-        "(err (list u8) string \"cannot open\")"
-    );
-    assert_eq!(
-        eval("(open \"bob\" \"short\")"),
-        "(err (list u8) string \"cannot open\")"
-    );
+    assert_eq!(eval("(open \"other\" box)"), "(err \"cannot open\")");
+    assert_eq!(eval("(open \"bob\" \"short\")"), "(err \"cannot open\")");
     assert!(eval("(open \"gone\" box)").contains("no x25519 key named 'gone'"));
     assert!(eval("(seal \"zz\" \"m\")").contains("not a 32-byte hex public key"));
     let back = ok(&format!(
@@ -422,10 +413,7 @@ fn web_push_sealed_boxes_and_passwords() {
     assert_eq!(eval(&format!("(scrypt-check \"x\" \"{costly}\")")), "false");
 
     // key-list is the signing keys only; no output carries a private key.
-    assert_eq!(
-        eval("(key-list)"),
-        "(ok (list string) string #<list string ()>)"
-    );
+    assert_eq!(eval("(key-list)"), "(ok #<list string ()>)");
     let pem_body = pem.lines().nth(1).unwrap();
     for output in [&public, &header, &other] {
         assert!(!output.contains(pem_body));
@@ -614,7 +602,7 @@ fn hmac_and_random_bytes_need_no_keys() {
     for (n, shown) in [("0", "0"), ("1025", "1025"), ("-1", "-1")] {
         assert_eq!(
             eval(&format!("(random-bytes {n})")),
-            format!("(err (list u8) string \"random-bytes takes 1 to 1024 bytes, not {shown}\")")
+            format!("(err \"random-bytes takes 1 to 1024 bytes, not {shown}\")")
         );
     }
 
@@ -671,21 +659,15 @@ fn existing_key_files_keep_their_public_keys() {
     let daemon = Daemon::start(&work, &config);
     let eval = daemon.session();
 
-    assert_eq!(
-        eval("(key-public \"ed\")"),
-        format!("(ok string string \"{PUBLIC}\")")
-    );
-    assert_eq!(
-        eval("(sign \"ed\" \"\")"),
-        format!("(ok string string \"{SIGNATURE}\")")
-    );
+    assert_eq!(eval("(key-public \"ed\")"), format!("(ok \"{PUBLIC}\")"));
+    assert_eq!(eval("(sign \"ed\" \"\")"), format!("(ok \"{SIGNATURE}\")"));
     assert_eq!(
         eval("(p256-public \"push\")"),
-        "(ok string string \"BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8\")"
+        "(ok \"BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8\")"
     );
     assert_eq!(
         eval("(x25519-public \"box\")"),
-        "(ok string string \"8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a\")"
+        "(ok \"8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a\")"
     );
 }
 
@@ -727,17 +709,17 @@ fn totp_check_answers_the_step_of_a_right_code() {
     let answer = eval(&format!("(totp-check \"site\" \"{}\")", code_at(step)));
     // the step it matched: this one, or one either side if a step boundary passed
     let matched = (step - 1..=step + 1)
-        .map(|s| format!("(ok u64 string {s}u64)"))
+        .map(|s| format!("(ok {s}u64)"))
         .any(|want| want == answer);
     assert!(matched, "{answer} (step {step})");
     let far = code_at(step + 10);
     if (step - 1..=step + 1).all(|s| code_at(s) != far) {
         assert_eq!(
             eval(&format!("(totp-check \"site\" \"{far}\")")),
-            "(err u64 string \"wrong code\")"
+            "(err \"wrong code\")"
         );
     }
-    assert!(eval("(totp-check \"none\" \"123456\")").starts_with("(err u64 string"));
+    assert!(eval("(totp-check \"none\" \"123456\")").starts_with("(err "));
     let out = daemon.cli(&["eval", "crypto", "(totp-check \"site\")"]);
     assert!(text(&out.stderr).contains("totp-check expects"), "{out:?}");
 }

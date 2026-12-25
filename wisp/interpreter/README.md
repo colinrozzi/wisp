@@ -211,25 +211,28 @@ there is currently no tuple projection form.
 (list-push xs 4294967296)             ; #<list s64 (4294967296s64)>
 (list-get xs 0)                      ; 4294967296s64
 (list-len xs)                        ; 1
-(some s32 42)                        ; (some s32 42)
-(none (list s32))                    ; (none (list s32))
-(err s32 string "oops")              ; (err s32 string "oops")
-(ok 1)                               ; (ok s32 (tuple) 1)
-(err "oops")                         ; (err (tuple) string "oops")
+(some s32 42)                        ; (some 42)
+(some 42)                            ; (some 42)
+(none (list s32))                    ; (none)
+(err s32 string "oops")              ; (err "oops")
+(ok 1)                               ; (ok 1)
+(err "oops")                         ; (err "oops")
 (match (ok 1) ((ok v) v) ((err e) e)) ; 1
 (match (some s32 42) ((some n) n) ((none) 0)) ; 42
-(tuple 42 "x" (none s32))             ; (tuple 42 "x" (none s32))
+(tuple 42 "x" (none s32))             ; (tuple 42 "x" (none))
 ```
 
-A result prints as `(ok <ok-type> <err-type> <value>)` or `(err <ok-type>
-<err-type> <value>)`. The two types are labels, not fields: a `match` arm still
-binds one payload, `((ok v) ...)`. `(ok v)` and `(err e)` take the payload's label
-from its value, and label the other side `(tuple)`, which is what a host result
-shows for a side it does not declare. An untyped list is labelled with a tuple of
+Results and options print as `(ok <value>)`, `(err <value>)`, `(some <value>)` and
+`(none)`. Their types are labels on the value that are checked but not printed. The
+printed forms are also constructors, so a printed result whose payload reads back
+does too, with inferred labels: `(ok v)`, `(err e)` and `(some v)` take the payload's
+label from its value, and a side with no payload is labelled `(tuple)`, as in a host
+result that does not declare that side. An untyped list is labelled with a tuple of
 its element labels, and a closure or a symbol with `(tuple)`. So `(ok 1)` builds
 the same value as `(ok s32 (tuple) 1)`. A function declared to return
 `(result s32 string)` compares both labels, so it still needs the typed form,
-`(ok s32 string 1)`. `ok` and `err` are forms, not functions: `(map ok xs)` does
+`(ok s32 string 1)`; likewise `(none)` is not an `(option s32)`, and `(none s32)` is.
+`ok`, `err`, `some` and `none` are forms, not functions: `(map ok xs)` does
 not work; wrap them in a lambda.
 
 `list-push` mutates a typed list and returns it, matching compiled Wisp. Aliases,
@@ -256,8 +259,8 @@ an update would copy it.
 (vector-ref v 0)                   ; 9, O(1)
 (define m (hash-map "a" 1))        ; #<map (("a" 1))>
 (map-set! m "b" 2)                 ; 2, O(1) on average
-(map-get m "b")                    ; (some s32 2)
-(map-get m "z")                    ; (none (tuple))
+(map-get m "b")                    ; (some 2)
+(map-get m "z")                    ; (none)
 ```
 
 | verb | gives |

@@ -144,14 +144,8 @@
             (unary-type "err" (list-get parts 2)))
           (list-new value))))))
 
-(fn compound-type-label ((ty value) (case-name string)) string
-  (let (parts (items-of ty))
-    (if (string=? case-name "tuple") ""
-      (let (first (string-append " " (show (list-get parts 1))))
-        (if (string=? (symbol-name (list-get parts 0)) "option") first
-          (string-append first (string-append " " (show (list-get parts 2)))))))))
-
-(fn show-compound ((ty value) (case-name string) (fields (list value)) (depth s32)) string
-  (let (types (compound-type-label ty case-name))
-    (show-list-at fields 0
-      (string-append "(" (string-append case-name (string-append types (if (list-len fields) " " "")))) depth)))
+; The type is left out: (ok "hi"), (none). It stays on the value, for contracts, typed
+; parameters and the wire.
+(fn show-compound ((case-name string) (fields (list value)) (depth s32)) string
+  (show-list-at fields 0
+    (string-append "(" (string-append case-name (if (list-len fields) " " ""))) depth))
