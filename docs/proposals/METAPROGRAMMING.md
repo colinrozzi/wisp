@@ -1,8 +1,8 @@
 # Metaprogramming Framework Design
 
 **Status:** Done, except for the ideas below. Phases 1 to 5 shipped: `defmacro`, hygiene,
-`syntax-rules` and `syntax-case` (see the `PHASE-*` files in [changes/](../changes/)).
-Still live: nested ellipsis in `syntax-rules` (t-dcc8ab), macros as packages (t-88f13b,
+`syntax-rules` (with nested ellipsis since 2026-12-25) and `syntax-case` (see the
+`PHASE-*` files in [changes/](../changes/)). Still live: macros as packages (t-88f13b,
 [PACKAGE-MACROS.md](PACKAGE-MACROS.md)) and type-aware macros (t-13cf72,
 [ELABORATION.md](ELABORATION.md)). The type systems, memory strategies and effect systems
 "as macro libraries" were not built that way: Granite's type system and reference
