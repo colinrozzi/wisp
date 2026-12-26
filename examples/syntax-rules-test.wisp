@@ -50,3 +50,29 @@
 
 (export (fn test-cond ((x s32)) s32
   (my-cond ((i32.gt_s x (i32.const 0)) (i32.const 100)))))
+
+; Test 5: Nested ellipsis, one `(name val)` per binding
+(define-syntax my-let*
+  (syntax-rules ()
+    ((my-let* () body)
+     body)
+    ((my-let* ((n v) (n2 v2) ...) body)
+     (let (n v) (my-let* ((n2 v2) ...) body)))))
+
+(export (fn test-let-star ((x s32)) s32
+  (my-let* ((a x) (b (i32.add a 1)) (c (i32.mul b 2)))
+    (i32.add a (i32.add b c)))))
+
+(define-syntax sum
+  (syntax-rules ()
+    ((sum) 0)
+    ((sum e rest ...) (i32.add e (sum rest ...)))))
+
+; Each group's `k` multiplies every `v` in that group.
+(define-syntax sum-products
+  (syntax-rules ()
+    ((sum-products (k v ...) ...)
+     (sum (sum (i32.mul k v) ...) ...))))
+
+(export (fn test-groups ((x s32)) s32
+  (sum-products (2 x 1) (10) (3 4 5 6))))

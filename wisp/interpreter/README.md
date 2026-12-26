@@ -423,8 +423,8 @@ All macro forms share a persistent namespace: the latest declaration wins,
 including across forms. The existing expansion/publication and recovery rules
 apply to each. Local macro declarations are not supported.
 The self-hosted compiler does not implement `syntax-rules`; the Rust
-compiler currently has incomplete nested/compound repetition capture and numeric
-literal pattern matching, so those cases have interpreter-specific tests.
+compiler follows the same ellipsis rules, but does not match numeric or string literal
+patterns, so those cases have interpreter-specific tests.
 
 Procedural transformers use the compiler's `syntax-case-lambda` form. Each clause
 has a pattern, an optional guard, and an expression that must produce syntax.
