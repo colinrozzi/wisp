@@ -1,6 +1,7 @@
 # Self-Hosted Compiler — Type System
 
-**Status:** Started 2026-10-04. Increments 1 (scalar inference + casts), 2 (variable type
+**Status:** Done; the compiler is now frozen (2026-12-25, see
+[SELF-HOSTED-PARITY.md](SELF-HOSTED-PARITY.md)). Started 2026-10-04. Increments 1 (scalar inference + casts), 2 (variable type
 environment + signature table), 2.5 (typed locals), 3 (generics / monomorphization),
 4 (traits + instances), 5 (`derive Eq`), and 6 (higher-order fn params) ✅ COMPLETE.
 

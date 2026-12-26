@@ -1,5 +1,13 @@
 # Metaprogramming Framework Design
 
+**Status:** Done, except for the ideas below. Phases 1 to 5 shipped: `defmacro`, hygiene,
+`syntax-rules` and `syntax-case` (see the `PHASE-*` files in [changes/](../changes/)).
+Still live: nested ellipsis in `syntax-rules` (t-dcc8ab), macros as packages (t-88f13b,
+[PACKAGE-MACROS.md](PACKAGE-MACROS.md)) and type-aware macros (t-13cf72,
+[ELABORATION.md](ELABORATION.md)). The type systems, memory strategies and effect systems
+"as macro libraries" were not built that way: Granite's type system and reference
+counting are in the compiler.
+
 ## Vision
 
 Transform Wisp from a simple Lisp-to-WASM compiler into a **minimal core + powerful metaprogramming** system that serves as a playground for exploring language design concepts.

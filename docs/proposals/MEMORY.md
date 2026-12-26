@@ -1,6 +1,8 @@
 # Proposal: Memory Management for Granite
 
-**Status:** Design (ticket 0011). Not implemented.
+**Status:** Done (ticket 0011). Stages 0 to 6 shipped, and reference counting is on by
+default; §9 says what was built and what is open. The rest is the design as approved,
+written before the work.
 **Related:** [WISP-RETENTION.md](WISP-RETENTION.md) (ticket 0012, PR #80: what the Wisp
 interpreter keeps alive on purpose),
 [changes/SELF-HOSTED-COMPILER.md](../changes/SELF-HOSTED-COMPILER.md) ("GC or arena per
@@ -8,10 +10,6 @@ compilation?"), [changes/LIVE-REPL-DYNAMIC-LINKING.md](../changes/LIVE-REPL-DYNA
 ("Garbage collection").
 
 ## Summary
-
-*Status: implemented. Stages 0-5 shipped and stage 6 cleaned up; §9 says what was
-built, what it measured, and what is still open. The rest of this document is the
-design as approved, written before the work.*
 
 Granite never frees memory. Every allocation bumps `$__heap_ptr`, `__pack_free` is a
 `nop`, and the compiled module declares a fixed 2 GiB memory. A Wisp REPL session is a
@@ -747,6 +745,7 @@ language docs.
   its caller drops it; only borrowed returns would remove that pair.
 - Drop-guided reuse covers variant matches whose arm builds the same variant
   directly; options, results and records are not covered.
-- The self-hosted compiler has the header and growth but no free lists and no RC
-  (ticket 0029, with a size estimate).
+- Not planned: the self-hosted compiler has the header and growth but no free lists and
+  no RC (ticket 0029), and stays that way. It is a frozen bootstrap demo
+  ([changes/SELF-HOSTED-PARITY.md](../changes/SELF-HOSTED-PARITY.md)).
 - `string-to-bytes`/`string-from-bytes` layouts (§8).

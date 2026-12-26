@@ -1,6 +1,10 @@
 # Type System Design: Explicit Typing for Wisp
 
-**Status:** Design Proposal
+**Status:** Done, and grown well past this. Granite has every type proposed here, plus
+unsigned integers, `bool`, strings, records, variants, generics and traits. "Currently"
+below means 2025-12-01, when only `s32` existed. The syntax differs in places: conversions
+are casts, `(s64 x)`, or wasm instructions, `(i64.extend_i32_s x)`. See the
+[README](../../README.md#language) for the language as it is.
 **Author:** Design discussion with user
 **Date:** 2025-12-01
 

@@ -1,5 +1,11 @@
 # Wisp + Theater Integration
 
+**Status:** Done, by another route. It was written when "Wisp" meant the compiled language
+now called Granite. The Theater REPL is `theater-repl`, whose language is the dynamic Wisp
+(see [wisp/actor/README.md](../../wisp/actor/README.md)), not Granite compiled per line as
+sketched here. "What's Still Needed" is history, not a plan. For typed actors in Granite,
+what is left is documentation: t-90d0c1 and t-016f2a.
+
 This document describes the path to making Wisp a first-class language for writing Theater actors and the target language for the Theater REPL.
 
 ## Goal
