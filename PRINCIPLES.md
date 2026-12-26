@@ -64,7 +64,8 @@ time first, then proved with an SMT solver, then actor invariants. The plan is
 Rust verifiers spend most of their effort on `&mut`. Running on wasm and Theater adds
 isolation and determinism.
 
-**So:** compiled code must check its bounds. It doesn't yet: ticket t-c3c26e.
+**So:** compiled code checks its bounds. An index out of range in `list-get`, `string-ref`,
+`substring` or `list-set!` traps, where `granite eval` reports an error (ticket t-c3c26e).
 
 *Decided 2026-12-25 (tickets t-db319c, t-165dd3).*
 

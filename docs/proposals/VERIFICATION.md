@@ -34,9 +34,9 @@ What I found:
    change status" is judged by what the writer *had seen*, not by who is assigned now.
    Writing the spec forces that choice into the open (§5.5).
 4. **Two things in today's system would undermine a proof** and should be fixed first:
-   - Compiled `list-get`, `string-ref` and `substring` don't check bounds (ticket 1 in §7).
-     `(list-get xs -1)` returned 16, a word of the allocator's own header, where `granite eval`
-     reports an error.
+   - Compiled `list-get`, `string-ref` and `substring` didn't check bounds (ticket 1 in §7;
+     fixed, t-c3c26e). `(list-get xs -1)` returned 16, a word of the allocator's own header,
+     where `granite eval` reports an error.
    - A handler that traps leaves its actor's globals half-written, and `resume` could
      carry on from there (§4.3; decided, and fixed in Theater #300).
 
@@ -741,7 +741,7 @@ Sizes are relative: S, M, L. None of these has been filed.
 
 | # | Ticket | Size | Needs |
 |---|---|---|---|
-| 1 | **Trap on an out-of-range `list-get`, `string-ref` or `substring` in compiled code.** Today they read other memory: `(list-get xs -1)` gave 16, and `(substring "ab" 0 12)` a 12-byte string. `granite eval` reports an error for the first. Done when both back-ends refuse all three and the cost on the interpreter is measured | S | |
+| 1 | **Trap on an out-of-range `list-get`, `string-ref` or `substring` in compiled code.** Done (t-c3c26e): both back-ends refuse all three (`tests/bounds.rs`). They read other memory: `(list-get xs -1)` gave 16, and `(substring "ab" 0 12)` a 12-byte string. The interpreter's wasm grew 1.2%, and its speed didn't measurably change | S | |
 | 2 | Make `bool` usable (t-905562, in progress) | M | |
 | 3 | Track linear values through `option` and `result` (t-f91c96) | M | |
 | 4 | Read `<>` types (t-0d8c29). Contracts work without it, but the docs assume it | M | |

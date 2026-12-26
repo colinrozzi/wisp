@@ -177,6 +177,7 @@ pub(crate) fn emit_heap_runtime(
         "__granite_double_free",
         "__granite_bad_free",
         "__granite_free_block_written",
+        "__granite_index_out_of_bounds",
     ] {
         out.push_str(&format!("  (func ${name} unreachable)\n"));
     }
