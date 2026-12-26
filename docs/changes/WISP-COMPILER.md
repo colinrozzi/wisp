@@ -28,6 +28,10 @@ Usage is in [wisp/actor/README.md](../../wisp/actor/README.md#bundled-packages).
   variants and refinements (`and`, `one-of`). Never: `(or c ...)` outside a variant.
 - **Forms the emitter compiles** are listed at the top of `wisp_emit.rs`. Any other form
   is refused by name.
+- **Not built:** macros. A module that declares one, or requires one from a module that
+  does, is refused by name. The plan is to run the interpreter's own expander over the
+  module before emitting it ([WISP-MACRO-EXPORTS.md](../proposals/WISP-MACRO-EXPORTS.md),
+  brick D).
 - **Not built:** importing a package that isn't compiled Wisp
   (`(require x (package "path/to/m.wasm"))`).
 

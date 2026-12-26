@@ -36,7 +36,7 @@ The initial language has s32/s64 integers, f32/f64 floats, strings, symbols, lis
 u8 bytes, unit, named records and variants, typed lists, options, results, tuples,
 and built-in functions.
 
-A byte list (`(list u8)`) has two representations that behave the same: a typed
+A byte list (`list<u8>`) has two representations that behave the same: a typed
 list of `u8` values (what `list-push` onto `(list-new u8)` builds), and **packed
 bytes**, one `[len][data]` buffer in the layout of a string (values.wisp
 `bytes`). Packed bytes are what a host byte array decodes to (`fs-read`, tcp
@@ -205,8 +205,10 @@ invalid unexecuted branches and other static checks remain parity work.
 (match (rectangle 6 7) ((circle r) r) ((rectangle w h) (i32.mul w h))) ; 42
 ```
 
-Compound type declarations can nest `(list T)`, `(option T)`, `(result T E)`,
-and `(tuple T1 T2 ...)`, including named record/variant types. Empty lists and
+Compound type declarations can nest `list<T>`, `option<T>`, `result<T E>`,
+and `tuple<T1 T2 ...>`, including named record/variant types. This is Granite's
+[type syntax](../../README.md#types): the reader turns `list<T>` into the list
+`(list T)`, which you can also write, and which is how types print. Empty lists and
 absent option/result branches retain their declared types. Tuple construction
 infers each field's type; values can be passed, returned, and stored in other
 containers. Like the compiler, `(tuple ...)` requires at least one element and
@@ -219,7 +221,7 @@ there is currently no tuple projection form.
 (list-len xs)                        ; 1
 (some s32 42)                        ; (some 42)
 (some 42)                            ; (some 42)
-(none (list s32))                    ; (none)
+(none list<s32>)                     ; (none)
 (err s32 string "oops")              ; (err "oops")
 (ok 1)                               ; (ok 1)
 (err "oops")                         ; (err "oops")
@@ -236,8 +238,8 @@ label from its value, and a side with no payload is labelled `(tuple)`, as in a 
 result that does not declare that side. An untyped list is labelled with a tuple of
 its element labels, and a closure or a symbol with `(tuple)`. So `(ok 1)` builds
 the same value as `(ok s32 (tuple) 1)`. A function declared to return
-`(result s32 string)` compares both labels, so it still needs the typed form,
-`(ok s32 string 1)`; likewise `(none)` is not an `(option s32)`, and `(none s32)` is.
+`result<s32 string>` compares both labels, so it still needs the typed form,
+`(ok s32 string 1)`; likewise `(none)` is not an `option<s32>`, and `(none s32)` is.
 `ok`, `err`, `some` and `none` are forms, not functions: `(map ok xs)` does
 not work; wrap them in a lambda.
 
@@ -308,7 +310,7 @@ an update would copy it.
   goes. A container that holds itself, directly or through a closure, is never
   freed.
 
-Inside, a vector is a `(list value)` the container owns, changed with
+Inside, a vector is a `list<value>` the container owns, changed with
 Granite's in-place `list-set!`, `list-push!` and `list-truncate!`. A map
 (`containers.wisp`) keeps its entries in insertion order in parallel lists and
 finds them through an open-addressing table of entry indices, sized to a power
@@ -333,7 +335,7 @@ assignment before evaluating its expression. Duplicate declarations are errors.
   (global.set $counter (i32.add (global.get $counter) 1)))
 (next)                              ; 1
 (next)                              ; 2
-(global $items (list s32) mut 0)
+(global $items list<s32> mut 0)
 (global.set $items (list-new s32))
 (global.set $items (list-push (global.get $items) 42)) ; #<list s32 (42)>
 ```
@@ -369,18 +371,19 @@ checked before expansion. A template can call other macros recursively.
 `(answer ,x ,@(list 1 2))             ; (answer 42 1 2)
 ```
 
-Includes expand first. Then all direct top-level macro declarations are collected
-and all remaining forms are expanded before evaluation, allowing a function to
-use a macro declared later in the same load graph. Definitions persist between
-inputs; the latest definition wins. Existing functions and closures retain their
+Includes expand first. Then all direct top-level macro declarations are collected, so
+a function can use a macro declared later in the same load graph, and each remaining form
+is expanded just before it is evaluated, so a `require` brings its macros to the forms
+after it, on the same line too. An input, a file and a `(module ...)` body all work this
+way. Definitions persist between inputs; the latest definition wins. Existing functions and closures retain their
 already expanded bodies. Quote protects data from expansion; quasiquote expands
 only the expressions in active unquotes. Backquote, comma, and comma-at also work
 for ordinary runtime list construction, with nested quasiquotes tracking their
 own commas. Splicing requires a Lisp list, and standalone comma forms are errors.
 
-Invalid macro declarations or expansion failures publish neither new macros nor
-ordinary definitions. After successful expansion the macro table is published;
-a subsequent evaluation error retains it along with earlier successful effects.
+An invalid macro declaration publishes neither new macros nor ordinary definitions.
+Otherwise the macros are published before anything is evaluated, and a form that fails, to
+expand or to evaluate, leaves them and the effects of the forms before it.
 Macros cannot generate new include directives or macro declarations for another
 collection pass. Quotation prefixes, `quote`, `include`, `defmacro`, and
 `define-syntax` are reserved macro names.
@@ -413,15 +416,41 @@ enough template ellipses; malformed rules are rejected before publication.
 Introduced identifiers have a fresh binding identity for each expansion. This
 applies to `let`, lambda and typed function parameters, and match bindings.
 Substituted syntax preserves its caller identity. Introduced free identifiers
-resolve in the top-level session environment, so a caller's local binding cannot
-capture a macro's helper reference. Top-level redefinition still affects those
+resolve at the top level of the module that declared the macro, so neither a caller's
+local binding nor its module can capture a macro's helper reference. Top-level redefinition still affects those
 helpers, like ordinary functions. Quotation prints/materializes ordinary symbols;
 private identities do not become user-visible names. Record/variant type names,
 field names, explicit globals, and literal keyword matching remain name-based.
 
-All macro forms share a persistent namespace: the latest declaration wins,
-including across forms. The existing expansion/publication and recovery rules
-apply to each. Local macro declarations are not supported.
+All macro forms share one persistent namespace in a module (the session is the module
+`main`): the latest declaration wins, including across forms. The existing
+expansion/publication and recovery rules apply to each. Local macro declarations are not
+supported.
+
+A macro applies only in the module that declares it, and in those that require it from
+there. `provide` and `require` take it by name, as they take a function, with the same
+import sets and clashes:
+
+```lisp
+(module check
+  (provide check)
+  (define fail (lambda (what) (list "failed" what)))   ; private
+  (define-syntax check
+    (syntax-rules () ((_ e) (if e 1 (fail 'e))))))
+(require (prefix-in c/ check))
+(c/check (> 1 2))                    ; ("failed" (> 1 2)): fail is check's own
+```
+
+- The session's own macros don't apply inside a `(module ...)`.
+- In a module a name is a macro or a define: one that is both is an error at its end. In
+  the session, a later `define` shadows a macro it required.
+- A `defmacro` can't be provided, because its names would be looked up where it is used.
+  A provided `define-syntax` macro may use one, though, and then they mean what they do in
+  its own module. `(contract-out ...)` of a macro is refused.
+- `(reload NAME)` gives importers the new macro for what they expand from then on; code
+  already expanded keeps the old expansion until its own module is reloaded.
+- A module compiled with `bundle --compile` can't declare or require macros yet.
+
 The self-hosted compiler does not implement `syntax-rules`; the Rust
 compiler follows the same ellipsis rules, but does not match numeric or string literal
 patterns, so those cases have interpreter-specific tests.
@@ -475,19 +504,20 @@ those paths are incomplete in the Rust compiler. It rejects invalid builtin
 arguments instead of silently treating them as zero. Procedure bodies and helper
 functions from the ordinary session are not callable during expansion.
 
-Generic functions use the compiler's `where` syntax. Type parameters are inferred
+Generic functions use the compiler's syntax: `(fn name<T> ...)`, with constraints in
+a `where` clause. Type parameters are inferred
 from argument values and a known scalar return type. Compound signatures such as
-`(list T)`, `(option T)`, `(result T U)`, tuples, and `(-> T U)` are matched
+`list<T>`, `option<T>`, `result<T U>`, tuples, and `fn<T -> U>` are matched
 structurally. The interpreter substitutes concrete types into type annotations
 and constructors, then evaluates the function body with ordinary local bindings.
 It does not generate additional Wasm.
 
 ```lisp
-(trait (Add T) (fn add ((a T) (b T)) T))
-(instance (Add s32) (fn add ((a s32) (b s32)) s32 (i32.add a b)))
-(fn twice ((x T)) T (where (Add T)) (add x x))
+(trait Add<T> (fn add ((a T) (b T)) T))
+(instance Add<s32> (fn add ((a s32) (b s32)) s32 (i32.add a b)))
+(fn twice<T> ((x T)) T (where Add<T>) (add x x))
 (twice 21)                          ; 42
-(fn singleton ((x T)) (list T) (where T) (list-push (list-new T) x))
+(fn singleton<T> ((x T)) list<T> (list-push (list-new T) x))
 (list-get (singleton 42s64) 0)       ; 42s64
 ```
 
@@ -510,7 +540,7 @@ change the comparison. Signature checks and duplicate-instance checks run before
 publication. Both the Rust compiler's `=` method and the self-hosted compiler's
 `eq` spelling are recognized, with `=` preferred when present.
 
-Function parameters use `(-> argument-types... result-type)`. Typed functions,
+Function parameters use `fn<argument-types... -> result-type>`. Typed functions,
 generic functions, trait methods, and lexical closures can be passed as values.
 Function contracts check argument and return types when called. An untyped lambda
 does not itself supply type-inference information: infer its type from other
@@ -546,8 +576,8 @@ compiled directly for a host that keeps its Wasm instance alive. It also exports
 canonical source filename or empty for interactive input. Both use the Pack/Graph
 ABI. Hosts must supply two imports in the `wisp-source` module:
 
-- `resolve-path(base: string, path: string) -> (result string string)` returns a canonical filename.
-- `read-source(path: string) -> (result string string)` returns UTF-8 source.
+- `resolve-path(base: string, path: string) -> result<string string>` returns a canonical filename.
+- `read-source(path: string) -> result<string string>` returns UTF-8 source.
 
 Ordinary I/O failures use the result's error string. Reading Lisp syntax, expanding
 includes, and evaluating forms remain in Wisp. The local host implements these
@@ -571,7 +601,7 @@ load graph. Include nesting and reader nesting are limited to 64, evaluator
 nesting to 4096 (non-tail levels; tail calls run flat), and each evaluation or handler call to 1,000,000 steps. `(step-limit)` returns
 that limit and `(step-limit N)` sets it for the session, from the next evaluation or handler
 call, between 1,000 and 20,000,000. A restarted session starts at the default again. Macro expansion allows at most
-100 nesting levels and 10,000 syntax/transformer visits per input. The local host also applies
+100 nesting levels and 10,000 visits to syntax that macros produce per top-level form. The local host also applies
 Wasmtime fuel to reader/printer and expansion work, which can be exhausted before
 the file limits are reached. The others
 are fixed implementation limits, not an expanded request protocol.

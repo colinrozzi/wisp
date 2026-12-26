@@ -12,7 +12,7 @@
 
 (import host write-line ((msg string)) s32)
 
-(fn log ((c (borrow Console)) (msg string)) s32
+(fn log ((c borrow<Console>) (msg string)) s32
   (write-line msg))
 
 (export (fn main () s32

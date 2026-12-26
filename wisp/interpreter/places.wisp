@@ -10,7 +10,7 @@
 
 (fn place-key () string " in")
 ; A function's place: its name, "" for a lambda not (yet) defined as one, and its module.
-(fn place ((name string) (home string)) value (identifier name home))
+(fn place ((name string) (home string)) value (identifier name "" home))
 (fn place-binding ((at value)) binding (binding (place-key) at))
 (fn find-place ((env (list binding))) value
   (lookup-local (place-key) env (i32.sub (list-len env) 1)))
@@ -40,7 +40,7 @@
         v))
     (else v)))
 (fn nameless? ((at value)) s32
-  (value-case at ((identifier name home) (i32.eq (string-len name) 0)) (else 0)))
+  (value-case at ((identifier name key home) (i32.eq (string-len name) 0)) (else 0)))
 
 ; V, saying where it happened if it is a failure nobody placed. At top level (ENV has no
 ; place) the message stays as it is, but it is placed: a function it passes through on
@@ -55,7 +55,7 @@
     (else v)))
 (fn place-suffix ((at value)) string
   (value-case at
-    ((identifier name home)
+    ((identifier name key home)
       (string-append " (in " (string-append (if (string-len name) name "a lambda")
         (string-append ", module " (string-append home ")")))))
     (else "")))

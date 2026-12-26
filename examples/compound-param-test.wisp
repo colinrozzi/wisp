@@ -9,7 +9,7 @@
   (i32.add (point.x p) (point.y p)))
 
 ; Option parameter
-(fn unwrap-or-zero ((opt (option s32))) s32
+(fn unwrap-or-zero ((opt option<s32>)) s32
   (match opt
     ((some v) v)
     ((none) 0)))

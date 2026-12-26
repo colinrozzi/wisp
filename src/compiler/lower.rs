@@ -9,6 +9,7 @@ pub(crate) struct GenericFnDef {
     func_params: Vec<usize>,            // argument positions of function-typed parameters
     params: SExpr,                      // ((name type) ...) with type params still symbolic
     ret: SExpr,                         // return type expr with type params still symbolic
+    contract: Vec<SExpr>,               // its (requires ...) and (ensures ...) clauses
     body: SExpr,
 }
 
@@ -339,6 +340,12 @@ pub(crate) fn param_env(params: &SExpr) -> Vec<(String, String)> {
     env
 }
 
+/// `env` with `name` bound at `ty`, or at no known type, whatever it was outside.
+fn bind_type(env: &[(String, String)], name: &str, ty: Option<String>) -> Vec<(String, String)> {
+    let outer = env.iter().filter(|(n, _)| n != name).cloned();
+    outer.chain(ty.map(|t| (name.to_string(), t))).collect()
+}
+
 /// Per-parameter declared canonical type strings (None where absent).
 pub(crate) fn param_type_strings(params: &SExpr) -> Vec<Option<String>> {
     let mut out = Vec::new();
@@ -374,13 +381,14 @@ pub(crate) fn is_scalar_name(s: &str) -> bool {
 }
 
 /// Structural view of a `fn` form. Tolerates an optional `:` before the return
-/// type and an optional `(where ...)` clause:
-///   (fn name (params) [:] ret [(where ...)] body)
+/// type, an optional `(where ...)` clause and optional contract clauses:
+///   (fn name (params) [:] ret [(where ...)] [(requires ...)] [(ensures ...)] body)
 pub(crate) struct FnShape<'a> {
     pub(crate) name: &'a SExpr,
     pub(crate) params: &'a SExpr,
     pub(crate) ret: &'a SExpr,
     pub(crate) where_clause: Option<&'a SExpr>,
+    pub(crate) contract: &'a [SExpr],
     pub(crate) body: &'a SExpr,
 }
 
@@ -403,6 +411,9 @@ pub(crate) fn fn_shape(items: &[SExpr]) -> Option<FnShape<'_>> {
     } else {
         None
     };
+    let clauses = contract_clauses(items.get(idx..)?);
+    let contract = &items[idx..idx + clauses];
+    idx += clauses;
     let body = items.get(idx)?;
     if idx != items.len() - 1 {
         return None; // trailing junk after the body
@@ -412,6 +423,7 @@ pub(crate) fn fn_shape(items: &[SExpr]) -> Option<FnShape<'_>> {
         params,
         ret,
         where_clause,
+        contract,
         body,
     })
 }
@@ -455,6 +467,9 @@ impl<'a> Lowering<'a> {
                 .or_else(|| bool_literal(name).map(|_| "bool".to_string())),
             SExpr::List(items, _) => {
                 let head = head_sym(items)?;
+                if let Some(op) = self.ctx.contract_op(head) {
+                    return scalar_type_name(&op.result_type());
+                }
                 if let Some(info) = self.instr_info(head, &items[1..], env) {
                     return scalar_type_name(&info.result);
                 }
@@ -653,6 +668,12 @@ impl<'a> Lowering<'a> {
                 }
 
                 if let Some(head) = head_sym(items) {
+                    // In a contract its operators come before any function or method.
+                    if let Some(op) = self.ctx.contract_op(head) {
+                        let items = self.walk_contract_op(&op, items, env, mrc)?;
+                        return Ok(SExpr::List(items, span.clone()));
+                    }
+
                     // Trait-method call: resolve to a concrete instance function.
                     // Works anywhere, not only inside a generic body — the dispatch
                     // type comes from the arguments, the expected type, or (inside a
@@ -1158,6 +1179,97 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// `walk` a function's contract clauses. The result an `ensures` names has the type
+    /// `ret`.
+    fn walk_contract(
+        &mut self,
+        clauses: &[SExpr],
+        env: &[(String, String)],
+        ret: &SExpr,
+        mrc: Option<&MethodCtx>,
+    ) -> Result<Vec<SExpr>> {
+        let ctx = self.ctx;
+        ctx.within_contract(|| {
+            let mut out = Vec::with_capacity(clauses.len());
+            for clause in clauses {
+                let SExpr::List(items, span) = clause else {
+                    unreachable!("fn_shape gives only (requires ...) and (ensures ...)")
+                };
+                let mut env = env.to_vec();
+                let mut new_items = vec![items[0].clone()];
+                let mut conditions = &items[1..];
+                if head_sym(items) == Some("ensures")
+                    && let Some((result, rest)) = conditions.split_first()
+                {
+                    if let SExpr::List(name, _) = result
+                        && let Some(name) = head_sym(name)
+                    {
+                        env = bind_type(&env, name, canonical_type(unwrap_mult(ret)));
+                    }
+                    new_items.push(result.clone());
+                    conditions = rest;
+                }
+                for condition in conditions {
+                    new_items.push(self.walk(condition, &env, mrc, None)?);
+                }
+                out.push(SExpr::List(new_items, span.clone()));
+            }
+            Ok(out)
+        })
+    }
+
+    /// `walk` the items of a contract operator's form. Its values are expected at the type
+    /// of the first that isn't a bare literal, so a literal or a return-typed method takes
+    /// the type of what it is compared with. A malformed form is left to the parser.
+    fn walk_contract_op(
+        &mut self,
+        op: &ContractOp,
+        items: &[SExpr],
+        env: &[(String, String)],
+        mrc: Option<&MethodCtx>,
+    ) -> Result<Vec<SExpr>> {
+        let mut out = vec![items[0].clone()];
+        if op.is_quantifier()
+            && let [_, SExpr::List(binder, bspan), body] = items
+            && let [SExpr::Sym(var, _), range @ ..] = binder.as_slice()
+        {
+            let expected = self.value_type(range, env);
+            let mut new_binder = vec![binder[0].clone()];
+            for e in range {
+                new_binder.push(self.walk(e, env, mrc, expected.clone())?);
+            }
+            // The variable's type, as check_contract_op gives it.
+            let var_ty = match range {
+                [list] => self.infer_type(list, env).and_then(|l| list_elem_type(&l)),
+                [_, _] => {
+                    let bound = |e| self.infer_type(e, env);
+                    bound(&new_binder[1]).filter(|low| bound(&new_binder[2]).as_ref() == Some(low))
+                }
+                _ => None,
+            };
+            out.push(SExpr::List(new_binder, bspan.clone()));
+            out.push(self.walk(body, &bind_type(env, var, var_ty), mrc, None)?);
+            return Ok(out);
+        }
+        let expected = if op.relates_values() {
+            self.value_type(&items[1..], env)
+        } else {
+            None
+        };
+        for e in &items[1..] {
+            out.push(self.walk(e, env, mrc, expected.clone())?);
+        }
+        Ok(out)
+    }
+
+    /// The type of the first of `values` that isn't a bare literal and has a known one.
+    fn value_type(&self, values: &[SExpr], env: &[(String, String)]) -> Option<String> {
+        values
+            .iter()
+            .filter(|e| !matches!(e, SExpr::Int { .. } | SExpr::Float { .. }))
+            .find_map(|e| self.infer_type(e, env))
+    }
+
     /// Record that an instance method is used, queuing it for emission once.
     fn mark_instance(&mut self, fname: &str) {
         if self.used_instances.insert(fname.to_string()) {
@@ -1414,12 +1526,20 @@ impl<'a> Lowering<'a> {
         let mut params = subst_types(&genfn.params, &key.bindings);
         let ret = subst_types(&genfn.ret, &key.bindings);
         let mut body = subst_types(&genfn.body, &key.bindings);
+        let mut contract: Vec<SExpr> = genfn
+            .contract
+            .iter()
+            .map(|c| subst_types(c, &key.bindings))
+            .collect();
 
         // 2. Substitute each function parameter's name with its function argument, so
         //    `(f x)` becomes `(double x)`. Reuses `subst_type` (a bare symbol swap).
         for (fp_idx, fname) in genfn.func_params.iter().zip(&key.func_args) {
             if let Some(pname) = param_name_at(&genfn.params, *fp_idx) {
                 body = subst_type(&body, &pname, fname);
+                for clause in &mut contract {
+                    *clause = subst_type(clause, &pname, fname);
+                }
             }
         }
 
@@ -1446,36 +1566,36 @@ impl<'a> Lowering<'a> {
         // The body is in return position, so it is expected at the return type.
         let ret_exp = canonical_type(&ret);
         let body = self.walk(&body, &env, Some(&mc), ret_exp)?;
+        let contract = self.walk_contract(&contract, &env, &ret, Some(&mc))?;
         let span = genfn.body.span().clone();
-        Ok(SExpr::List(
-            vec![
-                SExpr::Sym("fn".to_string(), span.clone()),
-                SExpr::Sym(mname, span.clone()),
-                params,
-                ret,
-                body,
-            ],
-            span,
-        ))
+        let mut items = vec![
+            SExpr::Sym("fn".to_string(), span.clone()),
+            SExpr::Sym(mname, span.clone()),
+            params,
+            ret,
+        ];
+        items.extend(contract);
+        items.push(body);
+        Ok(SExpr::List(items, span))
     }
 
     /// Rewrite the body of a retained `fn` form (generic calls -> specialized names).
-    /// The body is always the last element, whatever the annotation shape.
+    /// The contract's clauses and the body are the last items, whatever comes before.
     fn process_fn_form(&mut self, items: &[SExpr], span: &Span) -> Result<SExpr> {
         // Rewrite generic ADT references in the signature first, so the body's env
         // and expected return type see the mangled concrete names.
         let items = self.rewrite_fn_signature(items);
         let shape = fn_shape(&items)
-            .ok_or_else(|| self.ctx.error("malformed function definition", span))?;
+            .ok_or_else(|| malformed_fn("malformed function definition", span, self.ctx))?;
         let env = param_env(shape.params);
         // The body is in return position, so it is expected at the return type
         // (ignoring any multiplicity qualifier, which the checker handles).
         let ret_exp = canonical_type(unwrap_mult(shape.ret));
         let new_body = self.walk(shape.body, &env, None, ret_exp)?;
-        let mut new_items = items.clone();
-        if let Some(last) = new_items.last_mut() {
-            *last = new_body;
-        }
+        let contract = self.walk_contract(shape.contract, &env, shape.ret, None)?;
+        let mut new_items = items[..items.len() - 1 - contract.len()].to_vec();
+        new_items.extend(contract);
+        new_items.push(new_body);
         Ok(SExpr::List(new_items, span.clone()))
     }
 
@@ -2089,7 +2209,7 @@ pub(crate) fn expand_generics(forms: Vec<SExpr>, ctx: &CompileContext) -> Result
             }
             Some("fn") => {
                 let shape = fn_shape(items)
-                    .ok_or_else(|| ctx.error("malformed function definition", span))?;
+                    .ok_or_else(|| malformed_fn("malformed function definition", span, ctx))?;
                 let name = match shape.name {
                     SExpr::Sym(s, _) => s.clone(),
                     _ => return Err(ctx.error("function name must be a symbol", span)),
@@ -2157,6 +2277,7 @@ pub(crate) fn expand_generics(forms: Vec<SExpr>, ctx: &CompileContext) -> Result
                             func_params,
                             params: shape.params.clone(),
                             ret: shape.ret.clone(),
+                            contract: shape.contract.to_vec(),
                             body: shape.body.clone(),
                         },
                     );

@@ -331,10 +331,19 @@ pub(crate) fn parse_program(forms: Vec<SExpr>, ctx: &CompileContext) -> Result<P
             &variants_map,
             ctx,
         )?;
+        let contract = parse_contract(
+            &func.contract,
+            &param_bindings,
+            &signatures,
+            &records_map,
+            &variants_map,
+            ctx,
+        )?;
         functions.push(Function {
             name: func.name,
             params: func.params,
             return_type: func.return_type,
+            contract,
             body: body_expr,
         });
     }
@@ -479,13 +488,8 @@ pub(crate) fn parse_fn_form(
         Some(SExpr::Sym(s, _)) if s == "fn" => {}
         _ => return Err(ctx.error("function definition must start with 'fn'", &span)),
     }
-    let shape = fn_shape(&items).ok_or_else(|| {
-        ctx.error_with_note(
-            "invalid function definition",
-            &span,
-            "expected: (fn name ((param : type) ...) [:] return-type body)",
-        )
-    })?;
+    let shape =
+        fn_shape(&items).ok_or_else(|| malformed_fn("invalid function definition", &span, ctx))?;
     if shape.where_clause.is_some() {
         return Err(ctx.error(
             "generic functions (with a `where` clause) are not valid here",
@@ -498,11 +502,13 @@ pub(crate) fn parse_fn_form(
     };
     let params = parse_typed_params(shape.params, variant_names, resource_names, ctx)?;
     let return_type = parse_type_expr(shape.ret, variant_names, resource_names, ctx)?;
+    let contract = shape.contract.to_vec();
     let body = shape.body.clone();
     Ok(PendingFunction {
         name,
         params,
         return_type,
+        contract,
         body,
         span,
     })
@@ -1098,6 +1104,11 @@ fn parse_bare_expr(
                     expr: Box::new(inner),
                     ty,
                 });
+            }
+            if let Some(op) = head_sym(items).and_then(|head| ctx.contract_op(head)) {
+                return parse_contract_op(
+                    op, items, list_span, vars, functions, records, variants, ctx,
+                );
             }
             // Create variant name set for type parsing
             let variant_names: HashSet<String> = variants.keys().cloned().collect();

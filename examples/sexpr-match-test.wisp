@@ -5,7 +5,7 @@
 (variant sexpr
   (sym string)           ; symbol with name
   (num s32)              ; number
-  (lst (list sexpr)))    ; list of s-expressions
+  (lst list<sexpr>))    ; list of s-expressions
 
 ; Helper to check if sexpr is a symbol
 (fn is-symbol ((e sexpr)) s32

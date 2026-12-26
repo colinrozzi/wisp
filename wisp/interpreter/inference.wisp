@@ -5,7 +5,7 @@
 ; (from call-types.wisp)
 (fn peek-value ((expr value) (env (list binding))) value
   (value-case expr
-    ((symbol name) (lookup name env)) ((identifier name key) (lookup-identifier name key env))
+    ((symbol name) (lookup name env)) ((identifier name key home) (lookup-identifier name key home env))
     (else (failure "not a binding"))))
 
 ; (from call-types.wisp)

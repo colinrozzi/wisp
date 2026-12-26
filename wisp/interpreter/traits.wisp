@@ -57,7 +57,7 @@
 (fn publish-trait-methods ((name string) (methods (list value)) (index s32)) value
   (if (i32.ge_s index (list-len methods)) (nil)
     (let (method (symbol-name (list-get (items-of (list-get methods index)) 0)))
-      (begin (publish method (trait-method name method))
+      (begin (publish-declared (list-get (items-of (list-get methods index)) 0) method (trait-method name method))
         (publish-trait-methods name methods (i32.add index 1))))))
 (fn declare-instance ((items (list value)) (top s32)) value
   (if (i32.eq top 0) (failure "instance is only supported at top level")

@@ -10,13 +10,13 @@
   (i32.add n (i32.add (point.x p) (point.y p))))
 
 ; A function that takes a scalar and an option
-(fn add-or-default ((n s32) (opt (option s32))) s32
+(fn add-or-default ((n s32) (opt option<s32>)) s32
   (match opt
     ((some v) (i32.add n v))
     ((none) n)))
 
 ; A function that takes two options
-(fn both-or-zero ((a (option s32)) (b (option s32))) s32
+(fn both-or-zero ((a option<s32>) (b option<s32>)) s32
   (match a
     ((some va)
       (match b

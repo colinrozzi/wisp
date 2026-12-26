@@ -19,7 +19,20 @@
 ; (from types.wisp)
 ; Redefinition replaces the old binding, so $bindings is bounded by distinct names.
 (fn publish ((name string) (v value)) value
-  (begin (global.set $bindings (upsert-binding (global.get $bindings) name v)) v))
+  (begin
+    (shadow-imported-macro name)
+    (global.set $bindings (upsert-binding (global.get $bindings) name v)) v))
+; Publish NAME, which a declaration that AT names makes: its own name, or one like POINT.x.
+; When a macro from another module introduced AT, the template's own uses of NAME look in
+; that module, not here, so give them this one under the key they carry.
+(fn publish-declared ((at value) (name string) (v value)) value
+  (begin
+    (value-case at
+      ((identifier declared key home)
+        (if (string=? home (global.get $current-module)) (nil)
+          (publish (string-append (key-scope declared key) name) v)))
+      (else (nil)))
+    (publish name v)))
 
 ; (from types.wisp)
 (fn eval-fn ((items (list value)) (top s32)) value
@@ -33,17 +46,17 @@
         (placed (require-type (eval-expected body env (i32.add depth 1) 0 (symbol-name result)) result) env)))))
 
 ; (from types.wisp)
-(fn add-accessors ((name string) (id s32) (fields (list value)) (index s32)) value
+(fn add-accessors ((at value) (name string) (id s32) (fields (list value)) (index s32)) value
   (if (i32.ge_s index (list-len fields)) (nil)
     (begin
-      (publish (string-append name (string-append "." (field-name (list-get fields index))))
+      (publish-declared at (string-append name (string-append "." (field-name (list-get fields index))))
         (field-reader name id index))
-      (add-accessors name id fields (i32.add index 1)))))
+      (add-accessors at name id fields (i32.add index 1)))))
 
 ; A record marshal.wisp registered from a host's answer: its accessors, published in the
 ; session. (A compiled package defines this as nothing: its code reads fields its own way.)
 (fn record-registered ((name string) (id s32) (schema (list value))) value
-  (add-accessors name id schema 0))
+  (add-accessors (symbol name) name id schema 0))
 
 ; (from types.wisp)
 (fn eval-record ((items (list value)) (top s32)) value
@@ -57,8 +70,8 @@
               (let (fields (items-of checked))
                 (let (id (declare-type name 0 fields))
                   (begin
-                    (publish name (constructor name id name (schema-types fields 0 (list-new value))))
-                    (add-accessors name id fields 0)))))))))))
+                    (publish-declared (list-get items 1) name (constructor name id name (schema-types fields 0 (list-new value))))
+                    (add-accessors (list-get items 1) name id fields 0)))))))))))
 
 ; (from types.wisp)
 (fn add-constructors ((name string) (id s32) (cases (list value)) (index s32)) value
@@ -66,7 +79,7 @@
     (let (parts (items-of (list-get cases index)))
       (let (case-name (symbol-name (list-get parts 0)))
         (begin
-          (publish case-name (constructor name id case-name (copy-list parts 1 (list-new value))))
+          (publish-declared (list-get parts 0) case-name (constructor name id case-name (copy-list parts 1 (list-new value))))
           (add-constructors name id cases (i32.add index 1)))))))
 
 ; (from types.wisp)

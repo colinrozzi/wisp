@@ -63,6 +63,7 @@ const KIND_ARRAY: u8 = 0x15;
 /// A WAT-safe name for a type, unique per type.
 pub(crate) fn mangle(ty: &Type) -> String {
     match ty {
+        Type::Int => super::contract_only(),
         Type::S32 => "s32".into(),
         Type::S64 => "s64".into(),
         Type::F32 => "f32".into(),

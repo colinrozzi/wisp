@@ -9,10 +9,13 @@ The actor's source and shareable package live in the directory above; see [its R
 changes, so a plain `cargo build` here is all a fresh clone needs. `actor.wasm` is
 generated and not in git. `repl` and `serve` compile nothing at run time.
 
-This crate has its own Cargo workspace and lockfile. `Cargo.toml` pins Theater by git
-rev (the same one for every `theater*` crate) and Packr, which composes bundles, by
-exact version. Granite pins its own Packr in the root `Cargo.toml`, so this lockfile
+This crate has its own Cargo workspace and lockfile. `Cargo.toml` follows
+Theater's `main`, as keeper and ntwk do, and `Cargo.lock` pins the commit. Packr, which
+composes bundles, is pinned by exact version. Granite pins its own Packr in the root `Cargo.toml`, so this lockfile
 holds two versions of it.
+
+To move to Theater's newest commit, run `cargo update theater` here. Every `theater*`
+crate comes from the one repo, so they move together. Commit the `Cargo.lock`.
 
 The lockfile also locks `granite` (the root crate, a path dependency). When the
 root `Cargo.toml` changes its dependencies, commit this `Cargo.lock` as it was
@@ -139,7 +142,9 @@ epoch deadlines are 60 seconds for init and 300 seconds for other guest calls;
 the local Rust REPL's additional 20-million-fuel policy is not installed here.
 The heap is reference counted, so a session frees what it no longer holds, but wasm
 memory never shrinks: recreate a session to give its pages back. Language errors
-are recoverable; a Wasm trap or memory exhaustion may require a fresh actor.
+are recoverable. A trap (out of memory, a missed deadline) is not: Theater never runs a
+trapped actor again, so the session ends and its definitions are gone. `repl` says so and
+exits 1; `eval` answers `error: session ended: …`, and the session's name is free again.
 
 ## Validation
 

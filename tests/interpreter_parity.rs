@@ -2050,6 +2050,22 @@ fn test_quasiquote_nesting_splicing_and_side_effects() {
     assert_eq!(s.evaluate("x").unwrap(), "42");
 }
 
+/// Sources whose declarations are fine and whose last form fails to expand. Each form is
+/// expanded just before it is evaluated, so what came before the failure stays, as it does
+/// when evaluation fails, and the session goes on.
+fn expansion_failures(sources: &[&str]) {
+    for source in sources {
+        let mut s = session();
+        assert_eq!(s.evaluate("(define marker 42)").unwrap(), "42");
+        let out = s
+            .evaluate(&format!("(define marker 0) {source} (define marker 1)"))
+            .unwrap();
+        assert!(out.starts_with("error:"), "{source}: {out}");
+        assert_eq!(s.evaluate("marker").unwrap(), "0", "{source}");
+        assert_eq!(s.evaluate("(+ 1 2)").unwrap(), "3", "{source}");
+    }
+}
+
 #[test]
 fn test_macro_expansion_failures_preserve_session() {
     let mut s = session();
@@ -2068,6 +2084,14 @@ fn test_macro_expansion_failures_preserve_session() {
         "(defmacro bad (1) 42)",
         "(defmacro bad (x x) 42)",
         "(defmacro quote (x) ,x)",
+    ] {
+        let out = s.evaluate(&format!("(define marker 0) {source}")).unwrap();
+        assert!(out.starts_with("error:"), "{source}: {out}");
+        assert_eq!(s.evaluate("marker").unwrap(), "42", "{source}");
+        assert_eq!(s.evaluate("(stable 42)").unwrap(), "42");
+        assert!(s.evaluate("(bad)").unwrap().contains("unbound symbol: bad"));
+    }
+    expansion_failures(&[
         "(defmacro bad (x) ,x) (bad)",
         "(defmacro bad () 42) (bad 1)",
         "(defmacro bad (x) `(i32.add ,@x)) (bad 42)",
@@ -2076,14 +2100,8 @@ fn test_macro_expansion_failures_preserve_session() {
         "(defmacro bad () `(bad)) (bad)",
         "(defmacro stable (x) 99) (defmacro bad () `(bad)) (bad)",
         "(begin (defmacro bad () 42))",
-    ] {
-        let out = s.evaluate(&format!("(define marker 0) {source}")).unwrap();
-        assert!(out.starts_with("error:"), "{source}: {out}");
-        assert_eq!(s.evaluate("marker").unwrap(), "42", "{source}");
-        assert_eq!(s.evaluate("(stable 42)").unwrap(), "42");
-        assert!(s.evaluate("(bad)").unwrap().contains("unbound symbol: bad"));
-    }
-    // Expansion succeeds before evaluation starts; a later runtime error does not
+    ]);
+    // Declarations are published before anything runs, and a later runtime error does not
     // roll back either the macro publication or earlier ordinary definitions.
     assert!(
         s.evaluate("(defmacro good () 42) (define marker 7) missing")
@@ -2323,10 +2341,6 @@ fn test_syntax_rules_invalid_declarations_and_recovery() {
         "(define-syntax bad (syntax-rules () ((_ x ...) x)))",
         "(define-syntax bad (syntax-rules () ((_ x) (list x ...))))",
         "(define-syntax bad (syntax-rules () ((_) (...))))",
-        "(define-syntax bad (syntax-rules () ((_ x) x))) (bad)",
-        "(define-syntax bad (syntax-rules () ((_) (bad)))) (bad)",
-        "(define-syntax good (syntax-rules () ((_) 99))) (define-syntax bad (syntax-rules () ((_) (bad)))) (bad)",
-        "(begin (define-syntax bad (syntax-rules () ((_) 1))))",
     ] {
         let out = s.evaluate(&format!("(define marker 0) {source}")).unwrap();
         assert!(out.starts_with("error:"), "{source}: {out}");
@@ -2334,6 +2348,12 @@ fn test_syntax_rules_invalid_declarations_and_recovery() {
         assert_eq!(s.evaluate("(good)").unwrap(), "42");
         assert!(s.evaluate("(bad)").unwrap().contains("unbound symbol: bad"));
     }
+    expansion_failures(&[
+        "(define-syntax bad (syntax-rules () ((_ x) x))) (bad)",
+        "(define-syntax bad (syntax-rules () ((_) (bad)))) (bad)",
+        "(define-syntax good (syntax-rules () ((_) 99))) (define-syntax bad (syntax-rules () ((_) (bad)))) (bad)",
+        "(begin (define-syntax bad (syntax-rules () ((_) 1))))",
+    ]);
     assert_eq!(
         s.evaluate("(define-syntax duplicate (syntax-rules () ((_ x) (begin x x))))")
             .unwrap(),
@@ -2546,10 +2566,6 @@ fn test_syntax_case_failures_do_not_publish() {
         "#`",
         "#,",
         "#,@",
-        "#'42",
-        "#`42",
-        "#,42",
-        "#,@42",
         "(define-syntax bad (syntax-case-lambda))",
         "(define-syntax bad (syntax-case-lambda () ((_) #'1)))",
         "(define-syntax bad (syntax-case-lambda (a b) ((_) #'1)))",
@@ -2563,6 +2579,18 @@ fn test_syntax_case_failures_do_not_publish() {
         "(define-syntax bad (syntax-case-lambda (stx) ((_) (let (1 #'1) #'1))))",
         "(define-syntax bad (syntax-case-lambda (stx) ((_) (identifier?))))",
         "(define-syntax bad (syntax-case-lambda (stx) ((_) #,x)))",
+    ] {
+        let out = s.evaluate(&format!("(define marker 0) {source}")).unwrap();
+        assert!(out.starts_with("error:"), "{source}: {out}");
+        assert_eq!(s.evaluate("marker").unwrap(), "42", "{source}");
+        assert_eq!(s.evaluate("(good)").unwrap(), "42");
+        assert!(s.evaluate("(bad)").unwrap().contains("unbound symbol: bad"));
+    }
+    expansion_failures(&[
+        "#'42",
+        "#,@42",
+        "#,42",
+        "#`42",
         "(define-syntax bad (syntax-case-lambda (stx) ((_ x) #'x))) (bad)",
         "(define-syntax bad (syntax-case-lambda (stx) ((_) (identifier? #'42) #'1))) (bad)",
         "(define-syntax bad (syntax-case-lambda (stx) ((_) 42))) (bad)",
@@ -2575,13 +2603,7 @@ fn test_syntax_case_failures_do_not_publish() {
         "(define-syntax bad (syntax-case-lambda (stx) ((_) (let (n (+ #'x 1)) #`#,n)))) (bad)",
         "(define-syntax bad (syntax-case-lambda (stx) ((_) (syntax-error rejected)))) (bad)",
         "(define-syntax good (syntax-case-lambda (stx) ((_) #'0))) (define-syntax bad (syntax-case-lambda (stx) ((_) #'(bad)))) (bad)",
-    ] {
-        let out = s.evaluate(&format!("(define marker 0) {source}")).unwrap();
-        assert!(out.starts_with("error:"), "{source}: {out}");
-        assert_eq!(s.evaluate("marker").unwrap(), "42", "{source}");
-        assert_eq!(s.evaluate("(good)").unwrap(), "42");
-        assert!(s.evaluate("(bad)").unwrap().contains("unbound symbol: bad"));
-    }
+    ]);
     assert_eq!(
         s.evaluate("(define-syntax duplicate (syntax-case-lambda (stx) ((_ x) #'(begin x x))))")
             .unwrap(),

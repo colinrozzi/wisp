@@ -157,7 +157,7 @@
     ((compound ty case-name fields) (show-compound case-name fields depth))
     ((text s) (string-append "\"" (string-append (escape-text s 0 "") "\"")))
     ((symbol s) s)
-    ((identifier name key) name)
+    ((identifier name key home) name)
     ((sequence items) (show-list-at items 0 "(" depth))
     ((closure params body env home) "#<closure>")
     ((typed-function params result body at) "#<function>")

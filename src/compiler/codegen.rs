@@ -4,6 +4,14 @@ use super::*;
 // and the CGRF/Pack encode+decode glue. Downstream of parse/lower/type-check. The
 // heap runtime is heap.rs; reference counting is rc.rs.
 
+/// Trap unless local `index` is an index of the list or string in local `object`: both
+/// start with their length. Unsigned, so a negative index is out of range too.
+fn emit_index_check(out: &mut String, pad: &str, index: u32, object: u32) {
+    out.push_str(&format!(
+        "{pad}local.get {index}\n{pad}local.get {object}\n{pad}i32.load\n{pad}i32.ge_u\n{pad}if\n{pad}  call $__granite_index_out_of_bounds\n{pad}end\n"
+    ));
+}
+
 // Expression emission threads distinct lexical and type environments recursively.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gen_expr(
@@ -21,6 +29,7 @@ pub(crate) fn gen_expr(
     // The node itself, for arms whose fields shadow `expr`.
     let expr_node = expr;
     match expr {
+        Expr::Contract { .. } => contract_only(),
         Expr::At { .. } => unreachable!("strip_locations ran before codegen"),
         Expr::Int { value, ty } => {
             let instr = match ty {
@@ -368,6 +377,7 @@ pub(crate) fn gen_expr(
 
                 // Store based on field type
                 let store_instr = match &field_def.ty {
+                    Type::Int => contract_only(),
                     Type::S32 => "i32.store",
                     Type::S64 => "i64.store",
                     Type::U64 => "i64.store",
@@ -432,6 +442,7 @@ pub(crate) fn gen_expr(
 
             // Load based on field type
             let load_instr = match &field_def.ty {
+                Type::Int => contract_only(),
                 Type::S32 => "i32.load",
                 Type::S64 => "i64.load",
                 Type::U64 => "i64.load",
@@ -511,6 +522,7 @@ pub(crate) fn gen_expr(
 
                 // Store based on payload type
                 let store_instr = match payload_ty {
+                    Type::Int => contract_only(),
                     Type::S32 => "i32.store",
                     Type::S64 => "i64.store",
                     Type::U64 => "i64.store",
@@ -630,6 +642,7 @@ pub(crate) fn gen_expr(
                             out.push_str(&format!("{}    i32.add\n", pad));
 
                             let load_instr = match **inner_ty {
+                                Type::Int => contract_only(),
                                 Type::S32 => "i32.load",
                                 Type::S64 => "i64.load",
                                 Type::U64 => "i64.load",
@@ -763,6 +776,7 @@ pub(crate) fn gen_expr(
                             out.push_str(&format!("{}    i32.add\n", pad));
 
                             let load_instr = match payload_ty {
+                                Type::Int => contract_only(),
                                 Type::S32 => "i32.load",
                                 Type::S64 => "i64.load",
                                 Type::U64 => "i64.load",
@@ -905,6 +919,7 @@ pub(crate) fn gen_expr(
                             out.push_str(&format!("{}    i32.add\n", pad));
 
                             let load_instr = match payload_ty {
+                                Type::Int => contract_only(),
                                 Type::S32 => "i32.load",
                                 Type::S64 => "i64.load",
                                 Type::U64 => "i64.load",
@@ -1442,10 +1457,7 @@ pub(crate) fn gen_expr(
             let value_local = env.declare_local(elem_type.clone());
             out.push_str(&format!("{pad}local.set {value_local}\n"));
 
-            // Unsigned: a negative index is out of range too.
-            out.push_str(&format!(
-                "{pad}local.get {index_local}\n{pad}local.get {list_local}\n{pad}i32.load\n{pad}i32.ge_u\n{pad}if\n{pad}  unreachable\n{pad}end\n"
-            ));
+            emit_index_check(out, &pad, index_local, list_local);
             let addr_local = env.declare_local(Type::S32);
             out.push_str(&format!(
                 "{pad}local.get {list_local}\n{pad}i32.load offset=8\n{pad}local.get {index_local}\n{pad}i32.const {elem_size}\n{pad}i32.mul\n{pad}i32.add\n{pad}local.set {addr_local}\n"
@@ -1542,6 +1554,7 @@ pub(crate) fn gen_expr(
             );
             let index_local = env.declare_local(Type::S32);
             out.push_str(&format!("{}local.set {}\n", pad, index_local));
+            emit_index_check(out, &pad, index_local, list_local);
 
             // Load data pointer
             out.push_str(&format!("{}local.get {}\n", pad, list_local));
@@ -1618,20 +1631,19 @@ pub(crate) fn gen_expr(
             gen_expr(
                 string, out, indent, env, signatures, globals, records, variants, false,
             );
-            let operand = (rc_on() && !borrowed).then(|| {
-                let l = env.declare_local(Type::S32);
-                out.push_str(&format!("{}local.tee {}\n", pad, l));
-                l
-            });
-            out.push_str(&format!("{}i32.const 4\n", pad));
-            out.push_str(&format!("{}i32.add\n", pad));
+            let str_local = env.declare_local(Type::S32);
+            out.push_str(&format!("{pad}local.set {str_local}\n"));
             gen_expr(
                 index, out, indent, env, signatures, globals, records, variants, false,
             );
-            out.push_str(&format!("{}i32.add\n", pad));
-            out.push_str(&format!("{}i32.load8_u\n", pad));
-            if let Some(l) = operand {
-                emit_drop_local(out, &pad, l, &Type::Str);
+            let index_local = env.declare_local(Type::S32);
+            out.push_str(&format!("{pad}local.set {index_local}\n"));
+            emit_index_check(out, &pad, index_local, str_local);
+            out.push_str(&format!(
+                "{pad}local.get {str_local}\n{pad}local.get {index_local}\n{pad}i32.add\n{pad}i32.load8_u offset=4\n"
+            ));
+            if rc_on() && !borrowed {
+                emit_drop_local(out, &pad, str_local, &Type::Str);
             }
             Type::S32
         }
@@ -1658,6 +1670,11 @@ pub(crate) fn gen_expr(
                 end, out, indent, env, signatures, globals, records, variants, false,
             );
             out.push_str(&format!("{}local.set {}\n", pad, end_local));
+
+            // start <= end <= length, unsigned: a negative bound is past any length.
+            out.push_str(&format!(
+                "{pad}local.get {start_local}\n{pad}local.get {end_local}\n{pad}i32.gt_u\n{pad}local.get {end_local}\n{pad}local.get {str_local}\n{pad}i32.load\n{pad}i32.gt_u\n{pad}i32.or\n{pad}if\n{pad}  call $__granite_index_out_of_bounds\n{pad}end\n"
+            ));
 
             // Calculate new length: end - start
             let new_len_local = env.declare_local(Type::S32);
@@ -2641,6 +2658,7 @@ pub(crate) fn is_unit_type(ty: &Type) -> bool {
 
 pub(crate) fn wat_type(ty: &Type) -> &'static str {
     match ty {
+        Type::Int => contract_only(),
         Type::S32 => "i32",
         Type::S64 => "i64",
         Type::F32 => "f32",
@@ -2677,6 +2695,7 @@ pub(crate) fn emit_wat_result(ty: &Type) -> String {
 /// Convert a Type to Pact syntax string.
 pub(crate) fn pact_type(ty: &Type) -> String {
     match ty {
+        Type::Int => contract_only(),
         Type::S32 => "s32".to_string(),
         Type::S64 => "s64".to_string(),
         Type::F32 => "f32".to_string(),
@@ -3061,6 +3080,7 @@ impl Drop for StaticStringsScope {
 /// Get the type tag byte for a type (for CGRF v2 encoding)
 pub(crate) fn type_to_tag(ty: &Type) -> u8 {
     match ty {
+        Type::Int => contract_only(),
         Type::S32 => CGRF_S32,
         Type::S64 => CGRF_S64,
         Type::F32 => CGRF_F32,
@@ -3089,6 +3109,7 @@ pub(crate) fn type_to_tag(ty: &Type) -> u8 {
 /// Simple types are 1 byte, compound types include nested type info
 pub(crate) fn type_tag_size(ty: &Type) -> usize {
     match ty {
+        Type::Int => contract_only(),
         Type::S32
         | Type::S64
         | Type::F32
@@ -3112,6 +3133,7 @@ pub(crate) fn type_tag_size(ty: &Type) -> usize {
 /// Convert Wisp Type to Pack Type for metadata encoding
 pub(crate) fn wisp_type_to_pack_type(ty: &Type) -> pack::types::Type {
     match ty {
+        Type::Int => contract_only(),
         Type::U8 => pack::types::Type::U8,
         Type::Bool => pack::types::Type::Bool,
         Type::U16 => pack::types::Type::U16,
@@ -4570,6 +4592,7 @@ pub(crate) fn generate_import_wrapper(out: &mut String, import: &Import) {
         let decode_start = out.len();
         out.push_str("    ;; Decode result from CGRF\n");
         match &import.return_type {
+            Type::Int => contract_only(),
             Type::S32 => {
                 out.push_str("    local.get $out_ptr\n");
                 out.push_str("    i32.const 24\n");
@@ -4831,6 +4854,7 @@ pub(crate) fn generate_import_generic_encode(out: &mut String, param: &Parameter
 pub(crate) fn type_tag_bytes(ty: &Type) -> Vec<u8> {
     let mut bytes = vec![type_to_tag(ty)];
     match ty {
+        Type::Int => contract_only(),
         Type::S32
         | Type::S64
         | Type::F32
@@ -5324,6 +5348,7 @@ const DEC_OPT_LOCALS: [&str; 1] = ["dec_opt_ptr"];
 /// encoded subtree's root index in $enc_root_idx.
 pub(crate) fn generate_cgrf_encode_recursive(out: &mut String, ty: &Type, value_local: &str) {
     match ty {
+        Type::Int => contract_only(),
         Type::List(elem_ty) if cgrf_array_width(elem_ty).is_some() => {
             generate_cgrf_encode_array(out, elem_ty, value_local);
         }
@@ -6054,6 +6079,7 @@ pub(crate) fn generate_dec_find_node_by_index(out: &mut String) {
 /// Output: $dec_result = decoded value (i32 pointer or scalar)
 pub(crate) fn generate_cgrf_decode_recursive(out: &mut String, ty: &Type) {
     match ty {
+        Type::Int => contract_only(),
         Type::List(elem_ty) if cgrf_array_width(elem_ty).is_some() => {
             generate_cgrf_decode_array(out, elem_ty);
         }
@@ -6722,6 +6748,7 @@ pub fn compile_repl_expr_pack(
         name: "eval".to_string(),
         params: vec![],
         return_type,
+        contract: Contract::default(),
         body: expr,
     };
 
@@ -6807,6 +6834,7 @@ pub fn compile_repl_expr_pack_wat(
         name: "eval".to_string(),
         params: vec![],
         return_type,
+        contract: Contract::default(),
         body: expr,
     };
 

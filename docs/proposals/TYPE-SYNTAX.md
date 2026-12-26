@@ -1,7 +1,9 @@
 # Angle brackets for types
 
-**Status: proposed, for a yes or no from Colin.** Nothing is implemented. The three
-rewritten files don't compile today.
+**Status: accepted (Colin, 2026-12-25), and both readers have it** (ticket t-0d8c29): see
+[Types](../../README.md#types) in the README. `std/` and `wisp/` are still to be converted,
+and error messages still print types as lists. The rest of this page is the proposal as it
+was decided.
 
 Write a type that takes arguments as `list<value>` instead of `(list value)`, so
 parentheses in a signature stop looking like calls.
@@ -83,6 +85,8 @@ old spelling keeps working, so files can move one at a time.
 - Inside `<...>`, `>` closes, except in a standalone `->`.
 - `fn length<T>` reads as `(fn (length T) ...)`. That form is new, so the lowering
   stage has to learn it. The other forms in the table already exist as lists.
+  (*As built,* the reader puts `T` in the `where` clause instead, so lowering didn't
+  change.)
 
 ## What it costs
 

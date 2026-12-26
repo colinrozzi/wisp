@@ -1,34 +1,34 @@
 ; Test file for option, result, and list types
 
 ; Test option<s32> construction
-(fn make-some-value () (option s32)
+(fn make-some-value () option<s32>
   (some s32 (i32.const 42)))
 
-(fn make-none-value () (option s32)
+(fn make-none-value () option<s32>
   (none s32))
 
 ; Test result<s32, s32> construction
-(fn make-ok-value () (result s32 s32)
+(fn make-ok-value () result<s32 s32>
   (ok s32 s32 (i32.const 100)))
 
-(fn make-err-value () (result s32 s32)
+(fn make-err-value () result<s32 s32>
   (err s32 s32 (i32.const 999)))
 
 ; Test list<s32> construction
-(fn make-list () (list s32)
+(fn make-list () list<s32>
   (let (lst (list-new s32))
     (let (lst2 (list-push lst (i32.const 10)))
       (let (lst3 (list-push lst2 (i32.const 20)))
         lst3))))
 
 ; Test option pattern matching - unwrap_or
-(fn unwrap-or ((opt (option s32)) (default s32)) s32
+(fn unwrap-or ((opt option<s32>) (default s32)) s32
   (match opt
     ((some x) x)
     ((none) default)))
 
 ; Test result pattern matching - unwrap_or_else
-(fn result-to-s32 ((res (result s32 s32))) s32
+(fn result-to-s32 ((res result<s32 s32>)) s32
   (match res
     ((ok x) x)
     ((err e) (i32.mul e (i32.const -1)))))

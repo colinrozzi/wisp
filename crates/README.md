@@ -26,8 +26,8 @@ next local actor/RPC acceptance checks.
 
 For new interpreter actor work, the root flake pins current upstream Theater:
 `nix develop .#theater` adds its CLI, and `nix run .#theater -- --help` runs it
-directly. The [interpreter actor](../wisp/actor/README.md)'s daemon pins its own
-Theater revision, in `wisp/actor/legacy-host/Cargo.toml`. Neither updates the legacy
+directly. The [interpreter actor](../wisp/actor/README.md)'s daemon follows
+Theater's `main`, at the commit in `wisp/actor/legacy-host/Cargo.lock`. Neither updates the legacy
 Cargo dependencies here.
 
 After aligning dependencies, select this workspace explicitly:

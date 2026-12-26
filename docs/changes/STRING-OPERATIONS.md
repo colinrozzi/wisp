@@ -46,6 +46,8 @@ Returns the byte value at the given index (0-based).
 
 **Note**: Returns raw byte value, not a character type. For ASCII, byte value equals character code.
 
+An index below 0 or at or past the length traps (`granite eval`: an error).
+
 ### `(substring s start end)` → string
 Extracts a portion of a string from `start` (inclusive) to `end` (exclusive).
 
@@ -56,6 +58,8 @@ Extracts a portion of a string from `start` (inclusive) to `end` (exclusive).
 (let (s "hello world")
   (substring s (i32.const 6) (i32.const 11)))  ; → "world"
 ```
+
+Traps unless `0 <= start <= end <= (string-len s)` (`granite eval`: an error).
 
 ### `(string-append s1 s2)` → string
 Concatenates two strings, returning a new string.
@@ -98,13 +102,14 @@ String pointers point to the start of this structure (the length field).
 
 Each operation generates inline WebAssembly:
 
-**string-ref**: Calculates address `(string_ptr + 4 + index)` and loads a byte.
+**string-ref**: Checks the index against the length, then calculates address `(string_ptr + 4 + index)` and loads a byte.
 
 **substring**:
-1. Allocates new string on heap
+1. Checks `start` and `end` against the length
 2. Calculates new length (`end - start`)
-3. Uses `memory.copy` to copy byte range
-4. Returns pointer to new string
+3. Allocates new string on heap
+4. Uses `memory.copy` to copy byte range
+5. Returns pointer to new string
 
 **string-append**:
 1. Gets lengths of both strings

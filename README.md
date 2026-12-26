@@ -109,8 +109,37 @@ Granite supports:
   globals, and function imports/exports.
 - `defmacro`, hygienic `syntax-rules`, and procedural `syntax-case` macros.
 - Traits, instances, generic specialization, and derived record equality.
+- Contracts on functions, `(requires ...)` and `(ensures (r) ...)`: parsed and
+  type-checked, but not checked at run time or proved yet
+  ([the plan](docs/proposals/VERIFICATION.md)).
 - `(include "relative/path.wisp")` for source inclusion. The numeric standard
   library in `std/num.wisp` supplies operators such as `+` through traits.
+
+### Types
+
+A type with arguments is written `name<argument ...>`, with spaces between the arguments:
+
+```lisp
+(fn map<T U> ((f fn<T -> U>) (xs list<T>)) list<U>
+  (map-go f xs (i32.const 0) (list-new U)))
+
+(fn sum<T> ((xs list<T>)) T
+  (where Add<T> Zero<T>)
+  (fold + (zero) xs))
+
+(variant tree<T> (leaf T) (branch list<tree<T>>))
+```
+
+- `fn<T U -> V>` is the type of a function, and `(fn name<T> ...)` declares type
+  parameters. Constraints on them go in `where`, after the return type.
+- `<` opens type arguments only right after a name, with no space. `(< a b)`, `(<= a b)`
+  and names like `string->bytes` are what they look like. So a name can't contain `<`
+  after its first character.
+- It is another way to write a list: `list<T>` reads as `(list T)`, `fn<T -> U>` as
+  `(-> T U)`, and `(fn f<T> (params) ret body)` as `(fn f (params) ret (where T) body)`.
+  Macros see the lists, and code written that way still compiles. `std/` still is.
+
+Wisp reads the same syntax.
 
 See [examples/](examples/), [test fixtures](tests/fixtures/), and the
 [standard library](std/) for executable examples.

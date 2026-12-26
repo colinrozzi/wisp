@@ -16,7 +16,9 @@
   (compound value string (list value))
   (text string)
   (symbol string)
-  (identifier string string)
+  ; a name a macro introduced: the name, its private binding key, and the module it
+  ; means what it means in (the macro's; "" for none)
+  (identifier string string string)
   (sequence (list value))
   (closure (list value) value (list binding) string)
   (builtin string)
@@ -63,7 +65,7 @@
         ((compound ignored-compound-type ignored-tag ignored-payload) fallback)
         ((text ignored-s) fallback)
         ((symbol ignored-name) fallback)
-        ((identifier ignored-name ignored-key) fallback)
+        ((identifier ignored-name ignored-key ignored-name-home) fallback)
         ((sequence ignored-items) fallback)
         ((closure ignored-params ignored-body ignored-env ignored-home) fallback)
         ((builtin ignored-builtin) fallback)
@@ -88,7 +90,7 @@
   (value-case v ((failure message) 1) (else 0)))
 
 (fn symbol-name ((v value)) string
-  (value-case v ((symbol name) name) ((identifier name key) name) (else "")))
+  (value-case v ((symbol name) name) ((identifier name key home) name) (else "")))
 
 (fn items-of ((v value)) (list value)
   (value-case v ((sequence items) items) (else (list-new value))))
@@ -123,11 +125,11 @@
     (else (list-new value))))
 
 (fn symbol? ((v value)) s32
-  (value-case v ((symbol name) 1) ((identifier name key) 1) (else 0)))
+  (value-case v ((symbol name) 1) ((identifier name key home) 1) (else 0)))
 
 (fn sequence? ((v value)) s32
   (value-case v ((sequence items) 1) (else 0)))
 
 ; Syntax-rules identifiers retain a private binding key until quotation/evaluation.
 (fn binding-key ((v value)) string
-  (value-case v ((symbol name) name) ((identifier name key) key) (else "")))
+  (value-case v ((symbol name) name) ((identifier name key home) key) (else "")))

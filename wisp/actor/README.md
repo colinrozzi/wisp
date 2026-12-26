@@ -73,6 +73,13 @@ LISP
 | `version` | print the installed version (also `--version`) |
 | `upgrade` | download the latest release and replace this binary in place |
 
+**When a session ends by itself.** An `error:` answer is only an answer, and the session
+carries on. A trap in the interpreter (it ran out of memory, or one evaluation took over
+300 seconds) ends the session for good, with everything defined in it: Theater never runs
+a trapped actor again. The command that hit it prints `error: session ended: …`, and later
+ones `no such session`. `new` starts a fresh one, under the same name if you like. `repl`
+prints why and exits 1.
+
 **Output for reading vs. parsing.** By default `eval` prints a top-level string
 result raw — real newlines, no quotes or escapes, ending in one newline — so a
 string like `(tickets)`'s table reads as a table; other values print as Wisp. `read`
@@ -487,12 +494,13 @@ With `--manifest M` (0305), the package imports exactly the host interfaces M's
 
 With `--compile F` (one of the bundle's files, repeatable), the module F is **compiled**
 to a package and composed into the actor (compiled Wisp, docs/changes/WISP-COMPILER.md):
-- **F provides with contracts:** `(provide (contract-out (f (-> string s32 (list string)))))`.
-  The contracts are its interface: s32, s64, bool, string, `(list c)`, `(option c)`,
-  `(result c e)` and records so far.
+- **F provides with contracts:** `(provide (contract-out (f fn<string s32 -> list<string>>)))`.
+  The contracts are its interface: s32, s64, bool, string, `list<c>`, `option<c>`,
+  `result<c e>` and records so far.
 - **require binds it to the package:** interpreted code in the bundle requires F as
   usual and its calls go to the compiled code. A wrong-typed argument is refused before
   the call, blaming the caller; a result outside its contract is refused, blaming F.
+- **No macros yet:** a compiled module that declares a macro, or requires one, is refused.
 - **Steps still count:** the package charges every function call against the
   evaluation's step limit, so an infinite loop in it ends with `evaluation step limit`.
 - **Nothing leaks:** the package's exports stay inside the actor.
@@ -539,7 +547,7 @@ the host's pinned Theater deps):
 ```sh
 # Build + run the host. Its build.rs compiles the actor (to wisp/actor/actor.wasm
 # and into the binary), again whenever actor.wisp, interpreter/*.wisp or the
-# compiler change. First build pulls Theater from git (pinned rev) and is slow
+# compiler change. First build pulls Theater from git (the commit in Cargo.lock) and is slow
 # (~minutes); later builds are fast.
 cd wisp/actor/legacy-host && cargo build
 ./target/debug/theater-repl serve
@@ -603,6 +611,10 @@ Require one with a prefix, or take only the names you need:
 (require (only-in list map fold) "std/list.wisp")    ; just map and fold
 (require (prefix-in l/ (only-in list sort)))         ; l/sort
 ```
+
+A module can provide a `define-syntax` macro as it provides a function, and it is required
+the same way. The names it introduces are its own module's, whatever yours defines (see
+[the interpreter README](../interpreter/README.md)).
 
 ### HTTP services: `std/http`
 

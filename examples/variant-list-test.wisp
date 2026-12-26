@@ -3,7 +3,7 @@
 ; A variant that can hold a list of numbers
 (variant value
   (single s32)
-  (multiple (list s32)))
+  (multiple list<s32>))
 
 ; Check if a value is a list
 (fn is-list ((v value)) s32

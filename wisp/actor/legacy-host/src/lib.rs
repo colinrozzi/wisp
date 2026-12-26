@@ -24,6 +24,7 @@ pub const START_OUTCOME: &str = "theater:simple/wisp.start-outcome";
 use anyhow::{Context, Result};
 use std::sync::Arc;
 use theater::actor::handle::ActorHandle;
+use theater::actor::types::ActorError;
 use theater::chain::ChainEvent;
 use theater::handler::HandlerRegistry;
 use theater::messages::{TheaterCommand, default_init_state};
@@ -197,6 +198,7 @@ impl Runtime {
                 inspect: true,
                 mutate: true,
                 children: true,
+                built_in_only: false,
             }),
         );
         if let Some(wasm) = built_in {
@@ -569,6 +571,41 @@ pub fn short_id(interpreters: &[Interpreter], id: &TheaterId) -> String {
     full[..len].to_string()
 }
 
+/// The session's actor is gone, and everything defined in it: Theater never runs
+/// a trapped actor again (its PRINCIPLES.md). Any other error from
+/// [`Session::evaluate`] leaves the session running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionEnded {
+    /// This evaluation trapped, or one it was queued behind did.
+    Trapped,
+    /// It was stopped, or had already ended.
+    Stopped,
+}
+
+impl SessionEnded {
+    fn from_error(error: &ActorError) -> Option<Self> {
+        match error {
+            ActorError::Internal(_) | ActorError::Panicked(_) => Some(Self::Trapped),
+            ActorError::ChannelClosed | ActorError::ShuttingDown => Some(Self::Stopped),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for SessionEnded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Trapped => {
+                "session ended: the interpreter trapped (for example, out of memory or \
+                 over the time limit); its definitions are gone"
+            }
+            Self::Stopped => "session ended: it has stopped; its definitions are gone",
+        })
+    }
+}
+
+impl std::error::Error for SessionEnded {}
+
 pub struct Session {
     pub id: TheaterId,
     pub handle: ActorHandle,
@@ -595,12 +632,17 @@ impl Session {
         match self
             .handle
             .call_function(EVALUATE.into(), Value::String(source.into()))
-            .await?
+            .await
         {
-            Value::String(output) => Ok(output),
-            other => anyhow::bail!("unexpected evaluator result: {other:?}"),
+            Ok(Value::String(output)) => Ok(output),
+            Ok(other) => anyhow::bail!("unexpected evaluator result: {other:?}"),
+            Err(error) => Err(match SessionEnded::from_error(&error) {
+                Some(ended) => ended.into(),
+                None => error.into(),
+            }),
         }
     }
+
     pub async fn shutdown(self) -> Result<()> {
         self.stop().await
     }

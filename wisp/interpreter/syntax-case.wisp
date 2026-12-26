@@ -67,7 +67,7 @@
     (if (failed? checked) checked
       (begin
         (global.set $pending-macros (upsert-binding (global.get $pending-macros) name
-          (sequence (list-push (list-push (list-push (list-push (list-new value)
+          (declared-here name (list-push (list-push (list-push (list-push (list-new value)
             (symbol "syntax-case")) (symbol param)) (sequence literals)) checked))))
         (nil)))))
 (fn sc-check-clauses ((clauses (list value)) (index s32) (literals (list value)) (name string) (out (list value))) value
@@ -133,12 +133,12 @@
     (begin
       (global.set $syntax-id (i32.add (global.get $syntax-id) 1))
       (sc-try-clauses (items-of (list-get parts 3)) 0 (items-of (list-get parts 2))
-        (symbol-name (list-get parts 1)) input
+        (symbol-name (list-get parts 1)) (symbol-name (list-get parts 5)) input
         (string-append " syntax:" (string-append (show (integer (global.get $syntax-id))) ":"))))))
-(fn sc-try-clauses ((clauses (list value)) (index s32) (literals (list value)) (param string) (input value) (scope string)) value
+(fn sc-try-clauses ((clauses (list value)) (index s32) (literals (list value)) (param string) (name string) (input value) (scope string)) value
   (if (i32.ge_s index (list-len clauses)) (failure (string-append "no matching syntax-case clause: " (form-head input)))
     (let (parts (items-of (list-get clauses index)))
-      (let (matched (sr-match-pattern (list-get parts 0) input literals (form-head input)))
+      (let (matched (sr-match-pattern (list-get parts 0) (as-declared input name) literals name))
         (if (sr-match.ok matched)
           (let (env (sc-captures (sr-match.bindings matched) (items-of (list-get parts 3)) 0
                       (list-push (list-new sc-binding) (sc-binding param (sc-syntax input)))))
@@ -149,8 +149,8 @@
                     ((sc-syntax result) result)
                     ((sc-failure message) (failure message))
                     (else (failure "syntax-case transformer must return syntax")))
-                  (sc-try-clauses clauses (i32.add index 1) literals param input scope)))))
-          (sc-try-clauses clauses (i32.add index 1) literals param input scope))))))
+                  (sc-try-clauses clauses (i32.add index 1) literals param name input scope)))))
+          (sc-try-clauses clauses (i32.add index 1) literals param name input scope))))))
 
 (fn sc-eval ((expr value) (env (list sc-binding)) (scope string) (depth s32)) sc-value
   (if (i32.ge_s depth 100) (sc-failure "transformer nesting limit")

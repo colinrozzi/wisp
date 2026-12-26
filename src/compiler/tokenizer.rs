@@ -22,6 +22,44 @@ pub enum TokenKind {
     Quasisyntax,    // #`
     Unsyntax,       // #,
     UnsyntaxSplice, // #,@
+    /// The `<` of `name<`, always right after its name's `Symbol`.
+    TypeOpen,
+    /// The `>` that ends it.
+    TypeClose,
+    /// Text that can't be read; `parse_sexpr` reports the message.
+    Invalid(String),
+}
+
+/// An open bracket. `>` closes a type only directly inside `<...>`.
+#[derive(Clone, Copy, PartialEq)]
+enum Bracket {
+    Paren,
+    Type,
+}
+
+/// Whether `c` ends any symbol.
+fn is_delimiter(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '(' | ')' | '`' | ',' | ';')
+}
+
+/// Whether a `<` right after `lexeme` opens type arguments: only after a name. So `<`,
+/// `<=` and `<<` are symbols, and so is `5<`.
+fn opens_type_after(lexeme: &str) -> bool {
+    let unsigned = lexeme.strip_prefix(['-', '+']).unwrap_or(lexeme);
+    !lexeme.is_empty()
+        && !lexeme.starts_with('<')
+        && !unsigned.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+}
+
+/// Whether the text ending just before `column` is a type argument.
+fn follows_argument(tokens: &[Token], line: usize, column: usize) -> bool {
+    tokens.last().is_some_and(|t| {
+        let is_argument = matches!(
+            t.kind,
+            TokenKind::Symbol(_) | TokenKind::Number(_) | TokenKind::RParen | TokenKind::TypeClose
+        );
+        is_argument && t.span.line == line && t.span.column + t.span.length == column
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -35,6 +73,7 @@ pub fn tokenize(input: &str) -> Vec<Token> {
     let mut chars = input.chars().peekable();
     let mut line = 1usize;
     let mut column = 1usize;
+    let mut brackets: Vec<Bracket> = Vec::new();
 
     while let Some(&ch) = chars.peek() {
         match ch {
@@ -43,6 +82,7 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                     kind: TokenKind::LParen,
                     span: Span::new(line, column, 1),
                 });
+                brackets.push(Bracket::Paren);
                 chars.next();
                 column += 1;
             }
@@ -51,6 +91,8 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                     kind: TokenKind::RParen,
                     span: Span::new(line, column, 1),
                 });
+                // A type still open here is missing its `>`, which the parser reports.
+                while brackets.pop() == Some(Bracket::Type) {}
                 chars.next();
                 column += 1;
             }
@@ -66,6 +108,18 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                 let start_col = column;
                 chars.next();
                 column += 1;
+                if brackets.last() == Some(&Bracket::Type)
+                    && (chars.peek().is_some_and(|c| c.is_whitespace())
+                        || follows_argument(&tokens, line, start_col))
+                {
+                    tokens.push(Token {
+                        kind: TokenKind::Invalid(
+                            "type arguments are separated by spaces, not commas".into(),
+                        ),
+                        span: Span::new(line, start_col, 1),
+                    });
+                    continue;
+                }
                 if chars.peek() == Some(&'@') {
                     chars.next();
                     column += 1;
@@ -232,20 +286,62 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                     continue;
                 }
                 let start_col = column;
+                let in_type = brackets.last() == Some(&Bracket::Type);
+                if in_type && ch == '>' {
+                    chars.next();
+                    column += 1;
+                    brackets.pop();
+                    tokens.push(Token {
+                        kind: TokenKind::TypeClose,
+                        span: Span::new(line, start_col, 1),
+                    });
+                    let in_outer_type = brackets.last() == Some(&Bracket::Type);
+                    let message = match chars.peek() {
+                        Some('>') if in_outer_type => continue,
+                        Some('>') => "unexpected '>': no type is open here",
+                        Some(&c) if !is_delimiter(c) => {
+                            "expected a space after the '>' that ends a type"
+                        }
+                        _ => continue,
+                    };
+                    tokens.push(Token {
+                        kind: TokenKind::Invalid(message.into()),
+                        span: Span::new(line, column, 1),
+                    });
+                    continue;
+                }
                 let mut lexeme = String::new();
+                let mut opens_type = false;
+                let mut joined_arrow = false;
                 while let Some(&c2) = chars.peek() {
-                    if c2.is_whitespace()
-                        || c2 == '('
-                        || c2 == ')'
-                        || c2 == '`'
-                        || c2 == ','
-                        || c2 == ';'
-                    {
+                    if is_delimiter(c2) {
+                        break;
+                    }
+                    if c2 == '<' && opens_type_after(&lexeme) {
+                        opens_type = true;
+                        break;
+                    }
+                    // Directly inside `<...>` a `>` closes the type, unless it ends `->`.
+                    if in_type && c2 == '>' && !lexeme.ends_with('-') {
                         break;
                     }
                     lexeme.push(c2);
                     chars.next();
                     column += 1;
+                    if in_type && c2 == '>' {
+                        joined_arrow =
+                            lexeme != "->" || chars.peek().is_some_and(|&c| !is_delimiter(c));
+                        break;
+                    }
+                }
+                if joined_arrow {
+                    tokens.push(Token {
+                        kind: TokenKind::Invalid(
+                            "'->' needs a space on each side, as in fn<s32 -> s32>".into(),
+                        ),
+                        span: Span::new(line, column - 2, 2),
+                    });
+                    continue;
                 }
                 let span = Span::new(line, start_col, lexeme.len());
                 if let Some(num) = parse_numeric_token(&lexeme) {
@@ -258,6 +354,15 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                         kind: TokenKind::Symbol(lexeme),
                         span,
                     });
+                }
+                if opens_type {
+                    tokens.push(Token {
+                        kind: TokenKind::TypeOpen,
+                        span: Span::new(line, column, 1),
+                    });
+                    brackets.push(Bracket::Type);
+                    chars.next();
+                    column += 1;
                 }
             }
         }

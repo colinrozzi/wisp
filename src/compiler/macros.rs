@@ -3,10 +3,29 @@ use super::*;
 // Macro system: defmacro, syntax-rules, syntax-case, pattern matching.
 // Collect macro definitions from forms
 /// Collected macros from defmacro, define-syntax (syntax-rules), and syntax-case
+#[derive(Clone)]
 pub(crate) struct CollectedMacros {
     defmacros: HashMap<String, Macro>,
     syntax_rules: HashMap<String, SyntaxRulesMacro>,
     syntax_case: HashMap<String, SyntaxCaseMacro>,
+}
+
+impl CollectedMacros {
+    /// These macros but for any named as a contract operator (`and`, say), which inside a
+    /// contract is the operator.
+    fn within_contract(&self) -> CollectedMacros {
+        let mut macros = self.clone();
+        macros
+            .defmacros
+            .retain(|n, _| ContractOp::named(n).is_none());
+        macros
+            .syntax_rules
+            .retain(|n, _| ContractOp::named(n).is_none());
+        macros
+            .syntax_case
+            .retain(|n, _| ContractOp::named(n).is_none());
+        macros
+    }
 }
 
 pub(crate) fn collect_macros(forms: &[SExpr]) -> CollectedMacros {
@@ -686,6 +705,25 @@ pub(crate) fn expand_macros(expr: SExpr, macros: &CollectedMacros, depth: usize)
                         name, items
                     );
                 }
+            }
+
+            // A function with a contract: its clauses come before the body, which is last.
+            let body = items.len() - 1;
+            let is_clause =
+                |i: usize, item: &SExpr| (4..body).contains(&i) && is_contract_clause(item);
+            if head_sym(&items) == Some("fn")
+                && items.iter().enumerate().any(|(i, item)| is_clause(i, item))
+            {
+                let in_contract = macros.within_contract();
+                let expand = |(i, item)| {
+                    let macros = if is_clause(i, &item) {
+                        &in_contract
+                    } else {
+                        macros
+                    };
+                    expand_macros(item, macros, depth)
+                };
+                return SExpr::List(items.into_iter().enumerate().map(expand).collect(), span);
             }
 
             // Not a macro call - recursively expand children

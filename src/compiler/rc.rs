@@ -66,6 +66,7 @@ pub(crate) fn is_counted(ty: &Type) -> bool {
 /// A WAT-identifier-safe name for a counted type.
 fn mangle(ty: &Type) -> String {
     match ty {
+        Type::Int => contract_only(),
         Type::S32 => "a".into(),
         Type::S64 => "b".into(),
         Type::F32 => "c".into(),

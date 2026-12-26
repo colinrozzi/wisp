@@ -15,19 +15,19 @@
 ; ============================================================
 
 (import theater:simple/runtime log ((msg string)) s32)
-(import theater:simple/store new () (result string string))
+(import theater:simple/store new () result<string string>)
 (import theater:simple/store store
-  ((store-id string) (content (list u8)))
-  (result string string))
+  ((store-id string) (content list<u8>))
+  result<string string>)
 (import theater:simple/store get
   ((store-id string) (content-ref string))
-  (result (list u8) string))
+  result<list<u8> string>)
 (import theater:simple/store label
   ((store-id string) (lbl string) (content-ref string))
-  (result s32 string))
+  result<s32 string>)
 (import theater:simple/store get-by-label
   ((store-id string) (lbl string))
-  (result (option string) string))
+  result<option<string> string>)
 
 ; ============================================================
 ; Data Types
@@ -39,7 +39,7 @@
 (record event
   (lbl string)
   (content-hash string)
-  (parents (list string))
+  (parents list<string>)
   (author string))
 
 ; Association list entry for labels -> content hash
@@ -56,25 +56,25 @@
 (record actor-state
   (store-id string)
   (author string)
-  (events (list event-entry))
-  (frontier (list string))
-  (labels (list label-entry))
-  (participants (list string))
-  (finalized (list string)))
+  (events list<event-entry>)
+  (frontier list<string>)
+  (labels list<label-entry>)
+  (participants list<string>)
+  (finalized list<string>))
 
 ; ============================================================
 ; List Utilities
 ; ============================================================
 
 ; Get tail of a list (skip first n elements)
-(fn list-skip ((lst (list string)) (n s32)) (list string)
+(fn list-skip ((lst list<string>) (n s32)) list<string>
   (if (i32.le_s n 0)
     lst
     (if (i32.eq (list-len lst) 0)
       lst
       (list-skip-acc lst n 0 (list-new string)))))
 
-(fn list-skip-acc ((lst (list string)) (skip s32) (idx s32) (acc (list string))) (list string)
+(fn list-skip-acc ((lst list<string>) (skip s32) (idx s32) (acc list<string>)) list<string>
   (if (i32.ge_s idx (list-len lst))
     acc
     (if (i32.lt_s idx skip)
@@ -82,14 +82,14 @@
       (list-skip-acc lst skip (i32.add idx 1) (list-push acc (list-get lst idx))))))
 
 ; Skip for label-entry lists
-(fn label-list-skip ((lst (list label-entry)) (n s32)) (list label-entry)
+(fn label-list-skip ((lst list<label-entry>) (n s32)) list<label-entry>
   (if (i32.le_s n 0)
     lst
     (if (i32.eq (list-len lst) 0)
       lst
       (label-list-skip-acc lst n 0 (list-new label-entry)))))
 
-(fn label-list-skip-acc ((lst (list label-entry)) (skip s32) (idx s32) (acc (list label-entry))) (list label-entry)
+(fn label-list-skip-acc ((lst list<label-entry>) (skip s32) (idx s32) (acc list<label-entry>)) list<label-entry>
   (if (i32.ge_s idx (list-len lst))
     acc
     (if (i32.lt_s idx skip)
@@ -97,14 +97,14 @@
       (label-list-skip-acc lst skip (i32.add idx 1) (list-push acc (list-get lst idx))))))
 
 ; Skip for event-entry lists
-(fn event-list-skip ((lst (list event-entry)) (n s32)) (list event-entry)
+(fn event-list-skip ((lst list<event-entry>) (n s32)) list<event-entry>
   (if (i32.le_s n 0)
     lst
     (if (i32.eq (list-len lst) 0)
       lst
       (event-list-skip-acc lst n 0 (list-new event-entry)))))
 
-(fn event-list-skip-acc ((lst (list event-entry)) (skip s32) (idx s32) (acc (list event-entry))) (list event-entry)
+(fn event-list-skip-acc ((lst list<event-entry>) (skip s32) (idx s32) (acc list<event-entry>)) list<event-entry>
   (if (i32.ge_s idx (list-len lst))
     acc
     (if (i32.lt_s idx skip)
@@ -116,7 +116,7 @@
 ; ============================================================
 
 ; Check if string is in list
-(fn member ((lst (list string)) (elem string)) s32
+(fn member ((lst list<string>) (elem string)) s32
   (if (i32.eq (list-len lst) 0)
     0
     (if (string=? (list-get lst 0) elem)
@@ -124,16 +124,16 @@
       (member (list-skip lst 1) elem))))
 
 ; Add to set if not present
-(fn set-add ((lst (list string)) (elem string)) (list string)
+(fn set-add ((lst list<string>) (elem string)) list<string>
   (if (member lst elem)
     lst
     (list-push lst elem)))
 
 ; Remove from set
-(fn set-remove ((lst (list string)) (elem string)) (list string)
+(fn set-remove ((lst list<string>) (elem string)) list<string>
   (set-remove-acc lst elem (list-new string)))
 
-(fn set-remove-acc ((lst (list string)) (elem string) (acc (list string))) (list string)
+(fn set-remove-acc ((lst list<string>) (elem string) (acc list<string>)) list<string>
   (if (i32.eq (list-len lst) 0)
     acc
     (let (head (list-get lst 0))
@@ -147,7 +147,7 @@
 ; ============================================================
 
 ; Look up a key in a label association list
-(fn label-lookup ((lst (list label-entry)) (key string)) (option string)
+(fn label-lookup ((lst list<label-entry>) (key string)) option<string>
   (if (i32.eq (list-len lst) 0)
     (none string)
     (let (entry (list-get lst 0))
@@ -156,14 +156,14 @@
         (label-lookup (label-list-skip lst 1) key)))))
 
 ; Insert or update in label association list
-(fn label-insert ((lst (list label-entry)) (key string) (val string)) (list label-entry)
+(fn label-insert ((lst list<label-entry>) (key string) (val string)) list<label-entry>
   (list-push (label-remove lst key) (label-entry key val)))
 
 ; Remove from label association list
-(fn label-remove ((lst (list label-entry)) (key string)) (list label-entry)
+(fn label-remove ((lst list<label-entry>) (key string)) list<label-entry>
   (label-remove-acc lst key (list-new label-entry)))
 
-(fn label-remove-acc ((lst (list label-entry)) (key string) (acc (list label-entry))) (list label-entry)
+(fn label-remove-acc ((lst list<label-entry>) (key string) (acc list<label-entry>)) list<label-entry>
   (if (i32.eq (list-len lst) 0)
     acc
     (let (entry (list-get lst 0))
@@ -177,7 +177,7 @@
 ; ============================================================
 
 ; Look up an event by hash
-(fn event-lookup ((events (list event-entry)) (hash string)) (option event)
+(fn event-lookup ((events list<event-entry>) (hash string)) option<event>
   (if (i32.eq (list-len events) 0)
     (none event)
     (let (entry (list-get events 0))
@@ -186,7 +186,7 @@
         (event-lookup (event-list-skip events 1) hash)))))
 
 ; Add an event to the list
-(fn event-add ((events (list event-entry)) (hash string) (evt event)) (list event-entry)
+(fn event-add ((events list<event-entry>) (hash string) (evt event)) list<event-entry>
   (list-push events (event-entry hash evt)))
 
 ; ============================================================
@@ -200,7 +200,7 @@
     (can-see-search state (list-push (list-new string) from) (list-new string) to)))
 
 ; BFS search through parents
-(fn can-see-search ((state actor-state) (queue (list string)) (visited (list string)) (target string)) s32
+(fn can-see-search ((state actor-state) (queue list<string>) (visited list<string>) (target string)) s32
   (if (i32.eq (list-len queue) 0)
     0
     (let (current (list-get queue 0))
@@ -220,7 +220,7 @@
                   (can-see-search state rest-queue new-visited target))))))))))
 
 ; Add parent hashes to the queue
-(fn add-parents-to-queue ((queue (list string)) (parents (list string))) (list string)
+(fn add-parents-to-queue ((queue list<string>) (parents list<string>)) list<string>
   (if (i32.eq (list-len parents) 0)
     queue
     (add-parents-to-queue
@@ -235,7 +235,7 @@
 (fn count-seers ((state actor-state) (event-hash string)) s32
   (count-seers-acc state event-hash (actor-state.events state) (list-new string)))
 
-(fn count-seers-acc ((state actor-state) (target string) (events (list event-entry)) (seers (list string))) s32
+(fn count-seers-acc ((state actor-state) (target string) (events list<event-entry>) (seers list<string>)) s32
   (if (i32.eq (list-len events) 0)
     (list-len seers)
     (let (entry (list-get events 0))
@@ -259,7 +259,7 @@
 (fn check-finality ((state actor-state)) actor-state
   (check-finality-acc state (actor-state.events state)))
 
-(fn check-finality-acc ((state actor-state) (events (list event-entry))) actor-state
+(fn check-finality-acc ((state actor-state) (events list<event-entry>)) actor-state
   (if (i32.eq (list-len events) 0)
     state
     (let (entry (list-get events 0))
@@ -309,11 +309,11 @@
             (actor-state.finalized state)))))))
 
 ; Update frontier: remove parents, add new event
-(fn update-frontier ((frontier (list string)) (parents (list string)) (new-hash string)) (list string)
+(fn update-frontier ((frontier list<string>) (parents list<string>) (new-hash string)) list<string>
   (set-add (remove-all frontier parents) new-hash))
 
 ; Remove all elements in 'to-remove' from 'lst'
-(fn remove-all ((lst (list string)) (to-remove (list string))) (list string)
+(fn remove-all ((lst list<string>) (to-remove list<string>)) list<string>
   (if (i32.eq (list-len to-remove) 0)
     lst
     (remove-all
@@ -336,12 +336,12 @@
 ; ============================================================
 
 ; Initialize the actor
-(fn init ((state (option (list u8))))
-    (result (tuple (option (list u8))) string)
+(fn init ((state option<list<u8>>))
+    result<tuple<option<list<u8>>> string>
   (let (_ (log "Label store (gossip) starting..."))
     (match state
       ((some bytes)
-        (ok (tuple (option (list u8))) string (tuple (some (list u8) bytes))))
+        (ok tuple<option<list<u8>>> string (tuple (some list<u8> bytes))))
       ((none)
         (match (new)
           ((ok store-id)
@@ -355,35 +355,35 @@
                         (list-new label-entry)
                         (list-push (list-new string) author)
                         (list-new string)))
-                  (ok (tuple (option (list u8))) string (tuple (some (list u8) (list-new u8))))))))
-          ((err e) (err (tuple (option (list u8))) string e)))))))
+                  (ok tuple<option<list<u8>>> string (tuple (some list<u8> (list-new u8))))))))
+          ((err e) (err tuple<option<list<u8>>> string e)))))))
 
 ; Set a label - creates a new event in the DAG
 ; For now, simplified to just take state bytes and return event hash
-(fn set-label ((state-bytes (list u8)) (label-name string) (content-hash string))
-    (result (tuple (list u8) string) string)
+(fn set-label ((state-bytes list<u8>) (label-name string) (content-hash string))
+    result<tuple<list<u8> string> string>
   (let (_ (log (string-append "Setting label: " label-name)))
     ; TODO: deserialize state, create event, serialize state
     ; For now, return placeholder
-    (ok (tuple (list u8) string) string (tuple state-bytes "placeholder-hash"))))
+    (ok tuple<list<u8> string> string (tuple state-bytes "placeholder-hash"))))
 
 ; Get the content hash for a label
-(fn get-label ((state-bytes (list u8)) (label-name string))
-    (result (tuple (list u8) (option string)) string)
+(fn get-label ((state-bytes list<u8>) (label-name string))
+    result<tuple<list<u8> option<string>> string>
   ; TODO: deserialize state and lookup
-  (ok (tuple (list u8) (option string)) string (tuple state-bytes (none string))))
+  (ok tuple<list<u8> option<string>> string (tuple state-bytes (none string))))
 
 ; Get count of events in DAG
-(fn events-count ((state-bytes (list u8)))
-    (result (tuple (list u8) s32) string)
+(fn events-count ((state-bytes list<u8>))
+    result<tuple<list<u8> s32> string>
   ; TODO: deserialize state
-  (ok (tuple (list u8) s32) string (tuple state-bytes 0)))
+  (ok tuple<list<u8> s32> string (tuple state-bytes 0)))
 
 ; Get count of finalized events
-(fn finalized-count ((state-bytes (list u8)))
-    (result (tuple (list u8) s32) string)
+(fn finalized-count ((state-bytes list<u8>))
+    result<tuple<list<u8> s32> string>
   ; TODO: deserialize state
-  (ok (tuple (list u8) s32) string (tuple state-bytes 0)))
+  (ok tuple<list<u8> s32> string (tuple state-bytes 0)))
 
 ; ============================================================
 ; Exports

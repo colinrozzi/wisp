@@ -38,32 +38,32 @@
 ; Host helper: parse imports and wrap expression as module source string
 ; Takes (tuple request-id body-bytes), returns source string
 (import wisp:repl/helpers parse-and-wrap
-  ((params (tuple string (list u8))))
-  (result string string))
+  ((params tuple<string list<u8>>))
+  result<string string>)
 
 ; Host function: assemble WAT string to WASM bytes
 ; Returns option<list<u8>> - Some = success, None = error (logged on host)
 (import wisp:assembler/runtime wat-to-wasm
   ((wat string))
-  (option (list u8)))
+  option<list<u8>>)
 
 ; Host function: evaluate WASM bytes by calling the `eval` export
 ; Returns result<list<u8>, string> - Ok = result bytes (type-tagged), Err = error message
 (import wisp:assembler/runtime eval-wasm
-  ((wasm (list u8)))
-  (result (list u8) string))
+  ((wasm list<u8>))
+  result<list<u8> string>)
 
 ; Host function: compose main WASM with dependency modules
 ; Takes (main-wasm, original-params) where original-params is the (request-id, body-bytes) tuple
 ; Returns composed WASM bytes
 (import wisp:compose/packages compose-packages
-  ((params (tuple (list u8) (tuple string (list u8)))))
-  (result (list u8) string))
+  ((params tuple<list<u8> tuple<string list<u8>>>))
+  result<list<u8> string>)
 
 ; Initialize the REPL actor
 (export "theater:simple/actor.init"
-  (fn init ((state (option (list u8))))
-    (result (tuple (option (list u8))) string)
+  (fn init ((state option<list<u8>>))
+    result<tuple<option<list<u8>>> string>
     (begin
       (log "Spawn REPL actor initialized!")
       (log "Testing WASM-to-WASM call to compiler...")
@@ -71,22 +71,22 @@
         (begin
           (log "Compiler returned WAT!")
           (log test-wat)
-          (ok (tuple (option (list u8))) string
+          (ok tuple<option<list<u8>>> string
               (tuple state)))))))
 
 ; Handle fire-and-forget messages (ignored)
 (export "theater:simple/message-server-client.handle-send"
-  (fn handle-send ((state (option (list u8))) (params (tuple (list u8))))
-    (result (tuple (option (list u8))) string)
+  (fn handle-send ((state option<list<u8>>) (params tuple<list<u8>>))
+    result<tuple<option<list<u8>>> string>
     (begin
       (log "Spawn REPL actor received send (ignoring)")
-      (ok (tuple (option (list u8))) string
+      (ok tuple<option<list<u8>>> string
           (tuple state)))))
 
 ; Handle request-response messages - the full eval loop with import support!
 (export "theater:simple/message-server-client.handle-request"
-  (fn handle-request ((state (option (list u8))) (params (tuple string (list u8))))
-    (result (tuple (option (list u8)) (tuple (option (list u8)))) string)
+  (fn handle-request ((state option<list<u8>>) (params tuple<string list<u8>>))
+    result<tuple<option<list<u8>> tuple<option<list<u8>>>> string>
     (begin
       (log "=== Full eval loop with import support ===")
       (log "Step 1: Parsing imports and wrapping expression...")
@@ -117,28 +117,28 @@
                                       ((ok result-bytes)
                                         (begin
                                           (log "=== Eval loop complete ===")
-                                          (ok (tuple (option (list u8)) (tuple (option (list u8)))) string
-                                              (tuple state (tuple (some (list u8) result-bytes))))))
+                                          (ok tuple<option<list<u8>> tuple<option<list<u8>>>> string
+                                              (tuple state (tuple (some list<u8> result-bytes))))))
                                       ((err error-msg)
                                         (begin
                                           (log "Eval failed!")
                                           (log error-msg)
-                                          (err (tuple (option (list u8)) (tuple (option (list u8)))) string
+                                          (err tuple<option<list<u8>> tuple<option<list<u8>>>> string
                                               error-msg)))))))
                               ((err compose-error)
                                 (begin
                                   (log "Composition failed!")
                                   (log compose-error)
-                                  (err (tuple (option (list u8)) (tuple (option (list u8)))) string
+                                  (err tuple<option<list<u8>> tuple<option<list<u8>>>> string
                                       compose-error)))))))
                       ((none)
                         (begin
                           (log "Assembly failed!")
-                          (err (tuple (option (list u8)) (tuple (option (list u8)))) string
+                          (err tuple<option<list<u8>> tuple<option<list<u8>>>> string
                               "Assembly failed")))))))))
           ((err parse-error)
             (begin
               (log "Parse failed!")
               (log parse-error)
-              (err (tuple (option (list u8)) (tuple (option (list u8)))) string
+              (err tuple<option<list<u8>> tuple<option<list<u8>>>> string
                   parse-error))))))))
