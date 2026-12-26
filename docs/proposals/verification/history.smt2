@@ -1,0 +1,37 @@
+; The actor invariant of ../VERIFICATION.md: want unsat for init and both branches.
+(set-option :smt.mbqi false)
+(set-option :auto_config false)
+(declare-datatypes ((option 1)) ((par (T) ((none) (some (val T))))))
+(declare-datatypes ((status 0)) (((open) (in-progress) (done) (closed))))
+(declare-datatypes ((ticket 0)) (((mk (reporter String) (assignee (option String)) (st status)))))
+(declare-datatypes ((action 0)) (((set-status (s status)) (assign (key String)) (comment (text String)))))
+(declare-datatypes ((event 0)) (((ev (author String) (act action)))))
+(declare-datatypes ((res 0)) (((ok (okt ticket)) (err (why String)))))
+(define-fun runs ((t ticket) (w String)) Bool (or (= w (reporter t)) (match (assignee t) (((some k) (= w k)) (none false)))))
+; the spec of one event, stated apart from the code
+(define-fun allowed ((t ticket) (e event)) Bool (or ((_ is comment) (act e)) (runs t (author e))))
+(define-fun after ((t ticket) (e event)) ticket (match (act e) (((set-status x) (mk (reporter t) (assignee t) x)) ((assign k) (mk (reporter t) (some k) (st t))) ((comment c) t))))
+; the code
+(define-fun apply ((t ticket) (e event)) res (match (act e) (
+ ((set-status x) (ite (runs t (author e)) (ok (mk (reporter t) (assignee t) x)) (err "no")))
+ ((assign k) (ite (runs t (author e)) (ok (mk (reporter t) (some k) (st t))) (err "no")))
+ ((comment c) (ok t)))))
+; lists, axiomatised
+(declare-sort L 0)(declare-fun len (L) Int)(declare-fun push (L event) L)(declare-fun init (L) L)(declare-fun last (L) event)(declare-const nil L)
+(assert (= (len nil) 0))
+(assert (forall ((l L)) (! (>= (len l) 0) :pattern ((len l)))))
+(assert (forall ((l L)(v event)) (! (and (= (len (push l v)) (+ 1 (len l))) (= (init (push l v)) l) (= (last (push l v)) v)) :pattern ((push l v)))))
+; recursive spec functions, one unfolding: legal and replay
+(declare-const start ticket)
+(declare-fun replay (L) ticket)(declare-fun replay0 (L) ticket)(declare-fun legal (L) Bool)(declare-fun legal0 (L) Bool)
+(assert (forall ((l L)) (! (= (replay l) (replay0 l)) :pattern ((replay l)))))
+(assert (forall ((l L)) (! (= (legal l) (legal0 l)) :pattern ((legal l)))))
+(assert (forall ((l L)) (! (= (replay l) (ite (= (len l) 0) start (after (replay0 (init l)) (last l)))) :pattern ((replay l)))))
+(assert (forall ((l L)) (! (= (legal l) (or (= (len l) 0) (and (legal0 (init l)) (allowed (replay0 (init l)) (last l))))) :pattern ((legal l)))))
+(define-fun inv ((t ticket) (l L)) Bool (and (= t (replay l)) (legal l)))
+(declare-const T ticket)(declare-const G L)(declare-const evt event)
+(echo "init")(push)(assert (not (inv start nil)))(check-sat)(pop)
+(assert (inv T G))
+(echo "handle, ok branch")(push)(assert ((_ is ok) (apply T evt)))(assert (not (inv (okt (apply T evt)) (push G evt))))(check-sat)(pop)
+(echo "handle, err branch")(push)(assert ((_ is err) (apply T evt)))(assert (not (inv T G)))(check-sat)(pop)
+(echo "premises consistent")(check-sat)
