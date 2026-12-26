@@ -1,7 +1,7 @@
 # Package-Based Macro System
 
-**Status:** Live, not started (t-88f13b). It comes after nested ellipsis (t-dcc8ab),
-inference with postponement (t-4e85fc) and macro exports between modules (t-48a793). It
+**Status:** Live, not started (t-88f13b). It comes after inference with postponement
+(t-4e85fc) and macro exports between modules (t-48a793). It
 was written for WIT and the component model; Granite now emits Pack packages, so the
 interfaces below need redoing.
 
