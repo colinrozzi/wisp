@@ -953,6 +953,66 @@ fn m3_a_required_modules_record_crosses_the_boundary() {
     );
 }
 
+/// Import sets compile as the interpreter binds them (docs/changes/WISP-MODULES.md): two
+/// modules that both provide `size` and `mk`, one prefixed and one through only-in, and a
+/// record used as a type and a pattern under its own name.
+#[test]
+fn import_sets_resolve_a_clash_compiled() {
+    let m = "tests/fixtures/wisp-m2/imports/user.wisp";
+    let exports = r#"
+(fn int-of ((v value)) s32 (value-case v ((integer n) n) (else -1)))
+(export (fn t-sizes () s32
+  (begin (wisp-start) (global.set $wisp-steps 1000000) (int-of (w--user--sizes)))))
+(export (fn t-boxes () s32
+  (begin (wisp-start) (global.set $wisp-steps 1000000) (int-of (w--user--boxes)))))
+"#;
+    assert_eq!(compile_wisp_and_call(m, exports, "t-sizes"), 12);
+    assert_eq!(compile_wisp_and_call(m, exports, "t-boxes"), 7);
+}
+
+/// What the interpreter's require refuses, the compiler does too, naming the module.
+#[test]
+fn bad_import_sets_are_refused_compiled() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dir = std::env::temp_dir().join(format!("wisp_imports_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["one.wisp", "two.wisp"] {
+        std::fs::copy(
+            root.join("tests/fixtures/wisp-m2/imports").join(f),
+            dir.join(f),
+        )
+        .unwrap();
+    }
+    for (requires, error) in [
+        (
+            "(require one \"./one.wisp\") (require two \"./two.wisp\")",
+            "bad: conflicting import: size from one and two",
+        ),
+        (
+            "(require (only-in one nope) \"./one.wisp\")",
+            "bad: only-in: module one does not provide nope",
+        ),
+        (
+            "(require (rename-in one (size s)) \"./one.wisp\")",
+            "bad: require expects a module name, (only-in MODULE name ...) or (prefix-in PREFIX MODULE)",
+        ),
+    ] {
+        let file = dir.join("bad.wisp");
+        std::fs::write(
+            &file,
+            format!("(module bad (provide f) {requires} (define f (lambda () 1)))"),
+        )
+        .unwrap();
+        let got = compiler::emit_wisp_module(
+            &file,
+            &[root.join("wisp")],
+            &root.join("wisp/interpreter/runtime.wisp"),
+        );
+        assert_eq!(got.err().map(|e| e.to_string()).as_deref(), Some(error));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A non-lambda define is one value, evaluated once (as the interpreter does at load): module
 /// state a function changes is seen by the next call. field's paths.wisp keeps its store
 /// directory this way; a fresh value each use lost it.

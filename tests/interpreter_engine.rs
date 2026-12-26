@@ -904,6 +904,7 @@ async fn reload_session(
             .await
             .contains("unbound symbol: bump")
     );
+    prefixed_reload(first, files).await;
     // Failed reloads leave the old module and every binding untouched.
     for (text, error) in [
         (
@@ -934,6 +935,34 @@ async fn reload_session(
     set("(module counter (provide value) (define value 40))");
     assert_eq!(evaluate(first, "(reload counter)").await, "()");
     assert_eq!(evaluate(first, "value").await, "40");
+}
+
+/// reload finds an import under the name it was required as: a prefixed copy follows the new
+/// version beside the plain one, and is dropped by its own name.
+async fn prefixed_reload(first: &mut WasmtimeInstance, files: &Files) {
+    let set = |text: &str| {
+        files
+            .lock()
+            .unwrap()
+            .insert("lib/pre.wisp".to_string(), text.to_string());
+    };
+    set("(module pre (provide level gone) (define level 1) (define gone 2))");
+    assert_eq!(
+        evaluate(
+            first,
+            "(require (prefix-in p/ pre) \"lib/pre.wisp\") (require (only-in pre level)) (list p/level p/gone level)"
+        )
+        .await,
+        "(1 2 1)"
+    );
+    set("(module pre (provide level) (define level 10))");
+    assert_eq!(evaluate(first, "(reload pre)").await, "(p/gone)");
+    assert_eq!(evaluate(first, "(list p/level level)").await, "(10 10)");
+    assert!(
+        evaluate(first, "p/gone")
+            .await
+            .contains("unbound symbol: p/gone")
+    );
 }
 
 /// Compile the retention probe (the evaluator plus `heap-mark`, its live bytes,

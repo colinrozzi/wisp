@@ -745,10 +745,164 @@ fn test_interpreter_require_conflicting_imports_error() {
     eval(
         &mut s,
         "(require b)",
-        "error: conflicting import: dup from a and b",
+        "error: conflicting import: dup from a and b; rename one side, like (require (prefix-in b/ b)), or take only some names with only-in",
     );
     // The failed require left the existing import intact.
     eval(&mut s, "dup", "1");
+}
+
+/// Two modules that both provide `dup`, and `a` already required.
+fn clashing_session() -> Interpreter {
+    let mut s = session();
+    eval(
+        &mut s,
+        "(module a (provide dup only-a) (define dup 1) (define only-a 10))",
+        "()",
+    );
+    eval(
+        &mut s,
+        "(module b (provide zed dup) (define zed 9) (define dup 2))",
+        "()",
+    );
+    eval(&mut s, "(require a)", "()");
+    s
+}
+
+#[test]
+fn test_interpreter_require_clash_binds_nothing() {
+    let mut s = clashing_session();
+    assert!(
+        s.evaluate("(require b)")
+            .unwrap()
+            .starts_with("error: conflicting import: dup from a and b;")
+    );
+    // zed comes before dup in b's provides, and isn't left behind.
+    eval(&mut s, "zed", "error: unbound symbol: zed");
+}
+
+#[test]
+fn test_interpreter_require_prefix_in_resolves_a_clash() {
+    let mut s = clashing_session();
+    eval(&mut s, "(require (prefix-in b/ b))", "()");
+    eval(&mut s, "(list dup b/dup b/zed)", "(1 2 9)");
+    eval(&mut s, "zed", "error: unbound symbol: zed");
+    // The same again is idempotent, and the prefix is any symbol.
+    eval(&mut s, "(require (prefix-in b/ b))", "()");
+    eval(&mut s, "(require (prefix-in b: b))", "()");
+    eval(&mut s, "b:dup", "2");
+    // (help "modules") says how.
+    let help = s.evaluate("(help \"modules\")").unwrap();
+    assert!(
+        help.contains("prefix-in") && help.contains("only-in"),
+        "{help}"
+    );
+    // Prefixed names can clash too, and say so.
+    eval(&mut s, "(module c (provide b/dup) (define b/dup 3))", "()");
+    eval(
+        &mut s,
+        "(require c)",
+        "error: conflicting import: b/dup from b and c; rename one side, like (require (prefix-in c/ c)), or take only some names with only-in",
+    );
+}
+
+#[test]
+fn test_interpreter_require_only_in_resolves_a_clash() {
+    let mut s = clashing_session();
+    eval(&mut s, "(require (only-in b zed))", "()");
+    eval(&mut s, "(list dup zed)", "(1 9)");
+    // A name it doesn't provide is an error, and binds nothing.
+    eval(
+        &mut s,
+        "(module c (provide x) (define x 1) (define y 2))",
+        "()",
+    );
+    eval(
+        &mut s,
+        "(require (only-in c x y))",
+        "error: only-in: module c does not provide y",
+    );
+    eval(&mut s, "x", "error: unbound symbol: x");
+}
+
+#[test]
+fn test_interpreter_require_import_sets_nest() {
+    let mut s = clashing_session();
+    eval(&mut s, "(require (prefix-in b/ (only-in b dup)))", "()");
+    eval(&mut s, "b/dup", "2");
+    eval(&mut s, "b/zed", "error: unbound symbol: b/zed");
+    // only-in outside names what the prefix made
+    eval(&mut s, "(require (only-in (prefix-in q/ b) q/zed))", "()");
+    eval(&mut s, "q/zed", "9");
+    eval(
+        &mut s,
+        "(require (only-in (prefix-in q/ b) zed))",
+        "error: only-in: module b does not provide zed",
+    );
+    // A module can provide what it imported under a prefix.
+    eval(
+        &mut s,
+        "(module r (require (prefix-in b/ b)) (provide b/dup))",
+        "()",
+    );
+    eval(&mut s, "(require (prefix-in r/ r))", "()");
+    eval(&mut s, "r/b/dup", "2");
+}
+
+#[test]
+fn test_interpreter_require_prefix_in_functions_records_and_contracts() {
+    let mut s = session();
+    eval(
+        &mut s,
+        "(module g (provide point point.x (contract-out (inc (-> s32 s32)))) (record point (x s32) (y s32)) (define k 1) (define inc (lambda (n) (+ n k))))",
+        "()",
+    );
+    eval(&mut s, "(require (prefix-in g/ g))", "()");
+    // The function still runs in its own module, and blame names it as provided.
+    eval(&mut s, "(g/inc 1)", "2");
+    eval(
+        &mut s,
+        "(g/inc \"a\")",
+        "error: inc: main passed string where s32 was promised (argument 1)",
+    );
+    // A record's constructor and accessors are values, so they take the prefix. Its name in
+    // a match pattern or a type is not, so it doesn't.
+    eval(&mut s, "(g/point.x (g/point 3 4))", "3");
+    eval(&mut s, "(match (g/point 3 4) ((point a b) (+ a b)))", "7");
+    eval(&mut s, "(point 3 4)", "error: unbound symbol: point");
+}
+
+#[test]
+fn test_interpreter_require_refuses_malformed_import_sets() {
+    let mut s = clashing_session();
+    let sets =
+        "require expects a module name, (only-in MODULE name ...) or (prefix-in PREFIX MODULE)";
+    for (source, error) in [
+        ("(require 5)", sets),
+        ("(require (rename-in b (dup d)))", sets),
+        ("(require (prefix-in b/ (list b)))", sets),
+        (
+            "(require (only-in))",
+            "only-in expects (only-in MODULE name ...)",
+        ),
+        (
+            "(require (only-in b 5))",
+            "only-in expects symbols after the module",
+        ),
+        (
+            "(require (prefix-in b/))",
+            "prefix-in expects (prefix-in PREFIX MODULE)",
+        ),
+        (
+            "(require (prefix-in \"b/\" b))",
+            "prefix-in expects a symbol prefix",
+        ),
+        (
+            "(require (prefix-in m/ main))",
+            "module cannot require itself: main",
+        ),
+    ] {
+        eval(&mut s, source, &format!("error: {error}"));
+    }
 }
 
 #[test]

@@ -6,17 +6,19 @@
 ; restores. Module context is thus a dynamically-scoped global, save/restored at
 ; module boundaries, matching the interpreter's existing session-global style.
 ;
-; `exports` names made public via provide. `imports` pairs each name brought in by
-; require with the module it came from (stored as (binding name (symbol module))),
-; so re-requiring the same module is idempotent and only a DIFFERENT module
-; providing the same name is a conflict, and so (reload NAME) can find every copy.
+; `exports` names made public via provide. `imports` holds each name brought in by
+; require, with the module it came from and the name that module provides it under
+; (they differ under prefix-in), so requiring the same thing again is idempotent and
+; only a DIFFERENT provide under the same name is a conflict, and so (reload NAME) can
+; find every copy.
 ; `source` is the explicit path/URL the module was loaded from, or "" for a module
 ; defined in-session; reload re-reads it.
-(record module (name string) (env (list binding)) (exports (list string)) (imports (list binding)) (source string))
+(record imported (name string) (source string) (export string))
+(record module (name string) (env (list binding)) (exports (list string)) (imports (list imported)) (source string))
 (global $modules (list module) mut 0)
 (global $current-module string mut 0)
 (global $current-exports (list string) mut 0)
-(global $current-imports (list binding) mut 0)
+(global $current-imports (list imported) mut 0)
 (global $current-source string mut 0)
 ; Cycle guard listing modules whose source is being evaluated right now.
 (global $loading (list string) mut 0)
@@ -64,7 +66,7 @@
         (begin
           (global.set $bindings (list-new binding))
           (global.set $current-exports (list-new string))
-          (global.set $current-imports (list-new binding))
+          (global.set $current-imports (list-new imported))
           (global.set $current-source "")
           (global.set $current-module name)
           (nil))
@@ -337,7 +339,7 @@
   (begin
     (global.set $modules
       (list-push (global.get $modules)
-        (module name (compiled-binds name fns 0 (list-new binding)) fns (list-new binding) path)))
+        (module name (compiled-binds name fns 0 (list-new binding)) fns (list-new imported) path)))
     (let (declared (compiled-records name (compiled-module-records name) 1))
       (if (failed? declared) declared
         (compiled-records name (compiled-module-types name) 0)))))
@@ -485,51 +487,141 @@
               (module name (module.env m) (module.exports m) (module.imports m) path)))
           (nil))))))
 
-; The module a name was imported from, or "" if it is not an import.
-(fn import-source ((imports (list binding)) (index s32) (name string)) string
-  (if (i32.lt_s index 0) ""
-    (if (string=? name (binding.name (list-get imports index)))
-      (symbol-name (binding.item (list-get imports index)))
-      (import-source imports (i32.sub index 1) name))))
+; The index of the import bound as NAME, or -1.
+(fn import-index ((imports (list imported)) (index s32) (name string)) s32
+  (if (i32.lt_s index 0) -1
+    (if (string=? name (imported.name (list-get imports index))) index
+      (import-index imports (i32.sub index 1) name))))
 
-; Bind each of a required module's exports into the current module, unqualified.
-; Idempotent per source module; a clash with a different module is an error; a
-; provided-but-undefined name is an error. Privates are never bound.
-(fn bind-exports ((source-name string) (env (list binding)) (exports (list string)) (index s32)) value
-  (if (i32.ge_s index (list-len exports)) (nil)
-    (let (n (list-get exports index))
-      (let (prior (import-source (global.get $current-imports) (i32.sub (list-len (global.get $current-imports)) 1) n))
-        (if (string=? prior source-name) (bind-exports source-name env exports (i32.add index 1))
-          (if (string-len prior)
-            (failure (string-append "conflicting import: " (string-append n (string-append " from " (string-append prior (string-append " and " source-name))))))
-            (let (v (contract-wrap source-name n (lookup-local n env (i32.sub (list-len env) 1))))
-              (if (failed? v) (failure (string-append "module " (string-append source-name (string-append " provides undefined name " n))))
-                (begin
-                  (publish n v)
-                  (global.set $current-imports (list-push (global.get $current-imports) (binding n (symbol source-name))))
-                  (bind-exports source-name env exports (i32.add index 1)))))))))))
+; ---- What a require brings in ----------------------------------------------
+; A require names an import set, and import sets nest:
+;
+;   NAME                       every name module NAME provides
+;   (only-in SET name ...)     only those names of SET
+;   (prefix-in PREFIX SET)     SET, each name with PREFIX in front
+;
+; so (prefix-in s/ (only-in str split)) brings in s/split alone. PREFIX is any symbol;
+; it is used as written, separator included. An import set only chooses which provides
+; are bound and as what; the module is loaded the same way, once, whatever the set.
 
-(fn import-exports ((name string)) value
+; The module an import set takes from, as a symbol, or why it isn't an import set.
+; Checks the whole set, so a malformed one is refused before anything loads.
+(fn import-set-module ((spec value)) value
+  (if (symbol? spec) spec
+    (let (items (items-of spec))
+      (let (head (form-head spec))
+        (if (string=? head "only-in")
+          (if (i32.lt_s (list-len items) 2) (failure "only-in expects (only-in MODULE name ...)")
+            (if (all-symbols? items 2) (import-set-module (list-get items 1))
+              (failure "only-in expects symbols after the module")))
+          (if (string=? head "prefix-in")
+            (if (i32.ne (list-len items) 3) (failure "prefix-in expects (prefix-in PREFIX MODULE)")
+              (if (symbol? (list-get items 1)) (import-set-module (list-get items 2))
+                (failure "prefix-in expects a symbol prefix")))
+            (failure "require expects a module name, (only-in MODULE name ...) or (prefix-in PREFIX MODULE)")))))))
+(fn all-symbols? ((items (list value)) (index s32)) s32
+  (if (i32.ge_s index (list-len items)) 1
+    (if (symbol? (list-get items index)) (all-symbols? items (i32.add index 1)) 0)))
+
+; What a checked import set brings in from module SOURCE, which provides EXPORTS.
+; MISSING is the first name an only-in asks for that isn't there, or "".
+(record import-set (names (list imported)) (missing string))
+(fn import-set-of ((spec value) (source string) (exports (list string))) import-set
+  (if (symbol? spec) (import-set (plain-imports exports 0 source (list-new imported)) "")
+    (let (items (items-of spec))
+      (if (string=? (form-head spec) "only-in")
+        (let (inner (import-set-of (list-get items 1) source exports))
+          (if (string-len (import-set.missing inner)) inner
+            (only-imports (import-set.names inner) items 2 (list-new imported))))
+        (let (inner (import-set-of (list-get items 2) source exports))
+          (import-set
+            (prefix-imports (symbol-name (list-get items 1)) (import-set.names inner) 0 (list-new imported))
+            (import-set.missing inner)))))))
+(fn plain-imports ((exports (list string)) (index s32) (source string) (out (list imported))) (list imported)
+  (if (i32.ge_s index (list-len exports)) out
+    (plain-imports exports (i32.add index 1) source
+      (list-push out (imported (list-get exports index) source (list-get exports index))))))
+(fn only-imports ((names (list imported)) (items (list value)) (index s32) (out (list imported))) import-set
+  (if (i32.ge_s index (list-len items)) (import-set out "")
+    (let (n (symbol-name (list-get items index)))
+      (let (at (import-index names (i32.sub (list-len names) 1) n))
+        (if (i32.lt_s at 0) (import-set out n)
+          (only-imports names items (i32.add index 1) (list-push out (list-get names at))))))))
+(fn prefix-imports ((prefix string) (names (list imported)) (index s32) (out (list imported))) (list imported)
+  (if (i32.ge_s index (list-len names)) out
+    (let (i (list-get names index))
+      (prefix-imports prefix names (i32.add index 1)
+        (list-push out (imported (string-append prefix (imported.name i)) (imported.source i) (imported.export i)))))))
+
+(fn same-import? ((a imported) (b imported)) s32
+  (i32.and (string=? (imported.source a) (imported.source b)) (string=? (imported.export a) (imported.export b))))
+(fn current-import ((name string)) s32
+  (import-index (global.get $current-imports) (i32.sub (list-len (global.get $current-imports)) 1) name))
+
+; Why the current module can't take in NAMES from an env, or nil: a name it already
+; imports as something else, or one the module provides but doesn't define.
+(fn imports-problem ((names (list imported)) (index s32) (env (list binding))) value
+  (if (i32.ge_s index (list-len names)) (nil)
+    (let (i (list-get names index))
+      (let (at (current-import (imported.name i)))
+        (if (if (i32.lt_s at 0) 0 (i32.eq (same-import? (list-get (global.get $current-imports) at) i) 0))
+          (import-conflict (list-get (global.get $current-imports) at) i)
+          (if (failed? (lookup-local (imported.export i) env (i32.sub (list-len env) 1)))
+            (failure (string-append "module " (string-append (imported.source i) (string-append " provides undefined name " (imported.export i)))))
+            (imports-problem names (i32.add index 1) env)))))))
+(fn import-conflict ((prior imported) (new imported)) value
+  (let (source (imported.source new))
+    (failure (string-append "conflicting import: " (string-append (imported.name new)
+      (string-append " from " (string-append (imported.source prior)
+        (string-append " and " (string-append source
+          (string-append "; rename one side, like (require (prefix-in " (string-append source
+            (string-append "/ " (string-append source ")), or take only some names with only-in")))))))))))))
+
+; Bind checked imports into the current module, each wrapped if contracted. One already
+; bound from the same provide is left as it is.
+(fn bind-imports ((names (list imported)) (index s32) (env (list binding))) value
+  (if (i32.ge_s index (list-len names)) (nil)
+    (let (i (list-get names index))
+      (begin
+        (if (i32.lt_s (current-import (imported.name i)) 0)
+          (begin
+            (publish (imported.name i) (import-value i env))
+            (global.set $current-imports (list-push (global.get $current-imports) i))
+            0)
+          0)
+        (bind-imports names (i32.add index 1) env)))))
+(fn import-value ((i imported) (env (list binding))) value
+  (contract-wrap (imported.source i) (imported.export i) (lookup-local (imported.export i) env (i32.sub (list-len env) 1))))
+
+; Bind what SPEC takes from loaded module NAME into the current module: all of it, or
+; on a failure none of it, so a clash can be put right by requiring again.
+(fn import-exports ((spec value) (name string)) value
   (let (index (find-module (global.get $modules) (i32.sub (list-len (global.get $modules)) 1) name))
     (if (i32.lt_s index 0) (failure (string-append "required source did not define module " name))
       (let (m (list-get (global.get $modules) index))
-        (bind-exports name (module.env m) (module.exports m) 0)))))
+        (let (set (import-set-of spec name (module.exports m)))
+          (if (string-len (import-set.missing set))
+            (failure (string-append "only-in: module " (string-append name (string-append " does not provide " (import-set.missing set)))))
+            (let (problem (imports-problem (import-set.names set) 0 (module.env m)))
+              (if (failed? problem) problem
+                (bind-imports (import-set.names set) 0 (module.env m))))))))))
 
-; Resolve NAME (loading it from the explicit PATH if it is not already loaded),
-; then bind its provided names into the current module, unqualified.
-(fn require-named ((name-form value) (path string)) value
-  (if (symbol? name-form)
-    (let (name (symbol-name name-form))
-      (value-case (resolve-source path)
-        ((text resolved)
-          (let (loaded (ensure-module-loaded name resolved))
-            (if (failed? loaded) loaded (import-exports name))))
-        (else (resolve-source path))))
-    (failure "require expects a symbol module name")))
+; Resolve the module SPEC takes from (loading it from the explicit PATH if it is not
+; already loaded), then bind what SPEC names into the current module.
+(fn require-named ((spec value) (path string)) value
+  (let (source (import-set-module spec))
+    (if (failed? source) source
+      (let (name (symbol-name source))
+        (value-case (resolve-source path)
+          ((text resolved)
+            (let (loaded (ensure-module-loaded name resolved))
+              (if (failed? loaded) loaded (import-exports spec name))))
+          (else (resolve-source path)))))))
 
 ; (require NAME "source") loads NAME from the explicit source (once) and binds its
 ; provides. (require NAME) with no source reuses an already-loaded NAME; nothing is
 ; resolved implicitly by name. The source is read through the actor's capabilities.
+; NAME may be an import set (above): (require (prefix-in s/ str) "std/str.wisp").
 (fn eval-require ((items (list value)) (top s32)) value
   (if (i32.eq top 0) (failure "require is only supported at top level")
     (if (i32.eq (list-len items) 2)
@@ -615,23 +707,23 @@
         (list-push out (list-get env index))))))
 
 ; One importer's env/imports after a reload, plus the names dropped so far.
-(record rebound (env (list binding)) (imports (list binding)) (dropped (list string)))
+(record rebound (env (list binding)) (imports (list imported)) (dropped (list string)))
 
 ; Walk one importer's imports. An import from SOURCE-NAME that the new version
-; still provides is overwritten with the new value (the overwrite path require's
+; still provides is overwritten, under the name it was imported as, with the new value (the overwrite path require's
 ; idempotent skip lacks); one it no longer provides is unbound and reported.
 ; Imports from other modules pass through. drop-binding copies, so the importer's
 ; original env list is never mutated.
-(fn rebind-imports ((source-name string) (env (list binding)) (exports (list string)) (imports (list binding)) (index s32) (acc rebound)) rebound
+(fn rebind-imports ((source-name string) (env (list binding)) (exports (list string)) (imports (list imported)) (index s32) (acc rebound)) rebound
   (if (i32.ge_s index (list-len imports)) acc
     (let (entry (list-get imports index))
-      (let (n (binding.name entry))
+      (let (n (imported.name entry))
         (rebind-imports source-name env exports imports (i32.add index 1)
-          (if (string=? source-name (symbol-name (binding.item entry)))
-            (if (name-member? exports 0 n)
+          (if (string=? source-name (imported.source entry))
+            (if (name-member? exports 0 (imported.export entry))
               (rebound
                 (list-push (drop-binding (rebound.env acc) 0 n (list-new binding))
-                  (binding n (contract-wrap source-name n (lookup-local n env (i32.sub (list-len env) 1)))))
+                  (binding n (import-value entry env)))
                 (list-push (rebound.imports acc) entry)
                 (rebound.dropped acc))
               (rebound
@@ -646,7 +738,7 @@
   (if (i32.ge_s index (list-len mods))
     (begin (global.set $modules out) dropped)
     (let (m (list-get mods index))
-      (let (r (rebind-imports source-name env exports (module.imports m) 0 (rebound (module.env m) (list-new binding) dropped)))
+      (let (r (rebind-imports source-name env exports (module.imports m) 0 (rebound (module.env m) (list-new imported) dropped)))
         (rebind-modules mods (i32.add index 1) source-name env exports
           (list-push out (module (module.name m) (rebound.env r) (module.exports m) (rebound.imports r) (module.source m)))
           (rebound.dropped r))))))
@@ -658,7 +750,7 @@
 ; Refresh the suspended modules, then the current one (which lives in the globals).
 (fn rebind-importers ((name string) (env (list binding)) (exports (list string))) value
   (let (dropped (rebind-modules (global.get $modules) 0 name env exports (list-new module) (list-new string)))
-    (let (r (rebind-imports name env exports (global.get $current-imports) 0 (rebound (global.get $bindings) (list-new binding) dropped)))
+    (let (r (rebind-imports name env exports (global.get $current-imports) 0 (rebound (global.get $bindings) (list-new imported) dropped)))
       (begin
         (global.set $bindings (rebound.env r))
         (global.set $current-imports (rebound.imports r))
