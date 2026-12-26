@@ -283,6 +283,7 @@ pub(crate) fn eval_repl_sexpr(
         name: "eval".to_string(),
         params: vec![],
         return_type: return_type.clone(),
+        contract: Contract::default(),
         body: expr,
     };
     let mut all_functions = functions.to_vec();
@@ -322,6 +323,7 @@ fn eval_expr(ctx: &EvalCtx, expr: &Expr, env: &Env) -> Result<Value> {
 
 fn eval_inner(ctx: &EvalCtx, expr: &Expr, env: &Env) -> Result<Value> {
     match expr {
+        Expr::Contract { .. } => contract_only(),
         Expr::At { .. } => unreachable!("strip_locations ran before eval"),
         Expr::Int { value, ty } => Ok(Value::from_int(*value, ty)),
         Expr::Float { value, .. } => Ok(Value::Float(*value)),

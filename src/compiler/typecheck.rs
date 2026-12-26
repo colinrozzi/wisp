@@ -23,7 +23,7 @@ impl Loc {
 
 /// `err`, at `loc` unless it already says where: the innermost expression is the one to
 /// blame. `CompileContext::located_if_known` adds the snippet.
-fn at(loc: Loc, err: anyhow::Error) -> anyhow::Error {
+pub(crate) fn at(loc: Loc, err: anyhow::Error) -> anyhow::Error {
     if err.is::<CompileError>() {
         return err;
     }
@@ -34,7 +34,7 @@ fn at(loc: Loc, err: anyhow::Error) -> anyhow::Error {
 
 /// `err`, about the value of `e`: at the expression that gives it, which for a `let`, a
 /// `begin` or a `with-cap` is the last one inside.
-fn blame(e: &Expr, err: anyhow::Error) -> anyhow::Error {
+pub(crate) fn blame(e: &Expr, err: anyhow::Error) -> anyhow::Error {
     fn result_loc(e: &Expr) -> Option<Loc> {
         match e {
             Expr::At { loc, expr } => result_loc(expr).or(Some(*loc)),
@@ -55,6 +55,7 @@ macro_rules! bail_at {
         return Err(blame($e, anyhow!($($message)+)))
     };
 }
+pub(crate) use bail_at;
 
 impl Expr {
     /// This expression without the location around it.
@@ -78,7 +79,7 @@ impl Expr {
 
 impl Program {
     /// Take the locations off every function's body, once it is type-checked: the
-    /// back-ends match on the shapes of expressions.
+    /// back-ends match on the shapes of expressions. Contracts keep theirs.
     pub(crate) fn strip_locations(&mut self) {
         for func in &mut self.functions {
             func.body.strip_locations();
@@ -142,6 +143,16 @@ fn check_program(prog: &Program, signatures: &HashMap<String, Signature>) -> Res
             bail!("function '{}' cannot return a borrow", func.name);
         }
         check_fn_linearity(func, &prog.capabilities)?;
+        check_contract(func, prog, &|e, env| {
+            check_expr(
+                e,
+                env,
+                signatures,
+                &globals_map,
+                &records_map,
+                &variants_map,
+            )
+        })?;
     }
     // What crosses a package boundary must fit the generated codec.
     for export in &prog.exports {
@@ -219,6 +230,7 @@ macro_rules! expr_children {
         | Expr::VariantConstruct { payload: args, .. }
         | Expr::RecordConstruct { fields: args, .. }
         | Expr::Begin { exprs: args }
+        | Expr::Contract { args, .. }
         | Expr::TupleConstruct { values: args } => args.$iter().collect(),
         Expr::If {
             cond,
@@ -546,7 +558,7 @@ impl Drop for LinTypesScope {
 }
 
 /// The stronger of two multiplicities: `Lin` over `Aff` over `Un`.
-fn stronger(a: Multiplicity, b: Multiplicity) -> Multiplicity {
+pub(crate) fn stronger(a: Multiplicity, b: Multiplicity) -> Multiplicity {
     match (a, b) {
         (Multiplicity::Lin, _) | (_, Multiplicity::Lin) => Multiplicity::Lin,
         (Multiplicity::Aff, _) | (_, Multiplicity::Aff) => Multiplicity::Aff,
@@ -559,7 +571,7 @@ fn stronger(a: Multiplicity, b: Multiplicity) -> Multiplicity {
 /// stronger of its written `(lin/aff T)` and its own type's), an option's or a result's,
 /// a tuple's elements, a list's element (a list of capabilities is linear as a whole), a
 /// record's fields. Anything else is unrestricted.
-fn type_mult(ty: &Type) -> Multiplicity {
+pub(crate) fn type_mult(ty: &Type) -> Multiplicity {
     LIN_TYPES.with(|l| type_mult_in(ty, &l.borrow(), &mut Vec::new()))
 }
 
@@ -780,7 +792,9 @@ fn check_bare_expr(
             let inner_ty = check_expr(expr, env, signatures, globals, records, variants)?;
             // A same-type ascription is an identity annotation (any type is fine);
             // a differing ascription is a numeric cast (both sides must be numeric).
-            if inner_ty != *ty {
+            // A contract's int wraps into any machine integer.
+            let from_int = inner_ty == Type::Int && is_integer(ty);
+            if inner_ty != *ty && !from_int {
                 ensure_numeric(&inner_ty, "cast requires scalar types")?;
                 ensure_numeric(ty, "cast requires scalar types")?;
                 if conversion_instr(&inner_ty, ty).is_none() {
@@ -834,15 +848,15 @@ fn check_bare_expr(
             }
             let then_ty = check_expr(then_branch, env, signatures, globals, records, variants)?;
             let else_ty = check_expr(else_branch, env, signatures, globals, records, variants)?;
-            if then_ty != else_ty {
+            let Some(ty) = join_types(&then_ty, &else_ty) else {
                 bail_at!(
                     else_branch,
                     "if branches must return the same type, got {:?} and {:?}",
                     then_ty,
                     else_ty
                 );
-            }
-            Ok(then_ty)
+            };
+            Ok(ty)
         }
         Expr::Let {
             name, value, body, ..
@@ -1092,14 +1106,15 @@ fn check_bare_expr(
                         match &result_ty {
                             None => result_ty = Some(arm_ty),
                             Some(expected) => {
-                                if arm_ty != *expected {
+                                let Some(ty) = join_types(expected, &arm_ty) else {
                                     bail_at!(
                                         &arm.body,
                                         "match arms must return the same type, got {:?} and {:?}",
                                         expected,
                                         arm_ty
                                     );
-                                }
+                                };
+                                result_ty = Some(ty);
                             }
                         }
                     }
@@ -1145,14 +1160,15 @@ fn check_bare_expr(
                         match &result_ty {
                             None => result_ty = Some(arm_ty),
                             Some(expected) => {
-                                if arm_ty != *expected {
+                                let Some(ty) = join_types(expected, &arm_ty) else {
                                     bail_at!(
                                         &arm.body,
                                         "match arms must return the same type, got {:?} and {:?}",
                                         expected,
                                         arm_ty
                                     );
-                                }
+                                };
+                                result_ty = Some(ty);
                             }
                         }
                     }
@@ -1197,14 +1213,15 @@ fn check_bare_expr(
                         match &result_ty {
                             None => result_ty = Some(arm_ty),
                             Some(expected) => {
-                                if arm_ty != *expected {
+                                let Some(ty) = join_types(expected, &arm_ty) else {
                                     bail_at!(
                                         &arm.body,
                                         "match arms must return the same type, got {:?} and {:?}",
                                         expected,
                                         arm_ty
                                     );
-                                }
+                                };
+                                result_ty = Some(ty);
                             }
                         }
                     }
@@ -1350,7 +1367,7 @@ fn check_bare_expr(
                 _ => bail!("list-get expects a list, got {:?}", list_ty),
             };
             let index_ty = check_expr(index, env, signatures, globals, records, variants)?;
-            if index_ty != Type::S32 {
+            if !matches!(index_ty, Type::S32 | Type::Int) {
                 bail_at!(index, "list-get index must be s32, got {:?}", index_ty);
             }
             Ok(elem_type)
@@ -1415,7 +1432,7 @@ fn check_bare_expr(
                 bail!("string-ref expects a string, got {:?}", str_ty);
             }
             let idx_ty = check_expr(index, env, signatures, globals, records, variants)?;
-            if idx_ty != Type::S32 {
+            if !matches!(idx_ty, Type::S32 | Type::Int) {
                 bail!("string-ref index must be s32, got {:?}", idx_ty);
             }
             Ok(Type::S32)
@@ -1426,11 +1443,11 @@ fn check_bare_expr(
                 bail!("substring expects a string, got {:?}", str_ty);
             }
             let start_ty = check_expr(start, env, signatures, globals, records, variants)?;
-            if start_ty != Type::S32 {
+            if !matches!(start_ty, Type::S32 | Type::Int) {
                 bail!("substring start index must be s32, got {:?}", start_ty);
             }
             let end_ty = check_expr(end, env, signatures, globals, records, variants)?;
-            if end_ty != Type::S32 {
+            if !matches!(end_ty, Type::S32 | Type::Int) {
                 bail!("substring end index must be s32, got {:?}", end_ty);
             }
             Ok(Type::Str)
@@ -1552,6 +1569,14 @@ fn check_bare_expr(
             }
             Ok(Type::List(Box::new(Type::U8)))
         }
+        Expr::Contract { op, args } => check_contract_op(op, args, &|e, var| match var {
+            Some((name, ty)) => {
+                let mut env = env.clone();
+                env.insert(name.to_string(), ty);
+                check_expr(e, &env, signatures, globals, records, variants)
+            }
+            None => check_expr(e, env, signatures, globals, records, variants),
+        }),
     }
 }
 
@@ -1568,6 +1593,7 @@ pub(crate) fn ensure_numeric(ty: &Type, msg: &str) -> Result<()> {
         | Type::U32
         | Type::U64
         | Type::Bool => Ok(()),
+        Type::Int => bail!("{}: a contract's int casts only to an integer type", msg),
         Type::Record(name) => bail!("{}: expected scalar type, got record '{}'", msg, name),
         Type::Variant(name) => bail!("{}: expected scalar type, got variant '{}'", msg, name),
         Type::Option(_) => bail!("{}: expected scalar type, got option", msg),

@@ -1,7 +1,8 @@
 # Proposal: how Granite programs get verified
 
 **Status:** proposed, for Colin to read (ticket t-165dd3, the first step of t-db319c).
-Nothing here is implemented. The syntax is not accepted by any compiler today.
+Of the plan (§7), item 5 is implemented: `requires` and `ensures` are parsed and
+type-checked. **Nothing checks them at run time yet** (item 6), or proves them.
 **Related:** [ELABORATION.md](ELABORATION.md), [MEMORY.md](MEMORY.md),
 [TYPE-SYNTAX.md](TYPE-SYNTAX.md) (the `<>` form used below),
 [changes/GENERICS-AND-TRAITS.md](../changes/GENERICS-AND-TRAITS.md).
@@ -232,8 +233,9 @@ order:
 - **There is no `modifies` or `reads`.** Values don't change, and the compiler can work
   out which globals a function touches. `rc.rs` already does such an analysis.
 - **`(old $g)`** in `ensures` is a global's value on entry. Parameters don't need it.
-- `fn_shape` in the lowering stage takes one optional `where` today and refuses anything
-  else, so an old compiler rejects contracts instead of ignoring them.
+- **Each clause appears at most once,** in the order above. An older compiler rejects
+  contracts instead of ignoring them, and this one rejects `decreases` (item 14) and
+  `(old $g)`, which no ticket has yet.
 
 ### 2.2 Invariants
 
@@ -277,8 +279,23 @@ Granite's own expressions, plus:
   difference is the point: a contract about a midpoint fails if the code can overflow.
 - **Any function that is pure, total and ghost-safe may be called in a contract.** The
   compiler checks this. It never trusts it (see Prusti's warning, §1.4).
-- `bool` must work properly first. Today comparisons return `s32`, and there is no
-  `true`. That is t-905562, in progress.
+- **A condition is a `bool` or an `s32` 0/1,** as in `if`: wasm comparisons and `string=?`
+  return `s32`.
+
+As implemented (item 5, `src/compiler/contracts.rs`):
+
+- **These operators exist only in contracts,** and there they come before a function, macro
+  or trait method of the same name. With `std/num.wisp` included, `+` in a body is the
+  trait's and wraps; in a contract it doesn't.
+- **An `int` mixes with every integer type** in `==`, comparisons and arithmetic, and can be
+  an index. To pass one to a function, cast it: `(f (s32 (+ i 1)))`, which wraps.
+- **A quantifier's variable has its bounds' type** when both have the same one, so in
+  `(forall (k i (list-len xs)) ...)`, `k` is an `s32`. Otherwise it is an `int`.
+- **Impure means:** sets a global, calls an import, changes a list in place, uses raw
+  memory, or mints, releases or consumes a capability or other linear value. Calls are
+  followed all the way down. Reading a global is allowed.
+- **Termination isn't checked:** a contract may call a recursive function. A prover must
+  not unfold one before `decreases` (item 14) shows that it ends.
 
 ### 2.4 Ghost code
 
@@ -750,7 +767,7 @@ Sizes are relative: S, M, L. None of these has been filed.
 
 | # | Ticket | Size | Needs |
 |---|---|---|---|
-| 5 | **Parse and type-check `requires` and `ensures`,** with `and or not ==> ==` and bounded `forall`/`exists`. Refuse impure calls | M | 2 |
+| 5 | **Parse and type-check `requires` and `ensures`,** with `and or not ==> ==` and bounded `forall`/`exists`. Refuse impure calls. *Done (t-dd394f)* | M | 2 |
 | 6 | **Check them at run time in both back-ends,** with a switch. Failure names the clause and its place. Done when a million-step checked loop doesn't overflow the stack | M | 5 |
 | 7 | Refuse a call whose export `requires` fails, as a badly typed one is refused | S | 6 |
 | 8 | Type invariants on records and variants | S | 6 |
