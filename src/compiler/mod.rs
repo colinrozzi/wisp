@@ -387,6 +387,12 @@ pub enum InlineValue {
     F32(f32),
     F64(f64),
 
+    /// The other integer scalars: u8, u16, u32, u64 (as its bits) and bool (0/1).
+    Int {
+        value: i64,
+        ty: Type,
+    },
+
     // String
     Str(String),
 
@@ -425,6 +431,7 @@ impl InlineValue {
             InlineValue::S64(_) => Type::S64,
             InlineValue::F32(_) => Type::F32,
             InlineValue::F64(_) => Type::F64,
+            InlineValue::Int { ty, .. } => ty.clone(),
             InlineValue::Str(_) => Type::Str,
             InlineValue::List { elem_type, .. } => Type::List(Box::new(elem_type.clone())),
             InlineValue::Option { inner_type, .. } => Type::Option(Box::new(inner_type.clone())),
@@ -1754,6 +1761,47 @@ pub(crate) struct Signature {
 pub(crate) struct WasmInstrInfo {
     params: Vec<Type>,
     result: Type,
+}
+
+/// `lookup_wasm_instr` for operands of these types. WASM integers have no sign, so an
+/// instruction that doesn't interpret one (`add`, `eq`, ...) or reads its operands as
+/// unsigned (`div_u`, `lt_u`, ...) also takes two `u32`s or two `u64`s, and an
+/// arithmetic one then gives that type back. Comparisons give s32 whatever they compare.
+fn lookup_wasm_instr_for<'a>(
+    name: &str,
+    args: impl IntoIterator<Item = &'a Type>,
+) -> Option<WasmInstrInfo> {
+    let mut info = lookup_wasm_instr(name)?;
+    let (width, op) = name.split_once('.')?;
+    let (signed, unsigned) = match width {
+        "i32" => (Type::S32, Type::U32),
+        "i64" => (Type::S64, Type::U64),
+        _ => return Some(info),
+    };
+    let compares = matches!(op, "eq" | "ne" | "lt_u" | "gt_u" | "le_u" | "ge_u");
+    let computes = matches!(
+        op,
+        "add"
+            | "sub"
+            | "mul"
+            | "div_u"
+            | "rem_u"
+            | "and"
+            | "or"
+            | "xor"
+            | "shl"
+            | "shr_u"
+            | "rotl"
+            | "rotr"
+    );
+    if (compares || computes) && args.into_iter().any(|t| *t == unsigned) {
+        debug_assert!(info.params.iter().all(|p| *p == signed));
+        info.params = vec![unsigned.clone(); 2];
+        if computes {
+            info.result = unsigned;
+        }
+    }
+    Some(info)
 }
 
 fn lookup_wasm_instr(name: &str) -> Option<WasmInstrInfo> {

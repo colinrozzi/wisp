@@ -13,11 +13,14 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
 
-/// A runtime value produced by `eval`. Integer-family scalars (incl. bool/u*) are
-/// `Int`; `f32`/`f64` are `Float`.
+/// A runtime value produced by `eval`. `s32`/`s64`, and `u8`/`u16`, which fit in them, are
+/// `Int`; `u32`, `u64` and `bool` are their own; `f32`/`f64` are `Float`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     Int(i64),
+    U32(u32),
+    U64(u64),
+    Bool(bool),
     Float(f64),
     Str(String),
     Unit,
@@ -37,10 +40,36 @@ pub enum Value {
     Res(std::result::Result<Box<Value>, Box<Value>>),
 }
 
+impl Value {
+    /// The integer constant `value` (a `u64` as its bits) as a value of type `ty`.
+    fn from_int(value: i64, ty: &Type) -> Value {
+        match ty {
+            Type::U32 => Value::U32(value as u32),
+            Type::U64 => Value::U64(value as u64),
+            Type::Bool => Value::Bool(value != 0),
+            _ => Value::Int(value),
+        }
+    }
+
+    /// The integer in an integer-family scalar, a `u64` as its bits.
+    pub(crate) fn int_bits(&self) -> Option<i64> {
+        match self {
+            Value::Int(n) => Some(*n),
+            Value::U32(n) => Some(*n as i64),
+            Value::U64(n) => Some(*n as i64),
+            Value::Bool(b) => Some(*b as i64),
+            _ => None,
+        }
+    }
+}
+
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Value::Int(n) => write!(f, "{n}"),
+            Value::U32(n) => write!(f, "{n}"),
+            Value::U64(n) => write!(f, "{n}"),
+            Value::Bool(b) => write!(f, "{b}"),
             Value::Float(x) => write!(f, "{x}"),
             Value::Str(s) => write!(f, "{s:?}"),
             Value::Unit => write!(f, "()"),
@@ -125,7 +154,7 @@ pub(crate) fn eval_program(prog: &Program, entry: &str, host: &mut dyn Host) -> 
         globals: RefCell::new(
             prog.globals
                 .iter()
-                .map(|g| (g.name.clone(), Value::Int(g.init_value)))
+                .map(|g| (g.name.clone(), Value::from_int(g.init_value, &g.ty)))
                 .collect(),
         ),
         depth: RefCell::new(0),
@@ -294,7 +323,7 @@ fn eval_expr(ctx: &EvalCtx, expr: &Expr, env: &Env) -> Result<Value> {
 fn eval_inner(ctx: &EvalCtx, expr: &Expr, env: &Env) -> Result<Value> {
     match expr {
         Expr::At { .. } => unreachable!("strip_locations ran before eval"),
-        Expr::Int { value, .. } => Ok(Value::Int(*value)),
+        Expr::Int { value, ty } => Ok(Value::from_int(*value, ty)),
         Expr::Float { value, .. } => Ok(Value::Float(*value)),
         Expr::StringLiteral(s) => Ok(Value::Str(s.clone())),
         Expr::Var(name) => env
@@ -341,9 +370,15 @@ fn eval_inner(ctx: &EvalCtx, expr: &Expr, env: &Env) -> Result<Value> {
                 eval_expr(ctx, &func.body, &call_env)
             } else if let Some(import) = ctx.imports.get(name.as_str()) {
                 // A call to an imported function is a host call — dispatch to the host.
-                ctx.host
+                let v = ctx
+                    .host
                     .borrow_mut()
-                    .call(&import.module, &import.name, &argv)
+                    .call(&import.module, &import.name, &argv)?;
+                // A host may answer any integer type with an `Int`.
+                Ok(match v {
+                    Value::Int(n) => Value::from_int(n, &import.return_type),
+                    v => v,
+                })
             } else {
                 bail!("eval: call to unknown function '{}'", name)
             }
@@ -530,10 +565,8 @@ fn eval_match(ctx: &EvalCtx, scrut: &Value, cases: &[MatchArm], env: &Env) -> Re
 }
 
 fn as_int(v: &Value) -> Result<i64> {
-    match v {
-        Value::Int(n) => Ok(*n),
-        other => bail!("eval: expected an integer, got {:?}", other),
-    }
+    v.int_bits()
+        .ok_or_else(|| anyhow!("eval: expected an integer, got {:?}", v))
 }
 
 fn as_float(v: &Value) -> Result<f64> {
@@ -559,15 +592,25 @@ fn as_str(v: Value) -> Result<String> {
 
 /// Numeric cast/ascription on a value (mirrors `conversion_instr`'s intent).
 fn coerce(v: Value, to: &Type) -> Value {
-    match (&v, to) {
-        (Value::Int(n), Type::F32 | Type::F64) => Value::Float(*n as f64),
-        (Value::Float(x), Type::S32 | Type::S64) => Value::Int(*x as i64),
-        (Value::Int(n), Type::U8) => Value::Int(*n & 0xFF),
-        (Value::Int(n), Type::U16) => Value::Int(*n & 0xFFFF),
-        (Value::Int(n), Type::Bool) => Value::Int((*n != 0) as i64),
-        (Value::Int(n), Type::S32 | Type::U32) => Value::Int(*n as i32 as i64),
-        (Value::Float(x), Type::F32) => Value::Float(*x as f32 as f64),
-        _ => v,
+    let n = match (&v, to) {
+        (Value::Float(x), Type::F32) => return Value::Float(*x as f32 as f64),
+        (Value::Float(_), Type::F64) => return v,
+        (Value::Float(x), Type::S32 | Type::S64) => return Value::Int(*x as i64),
+        (Value::Float(x), Type::U64) => return Value::U64(*x as u64),
+        (Value::Float(x), Type::Bool) => return Value::Bool(*x != 0.0),
+        (Value::Float(x), _) => *x as i64,
+        (Value::U64(n), Type::F32 | Type::F64) => return Value::Float(*n as f64),
+        _ => match v.int_bits() {
+            Some(n) => n,
+            None => return v,
+        },
+    };
+    match to {
+        Type::F32 | Type::F64 => Value::Float(n as f64),
+        Type::S32 => Value::Int(n as i32 as i64),
+        Type::U8 => Value::Int(n & 0xFF),
+        Type::U16 => Value::Int(n & 0xFFFF),
+        _ => Value::from_int(n, to),
     }
 }
 
@@ -617,53 +660,57 @@ fn eval_wasm_instr(name: &str, args: &[Value]) -> Result<Value> {
     }
     let (a, b) = (as_int(&args[0])?, as_int(&args[1])?);
     let op = name.split_once('.').map(|(_, o)| o).unwrap_or("");
-    // Normalize operands to the instruction width, compute, re-widen for storage.
-    let wrap = |x: i64| if is_i64 { x } else { x as i32 as i64 };
-    let r = match op {
-        "add" => wrap(a.wrapping_add(b)),
-        "sub" => wrap(a.wrapping_sub(b)),
-        "mul" => wrap(a.wrapping_mul(b)),
-        "div_s" => {
-            if b == 0 {
-                bail!("eval: division by zero");
-            }
-            wrap(a.wrapping_div(b))
-        }
-        "rem_s" => {
-            if b == 0 {
-                bail!("eval: remainder by zero");
-            }
-            wrap(a.wrapping_rem(b))
-        }
-        "div_u" => {
-            if b == 0 {
-                bail!("eval: division by zero");
-            }
-            wrap(((a as u64).wrapping_div(b as u64)) as i64)
-        }
-        "and" => wrap(a & b),
-        "or" => wrap(a | b),
-        "xor" => wrap(a ^ b),
-        "shl" => wrap(a.wrapping_shl(b as u32)),
-        "shr_s" => wrap(a.wrapping_shr(b as u32)),
-        "shr_u" => {
-            if is_i64 {
-                ((a as u64).wrapping_shr(b as u32)) as i64
-            } else {
-                ((a as u32).wrapping_shr(b as u32)) as i64
-            }
-        }
-        "eq" => (a == b) as i64,
-        "ne" => (a != b) as i64,
-        "lt_s" => (a < b) as i64,
-        "le_s" => (a <= b) as i64,
-        "gt_s" => (a > b) as i64,
-        "ge_s" => (a >= b) as i64,
-        "lt_u" => ((a as u64) < (b as u64)) as i64,
-        "le_u" => ((a as u64) <= (b as u64)) as i64,
-        "gt_u" => ((a as u64) > (b as u64)) as i64,
-        "ge_u" => ((a as u64) >= (b as u64)) as i64,
-        _ => bail!("eval: unsupported integer instruction '{}'", name),
+    if matches!(op, "div_s" | "div_u") && b == 0 {
+        bail!("eval: division by zero");
+    }
+    if matches!(op, "rem_s" | "rem_u") && b == 0 {
+        bail!("eval: remainder by zero");
+    }
+    // Compute at the instruction's own width.
+    macro_rules! integer_op {
+        ($s:ty, $u:ty) => {{
+            let (a, b) = (a as $s, b as $s);
+            let (ua, ub) = (a as $u, b as $u);
+            let r: $s = match op {
+                "add" => a.wrapping_add(b),
+                "sub" => a.wrapping_sub(b),
+                "mul" => a.wrapping_mul(b),
+                "div_s" => a.wrapping_div(b),
+                "rem_s" => a.wrapping_rem(b),
+                "div_u" => (ua / ub) as $s,
+                "rem_u" => (ua % ub) as $s,
+                "and" => a & b,
+                "or" => a | b,
+                "xor" => a ^ b,
+                "shl" => a.wrapping_shl(b as u32),
+                "shr_s" => a.wrapping_shr(b as u32),
+                "shr_u" => ua.wrapping_shr(b as u32) as $s,
+                "rotl" => a.rotate_left(b as u32 % <$s>::BITS),
+                "rotr" => a.rotate_right(b as u32 % <$s>::BITS),
+                "eq" => return Ok(Value::Int((a == b) as i64)),
+                "ne" => return Ok(Value::Int((a != b) as i64)),
+                "lt_s" => return Ok(Value::Int((a < b) as i64)),
+                "le_s" => return Ok(Value::Int((a <= b) as i64)),
+                "gt_s" => return Ok(Value::Int((a > b) as i64)),
+                "ge_s" => return Ok(Value::Int((a >= b) as i64)),
+                "lt_u" => return Ok(Value::Int((ua < ub) as i64)),
+                "le_u" => return Ok(Value::Int((ua <= ub) as i64)),
+                "gt_u" => return Ok(Value::Int((ua > ub) as i64)),
+                "ge_u" => return Ok(Value::Int((ua >= ub) as i64)),
+                _ => bail!("eval: unsupported integer instruction '{}'", name),
+            };
+            r as i64
+        }};
+    }
+    let r = if is_i64 {
+        integer_op!(i64, u64)
+    } else {
+        integer_op!(i32, u32)
     };
-    Ok(Value::Int(r))
+    // Unsigned operands give an unsigned result (`lookup_wasm_instr_for`).
+    Ok(match &args[0] {
+        Value::U32(_) => Value::U32(r as u32),
+        Value::U64(_) => Value::U64(r as u64),
+        _ => Value::Int(r),
+    })
 }

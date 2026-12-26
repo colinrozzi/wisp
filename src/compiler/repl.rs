@@ -151,7 +151,14 @@ fn fn_name(form: &SExpr) -> Result<String> {
 /// name a record/variant `InlineValue` needs).
 fn value_to_inline(value: &Value, ty: &Type) -> Result<InlineValue> {
     Ok(match (value, ty) {
-        (Value::Int(n), Type::S64 | Type::U64) => InlineValue::S64(*n),
+        (
+            Value::Int(_) | Value::U32(_) | Value::U64(_) | Value::Bool(_),
+            Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::Bool,
+        ) => InlineValue::Int {
+            value: value.int_bits().unwrap_or_default(),
+            ty: ty.clone(),
+        },
+        (Value::Int(n), Type::S64) => InlineValue::S64(*n),
         (Value::Int(n), _) => InlineValue::S32(*n as i32),
         (Value::Float(x), Type::F32) => InlineValue::F32(*x as f32),
         (Value::Float(x), _) => InlineValue::F64(*x),

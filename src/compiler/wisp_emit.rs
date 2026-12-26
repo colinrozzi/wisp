@@ -580,8 +580,8 @@ fn host_record_id_fn(name: &str) -> String {
 
 /// Whether the Wisp reader reads `s` as a number (the runtime's numeric-token?): a digit or
 /// a dot after an optional sign, or inf, infinity or nan with an f32/f64 suffix. Granite's
-/// tokenizer reads only plain integers and the s64/f32/f64 suffixes as numbers, so a
-/// literal like `10u64` reaches the emitter as a symbol.
+/// tokenizer reads fewer: one like `inff64`, or an unsigned literal out of its type's
+/// range, reaches the emitter as a symbol.
 fn numeric_token(s: &str) -> bool {
     let rest = s.strip_prefix(['+', '-']).unwrap_or(s);
     match rest.chars().next() {
@@ -605,6 +605,11 @@ fn number_literal(e: &SExpr) -> Option<String> {
                 format!("(integer {value})")
             }
             Type::S64 => format!("(read-number \"{value}s64\")"),
+            Type::U64 => format!("(read-number \"{}u64\")", *value as u64),
+            Type::U8 | Type::U16 | Type::U32 => format!(
+                "(read-number \"{value}{}\")",
+                scalar_type_name(ty).unwrap_or_default()
+            ),
             _ => format!("(read-number \"{value}\")"),
         }),
         SExpr::Float { value, ty, .. } => {

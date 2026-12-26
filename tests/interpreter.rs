@@ -66,7 +66,7 @@ fn test_interpreter_unbound_names_say_what_to_write() {
 fn test_interpreter_unbound_library_names_name_their_file() {
     let mut s = session();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for module in ["list", "str", "result"] {
+    for module in ["list", "str", "result", "http"] {
         let source = std::fs::read_to_string(root.join(format!("wisp/std/{module}.wisp"))).unwrap();
         let provided = source.split_once("(provide ").unwrap().1;
         let provided = provided.split_once(')').unwrap().0;

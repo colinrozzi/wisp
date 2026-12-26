@@ -69,6 +69,7 @@ LISP
 | `services` | each boot-list service: state, restarts, session id, last death |
 | `start <name>` | start a boot-list service that is stopped, exited or given up, with a fresh restart limit |
 | `repl` | interactive stdin/stdout prompt against a private session (for a human) |
+| `check <path>...` | check Wisp files, or every `*.wisp` under a directory, without running them (below); needs no daemon |
 | `version` | print the installed version (also `--version`) |
 | `upgrade` | download the latest release and replace this binary in place |
 
@@ -79,6 +80,28 @@ and `follow` print one `handler: result` line per firing, the event dropped and 
 string result raw. These defaults are for reading: a raw string can span lines or
 look like any other value. Scripts should parse `eval --literal` and `read --full`
 / `follow --full`, which print exactly what the session's printer writes.
+
+**`check`** reads each file with the reader sessions use and prints one line per finding,
+`PATH: error: …` or `PATH: warning: …`, and nothing for a file with none:
+
+```text
+$ theater-repl check lib
+lib/a.wisp: error: line 12, column 1: unclosed parenthesis: the one that opens here is never closed
+lib/b.wisp: warning: line 5, column 19: sum calls itself outside tail position; this fails past 4096 nested levels
+```
+
+An **error** is a file no session can load, and makes `check` exit 1. Run it after a
+merge: git can join two branches that each added a `)` to one line into a file that is
+one short, with no conflict. A **warning** is a recursive call that nests one or more
+evaluator levels each time round, so it works on a short list and fails with `evaluation
+nesting limit` on one of a few thousand items (inside a quasiquote, past 128 levels).
+Make it a tail call with an accumulator (like `map-from` in `wisp/std/list.wisp`), or
+leave it if its input stays small: warnings don't change the exit status. Every call of a
+typed `fn` nests, tail or not, because its result is checked after it returns; write a
+long loop with `define`. `check` looks at `define`s and `fn`s that call themselves, and
+at two in one file that call each other. It can't see a call through another name or into
+another file, and it passes over uses of macros the file defines. It is for Wisp, not for
+Granite sources, which are also named `.wisp`.
 
 A **session** is any interpreter actor in the runtime: an actor that exports
 `theater:simple/wisp.evaluate`, whether `new` made it or another actor spawned it
@@ -445,7 +468,7 @@ theater-repl bundle out/field-node ~/work/field field/node.wisp field/server.wis
 ```
 
 Each file is embedded under the path given (relative to the root), and the
-standard library (`std/list`, `std/result`, `std/str`) is added unless a file
+standard library (`std/list`, `std/result`, `std/str`, `std/http`) is added unless a file
 replaces it. The interpreter in the package is the one built into that
 theater-repl, so a package built by vX runs vX's Wisp. That writes
 `out/field-node.wisp` (the generated source) and `out/field-node.wasm`.
@@ -566,7 +589,7 @@ Built into every daemon, whatever its filesystem root (sources in `wisp/std/`):
 `std/list`: `map filter fold reverse append nth member sort`. `std/str`: `split join
 number->string u64->string string->number mod index-of index-of-from index-of-sub
 field-between starts-with drop after byte-space byte-cr byte-nl`. `std/result`:
-`is-some is-none opt-or is-ok is-err res-or res-or-else err-or`.
+`is-some is-none opt-or is-ok is-err res-or res-or-else err-or`. `std/http`: below.
 
 The list walks are tail calls by index, so a list of 10000 is fine. One top-level
 evaluation still has a budget of 1,000,000 steps, and `sort` reaches it at about
@@ -580,6 +603,40 @@ Require one with a prefix, or take only the names you need:
 (require (only-in list map fold) "std/list.wisp")    ; just map and fold
 (require (prefix-in l/ (only-in list sort)))         ; l/sort
 ```
+
+### HTTP services: `std/http`
+
+A handler takes a request and returns a reply. The module reads requests off the
+connections and sends the replies:
+
+```lisp
+(require http "std/http.wisp")
+(define server (http-server (lambda (r) (http-text 200 (string-append "hi " (http-path r))))))
+(define on-connection (lambda (cid) (http-connection server cid)))
+(define on-data (lambda (e) (http-data server e)))
+(define on-close (lambda (e) (http-closed server e)))
+(define on-tick (lambda (name) (http-tick server)))
+(tcp-listen "127.0.0.1:8080")
+```
+
+| | |
+| --- | --- |
+| request | `(http-method r)` · `(http-path r)` (without the query) · `(http-query r)` · `(http-header r name)` (any case; the first one, `""` if none) · `(http-headers r)` (all, as `(name value)`) · `(http-body r)` |
+| reply | `(http-text status body)` · `(http-reply status type body)` · `(http-redirect status location)` · `(http-with-header reply name value)` |
+| server | `(http-server handler)` · `(http-server-with handler max-head max-body)` · the four handlers above |
+| by hand | `(http-request method target headers body)` to try a handler · `(http-parse text)` → `(ok request)` or `(err reply)` · `(http-render reply method)` → the text sent |
+
+- **Bodies** may arrive over any number of reads; the handler runs once the whole body is in.
+  A body is a string, which holds any bytes.
+- **Limits** are 8 KiB of head (else 431) and 1 MiB of body (else 413, answered from the
+  head alone), or the ones given to `http-server-with`. Parsing counts against the step
+  limit, so raise `(step-limit N)` along with a much larger `max-head`.
+- **A handler that fails**, or runs out of steps, is answered 500 from `on-tick`, so define
+  it. The module runs the timer `"http"` for this itself.
+- **One request per connection.** `Content-Length` and `Connection: close` are added to
+  every reply. A chunked request body is refused (411).
+
+`wisp/examples/notes.wisp` is a small service built on it.
 
 `require` reads the filesystem first and falls back to the bundle, so a file at
 `std/list.wisp` under the filesystem root shadows the built-in one.

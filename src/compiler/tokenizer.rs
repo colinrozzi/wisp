@@ -277,6 +277,13 @@ fn parse_numeric_token(raw: &str) -> Option<NumericToken> {
             Type::F32 | Type::F64 => Some(NumericToken::Float { value, ty }),
             _ => None,
         }
+    } else if let Some((ty, max)) = explicit_type.as_ref().and_then(unsigned_max) {
+        // One out of range stays a symbol, which `parse_expr` reports.
+        let value: u64 = base.parse().ok().filter(|v| *v <= max)?;
+        Some(NumericToken::Int {
+            value: value as i64,
+            ty,
+        })
     } else {
         let value: i64 = base.parse().ok()?;
         let ty = explicit_type.unwrap_or(Type::S32);
@@ -287,11 +294,41 @@ fn parse_numeric_token(raw: &str) -> Option<NumericToken> {
     }
 }
 
+/// An unsigned type and its largest value; `None` for any other type.
+pub(crate) fn unsigned_max(ty: &Type) -> Option<(Type, u64)> {
+    let max = match ty {
+        Type::U8 => u8::MAX as u64,
+        Type::U16 => u16::MAX as u64,
+        Type::U32 => u32::MAX as u64,
+        Type::U64 => u64::MAX,
+        _ => return None,
+    };
+    Some((ty.clone(), max))
+}
+
+/// For a symbol that is an unsigned literal too large (or negative) for its suffix,
+/// such as `300u8`: the type's name and its largest value.
+pub(crate) fn out_of_range_literal(raw: &str) -> Option<(String, u64)> {
+    let (base, ty) = strip_numeric_suffix(raw)?;
+    let (ty, max) = unsigned_max(&ty?)?;
+    let digits = base.strip_prefix(['-', '+']).unwrap_or(base);
+    let is_number = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    is_number.then_some((scalar_type_name(&ty)?, max))
+}
+
 fn strip_numeric_suffix(raw: &str) -> Option<(&str, Option<Type>)> {
     if raw.is_empty() {
         return None;
     }
-    let suffixes = [("s64", Type::S64), ("f32", Type::F32), ("f64", Type::F64)];
+    let suffixes = [
+        ("s64", Type::S64),
+        ("f32", Type::F32),
+        ("f64", Type::F64),
+        ("u8", Type::U8),
+        ("u16", Type::U16),
+        ("u32", Type::U32),
+        ("u64", Type::U64),
+    ];
     for (suffix, ty) in suffixes {
         if let Some(base) = raw.strip_suffix(suffix) {
             return Some((base, Some(ty)));

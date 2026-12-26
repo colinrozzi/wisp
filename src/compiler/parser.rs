@@ -603,7 +603,10 @@ pub(crate) fn parse_global_form(
     };
 
     let init_value = match &items[init_idx] {
-        SExpr::Int { value, .. } => *value,
+        SExpr::Int { value, .. } => wrap_unsigned(*value, &ty),
+        SExpr::Sym(s, _) if ty == Type::Bool && bool_literal(s).is_some() => {
+            bool_literal(s).unwrap_or_default()
+        }
         other => {
             return Err(ctx.error(
                 "global init value must be an integer constant",
@@ -961,6 +964,27 @@ pub(crate) fn parse_type_symbol(
     }
 }
 
+/// `true` and `false`, as the 0/1 a bool is.
+pub(crate) fn bool_literal(sym: &str) -> Option<i64> {
+    match sym {
+        "true" => Some(1),
+        "false" => Some(0),
+        _ => None,
+    }
+}
+
+/// An integer constant as a value of `ty`, when that is unsigned or bool: what the cast
+/// `(ty value)` gives at run time.
+fn wrap_unsigned(value: i64, ty: &Type) -> i64 {
+    match ty {
+        Type::U8 => value as u8 as i64,
+        Type::U16 => value as u16 as i64,
+        Type::U32 => value as u32 as i64,
+        Type::Bool => (value != 0) as i64,
+        _ => value,
+    }
+}
+
 pub(crate) fn is_type_symbol(sym: &str) -> bool {
     matches!(
         sym,
@@ -1027,7 +1051,22 @@ fn parse_bare_expr(
                 .collect();
 
             match matching_bindings.len() {
-                0 => Err(ctx.error(format!("unknown variable '{}'", s), span)),
+                0 => {
+                    // `true` and `false` are literals unless something binds the name.
+                    if let Some(value) = bool_literal(s) {
+                        return Ok(Expr::Int {
+                            value,
+                            ty: Type::Bool,
+                        });
+                    }
+                    if let Some((ty, max)) = out_of_range_literal(s) {
+                        return Err(ctx.error(
+                            format!("literal '{s}' is out of range for {ty} (0 to {max})"),
+                            span,
+                        ));
+                    }
+                    Err(ctx.error(format!("unknown variable '{}'", s), span))
+                }
                 1 => {
                     // Use mangled name to preserve scope distinction in codegen
                     Ok(Expr::Var(matching_bindings[0].mangled_name()))
@@ -1080,8 +1119,6 @@ fn parse_bare_expr(
                             ty,
                         });
                     }
-                    // The first-class integer/bool scalars have no literal syntax of
-                    // their own; `(bool 1)` / `(u32 100)` retypes an integer literal.
                     let scalar = match sym.as_str() {
                         "u8" => Some(Type::U8),
                         "u16" => Some(Type::U16),
@@ -1091,10 +1128,14 @@ fn parse_bare_expr(
                         _ => None,
                     };
                     if let Some(ty) = scalar {
-                        // An integer literal retypes in place; a runtime value
-                        // casts via Ascribe (masking/extension as needed).
+                        // An integer literal retypes in place, wrapped as the cast
+                        // would; a runtime value casts via Ascribe (masking/extension
+                        // as needed).
                         if let SExpr::Int { value, .. } = &items[1] {
-                            return Ok(Expr::Int { value: *value, ty });
+                            return Ok(Expr::Int {
+                                value: wrap_unsigned(*value, &ty),
+                                ty,
+                            });
                         }
                         let inner = parse_expr(&items[1], vars, functions, records, variants, ctx)?;
                         return Ok(Expr::Ascribe {
@@ -1215,9 +1256,14 @@ fn parse_bare_expr(
                                     "s64" => Type::S64,
                                     "f32" => Type::F32,
                                     "f64" => Type::F64,
+                                    "u8" => Type::U8,
+                                    "u16" => Type::U16,
+                                    "u32" => Type::U32,
+                                    "u64" => Type::U64,
+                                    "bool" => Type::Bool,
                                     _ => {
                                         return Err(ctx.error_with_note(
-                                                "let scalar cast supports s32/s64/f32/f64",
+                                                "let scalar cast supports s32/s64/f32/f64/u8/u16/u32/u64/bool",
                                                 binding[2].span(),
                                                 "for other types use (name : (lin T) value) or no annotation",
                                             ));
