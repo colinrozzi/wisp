@@ -367,7 +367,10 @@ pub(crate) fn is_colon(e: &SExpr) -> bool {
 
 /// True for the built-in scalar type names.
 pub(crate) fn is_scalar_name(s: &str) -> bool {
-    matches!(s, "s32" | "s64" | "f32" | "f64" | "u8")
+    matches!(
+        s,
+        "s32" | "s64" | "f32" | "f64" | "u8" | "u16" | "u32" | "u64" | "bool"
+    )
 }
 
 /// Structural view of a `fn` form. Tolerates an optional `:` before the return
@@ -445,11 +448,19 @@ impl<'a> Lowering<'a> {
         match e {
             SExpr::Int { ty, .. } => scalar_type_name(ty),
             SExpr::Float { ty, .. } => scalar_type_name(ty),
-            SExpr::Sym(name, _) => env.iter().find(|(n, _)| n == name).map(|(_, t)| t.clone()),
+            SExpr::Sym(name, _) => env
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, t)| t.clone())
+                .or_else(|| bool_literal(name).map(|_| "bool".to_string())),
             SExpr::List(items, _) => {
                 let head = head_sym(items)?;
-                if let Some(info) = lookup_wasm_instr(head) {
+                if let Some(info) = self.instr_info(head, &items[1..], env) {
                     return scalar_type_name(&info.result);
+                }
+                // A cast `(u32 x)`.
+                if is_scalar_name(head) && items.len() == 2 {
+                    return Some(head.to_string());
                 }
                 // Built-in list/string operations with a known result type.
                 match head {
@@ -481,6 +492,23 @@ impl<'a> Lowering<'a> {
             }
             _ => None,
         }
+    }
+
+    /// The instruction `name`, as it is typed for these arguments.
+    fn instr_info(
+        &self,
+        name: &str,
+        args: &[SExpr],
+        env: &[(String, String)],
+    ) -> Option<WasmInstrInfo> {
+        lookup_wasm_instr(name)?;
+        let unsigned = |a| match self.infer_type(a, env).as_deref() {
+            Some("u32") => Some(Type::U32),
+            Some("u64") => Some(Type::U64),
+            _ => None,
+        };
+        let arg_tys: Vec<Type> = args.iter().filter_map(unsigned).collect();
+        lookup_wasm_instr_for(name, &arg_tys)
     }
 
     /// The signature of a known monomorphic function as a `(-> arg... ret)` type expr,
@@ -1059,7 +1087,8 @@ impl<'a> Lowering<'a> {
                         s if lookup_wasm_instr(s).is_some() => {
                             // A raw wasm instruction expects each argument at its
                             // operand type (e.g. `i32.add` wants two `s32`s).
-                            let ptypes: Vec<Option<String>> = lookup_wasm_instr(s)
+                            let ptypes: Vec<Option<String>> = self
+                                .instr_info(s, &items[1..], env)
                                 .unwrap()
                                 .params
                                 .iter()
@@ -1084,9 +1113,10 @@ impl<'a> Lowering<'a> {
                 Ok(SExpr::List(new_items, span.clone()))
             }
             // A default integer literal (there is no `s32` suffix, so `ty == S32`
-            // is always a default) adopts the expected type: it widens to `s64`, or
-            // promotes to a float. An explicit suffix (`s64`, `f32`, `f64`) is left
-            // untouched, as is a literal with no expected type.
+            // is always a default) adopts the expected type: it widens to `s64`,
+            // promotes to a float, or becomes an unsigned type it is in range for. An
+            // explicit suffix (`s64`, `u32`, `f64`, ...) is left untouched, as is a
+            // literal with no expected type.
             SExpr::Int {
                 value,
                 ty: Type::S32,
@@ -1107,7 +1137,22 @@ impl<'a> Lowering<'a> {
                     ty: Type::F64,
                     span: span.clone(),
                 },
-                _ => e.clone(),
+                name => {
+                    let unsigned = [Type::U8, Type::U16, Type::U32, Type::U64]
+                        .iter()
+                        .find(|t| scalar_type_name(t).as_deref() == Some(name))
+                        .and_then(unsigned_max);
+                    match unsigned {
+                        Some((ty, max)) if u64::try_from(*value).is_ok_and(|v| v <= max) => {
+                            SExpr::Int {
+                                value: *value,
+                                ty,
+                                span: span.clone(),
+                            }
+                        }
+                        _ => e.clone(),
+                    }
+                }
             }),
             other => Ok(other.clone()),
         }
@@ -1463,8 +1508,8 @@ impl<'a> Lowering<'a> {
 /// The primitive equality instruction for a scalar type, or None if not scalar.
 pub(crate) fn scalar_eq_instr(ty: &str) -> Option<&'static str> {
     Some(match ty {
-        "s32" | "u8" => "i32.eq",
-        "s64" => "i64.eq",
+        "s32" | "u8" | "u16" | "u32" | "bool" => "i32.eq",
+        "s64" | "u64" => "i64.eq",
         "f32" => "f32.eq",
         "f64" => "f64.eq",
         _ => return None,

@@ -154,13 +154,14 @@ Imports/Exports: `(import module func ((param type) ...) return-type)`; `(export
 **Macros:** `(defmacro name (params...) template)`; quasiquote `` `expr ``, unquote `,expr`, splice `,@expr`.
 **Globals:** `(global $name type mut|const init-value)`, `(global.get $name)`, `(global.set $name value)`.
 **WASM ops (explicit, exact-type):** arithmetic `(i32.add a b)`; comparisons `(i32.lt_s a b)` (→ s32 0/1); constants `(i32.const 42)`; conversions `(i64.extend_i32_s x)`; memory `(i32.load addr)`, `(memory.grow pages)`.
-Conditionals: `(if cond then else)` — cond must be s32. Let: `(let (name value) body)`.
+Conditionals: `(if cond then else)` — cond must be s32 or bool. Let: `(let (name value) body)`.
 Casts: `(s32 expr)`, `(f64 expr)`, … Includes: `(include "path.wisp")` (relative to the including file; e.g. `(include "std/num.wisp")`). Comments: `; to end of line`.
 Strings: `"..."` with escapes `\n \t \r \e \0 \" \\` and `\xHH`. The compiler keeps literals as UTF-8 text, so `\x80`–`\xFF` become the two-byte UTF-8 encoding of U+0080–U+00FF, not one raw byte (the Wisp reader gives one raw byte).
 
 ### Type system notes
-- Numeric literal defaults: integers `s32`, floats `f64`. Suffixes: `42s64`, `3.14f32`.
-- WASM instructions require exact type matches — no implicit unification. `(i32.add x y)` needs both exactly `s32`.
+- Numeric literal defaults: integers `s32`, floats `f64`. Suffixes: `42s64`, `3.14f32`, `5u8`/`5u16`/`5u32`/`5u64` (range-checked). `true`/`false` are `bool`.
+- WASM instructions require exact type matches — no implicit unification. `(i32.add x y)` needs both `s32` or both `u32` (and gives that type back; `lookup_wasm_instr_for`); `_s` instructions refuse unsigned operands. `u8`/`u16`/`bool` are read as `s32`.
+- Comparisons return `s32` 0/1; `(bool (i32.lt_s a b))` makes one a `bool`.
 - Type checking (and the substructural checker) run before codegen *and* before eval.
 
 ## Wisp (the dynamic Lisp)

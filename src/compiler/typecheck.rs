@@ -125,10 +125,15 @@ fn check_program(prog: &Program, signatures: &HashMap<String, Signature>) -> Res
         if body_ty != func.return_type {
             bail_at!(
                 &func.body,
-                "function '{}' returns {:?} but body has type {:?}",
+                "function '{}' returns {:?} but body has type {:?}{}",
                 func.name,
                 func.return_type,
-                body_ty
+                body_ty,
+                if (&func.return_type, &body_ty) == (&Type::Bool, &Type::S32) {
+                    "; (bool ...) turns a 0/1 into a bool"
+                } else {
+                    ""
+                }
             );
         }
         // A borrow is transient and tied to its source; it must not escape by being
@@ -820,8 +825,12 @@ fn check_bare_expr(
             else_branch,
         } => {
             let cond_ty = check_expr(cond, env, signatures, globals, records, variants)?;
-            if cond_ty != Type::S32 {
-                bail_at!(cond, "if condition must be s32 (0/1), got {:?}", cond_ty);
+            if !matches!(cond_ty, Type::S32 | Type::Bool) {
+                bail_at!(
+                    cond,
+                    "if condition must be s32 (0/1) or bool, got {:?}",
+                    cond_ty
+                );
             }
             let then_ty = check_expr(then_branch, env, signatures, globals, records, variants)?;
             let else_ty = check_expr(else_branch, env, signatures, globals, records, variants)?;
@@ -877,18 +886,35 @@ fn check_bare_expr(
                     args.len()
                 );
             }
-            for (arg, expected_ty) in args.iter().zip(instr_info.params.iter()) {
-                let ty = check_expr(arg, env, signatures, globals, records, variants)?;
-                // Allow u8 -> s32 coercion since u8 is stored as i32
-                let types_compatible =
-                    ty == *expected_ty || (*expected_ty == Type::S32 && ty == Type::U8);
+            let arg_tys = args
+                .iter()
+                .map(|arg| check_expr(arg, env, signatures, globals, records, variants))
+                .collect::<Result<Vec<_>>>()?;
+            let instr_info = lookup_wasm_instr_for(name, &arg_tys).unwrap_or(instr_info);
+            for ((arg, ty), expected_ty) in args.iter().zip(&arg_tys).zip(&instr_info.params) {
+                // The narrow scalars are read as s32: they are held in an i32, and every
+                // value they have is an s32 too.
+                let types_compatible = ty == expected_ty
+                    || (*expected_ty == Type::S32
+                        && matches!(ty, Type::U8 | Type::U16 | Type::Bool));
                 if !types_compatible {
+                    let hint = match name.strip_suffix("_s") {
+                        Some(op)
+                            if matches!(ty, Type::U32 | Type::U64)
+                                && lookup_wasm_instr_for(&format!("{op}_u"), [ty])
+                                    .is_some_and(|i| i.params.contains(ty)) =>
+                        {
+                            format!("; '{op}_u' is the unsigned one")
+                        }
+                        _ => String::new(),
+                    };
                     bail_at!(
                         arg,
-                        "argument type mismatch in '{}': expected {:?}, got {:?}",
+                        "argument type mismatch in '{}': expected {:?}, got {:?}{}",
                         name,
                         expected_ty,
-                        ty
+                        ty,
+                        hint
                     );
                 }
             }

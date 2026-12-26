@@ -101,7 +101,8 @@ available as expressions:
 Granite supports:
 
 - Numeric types (`s32`, `s64`, `f32`, `f64`, `u8`, `u16`, `u32`, `u64`), `bool`,
-  strings, lists, tuples, records, variants, options, and results.
+  strings, lists, tuples, records, variants, options, and results. See
+  [Numbers and bool](#numbers-and-bool).
 - Lexical bindings, conditionals, pattern matching, recursion, memory operations,
   globals, and function imports/exports.
 - `defmacro`, hygienic `syntax-rules`, and procedural `syntax-case` macros.
@@ -116,6 +117,25 @@ See [examples/](examples/), [test fixtures](tests/fixtures/), and the
 demo, frozen at its fixpoint: it compiles itself to byte-identical output, and does not
 get the Rust compiler's new features
 ([details](docs/changes/SELF-HOSTED-PARITY.md)).
+
+### Numbers and bool
+
+- **Literals:** `5` is `s32` and `2.5` is `f64`; a suffix picks another type (`5s64`,
+  `2.5f32`, `5u8`, `5u16`, `5u32`, `18446744073709551615u64`), and an unsigned literal
+  must be in its type's range. `true` and `false` are `bool`.
+- **`u32` and `u64`** use the Wasm instructions of their width: `(i64.add a b)` on two
+  `u64`s gives a `u64`. Signed and unsigned operands don't mix, and an instruction that
+  reads a sign (`i32.lt_s`, `i64.div_s`) refuses unsigned ones: use `i32.lt_u`,
+  `i64.div_u`.
+- **`u8`, `u16` and `bool`** are read as `s32` by the `i32` instructions. The result is
+  an `s32`; a cast brings it back, wrapping: `(u16 (i32.add a b))`.
+- **Comparisons give `s32`** (1 or 0), whatever they compare. `if` takes that or a
+  `bool`; to return or store one as a `bool`, write `(bool (i32.lt_s a b))`. Combine
+  them with `i32.and`, `i32.or` and `i32.xor`.
+- **Casts** `(u64 x)` convert between any two of these types.
+- `std/num.wisp` has `+ - * / < > =`, `zero` and `one` for `s32`, `s64`, `f32` and
+  `f64`. `std/unsigned.wisp` includes it and adds the unsigned types, which wrap at
+  their own width, and `=` for `bool`.
 
 ## Memory
 
