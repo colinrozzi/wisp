@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -28,6 +28,9 @@ mod typecheck;
 pub(crate) use typecheck::*;
 mod type_syntax;
 pub(crate) use type_syntax::*;
+mod contracts;
+pub(crate) use contracts::*;
+pub use contracts::{Contract, ContractOp};
 mod macros;
 mod wisp_contract;
 mod wisp_emit;
@@ -378,6 +381,7 @@ pub enum Type {
     U32,                          // unsigned 32-bit integer (i32 in WASM; 4-byte CGRF payload)
     U64,                          // unsigned 64-bit integer (i64 in WASM; like s64)
     Any,                          // Pack dynamic `value` - self-describing CGRF blob
+    Int,                          // unbounded integer: only in contracts, never in code
 }
 
 /// A value that can be inlined during REPL compilation
@@ -631,13 +635,32 @@ impl std::error::Error for CompileError {}
 /// with its path (`Span::source` is the index).
 pub(crate) struct CompileContext {
     sources: RefCell<Vec<(String, String)>>,
+    /// Whether what is being lowered or parsed is a contract (`within_contract`).
+    in_contract: Cell<bool>,
 }
 
 impl CompileContext {
     fn new(source: String, file_path: String) -> Self {
         Self {
             sources: RefCell::new(vec![(source, file_path)]),
+            in_contract: Cell::new(false),
         }
+    }
+
+    /// Run `f` on part of a contract, where `ContractOp`'s operators are read.
+    fn within_contract<T>(&self, f: impl FnOnce() -> T) -> T {
+        let outer = self.in_contract.replace(true);
+        let result = f();
+        self.in_contract.set(outer);
+        result
+    }
+
+    /// The contract operator `head` is here: none, outside a contract.
+    fn contract_op(&self, head: &str) -> Option<ContractOp> {
+        self.in_contract
+            .get()
+            .then(|| ContractOp::named(head))
+            .flatten()
     }
 
     /// Tokenize an included file, its tokens (and so every span) pointing into it.
@@ -1230,6 +1253,12 @@ pub enum Expr {
     BorrowCap {
         name: String,
     },
+    /// An operator only contracts have: (and a b), (== a b), (forall (i 0 n) c), ... It
+    /// is only in a `Function::contract`, so a back-end never meets one in a body.
+    Contract {
+        op: ContractOp,
+        args: Vec<Expr>,
+    },
 }
 
 /// A single arm in a match expression
@@ -1282,6 +1311,7 @@ pub struct Function {
     pub name: String,
     pub params: Vec<Parameter>,
     pub return_type: Type,
+    pub contract: Contract,
     pub body: Expr,
 }
 
@@ -1494,6 +1524,7 @@ pub struct ResourceDef {
 /// Get the size of a type in bytes (for memory layout)
 fn type_size(ty: &Type) -> usize {
     match ty {
+        Type::Int => contract_only(),
         Type::S32 | Type::F32 => 4,
         Type::S64 | Type::F64 => 8,
         Type::U8 => 4, // stored as i32 in Wisp memory; byte-packing only in list<u8> data arrays
@@ -1518,6 +1549,7 @@ fn type_size(ty: &Type) -> usize {
 /// Returns the approximate size in bytes of a single CGRF node for this type.
 fn cgrf_element_node_size(ty: &Type) -> usize {
     match ty {
+        Type::Int => contract_only(),
         // Scalars: node header (8) + payload (4 or 8)
         Type::S32 | Type::F32 | Type::U8 | Type::Bool | Type::U16 | Type::U32 => 12,
         Type::S64 | Type::F64 | Type::U64 => 16,
@@ -1668,6 +1700,7 @@ pub(crate) struct PendingFunction {
     name: String,
     params: Vec<Parameter>,
     return_type: Type,
+    contract: Vec<SExpr>, // its `requires` and `ensures` clauses
     body: SExpr,
     span: Span,
 }

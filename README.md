@@ -109,6 +109,9 @@ Granite supports:
   globals, and function imports/exports.
 - `defmacro`, hygienic `syntax-rules`, and procedural `syntax-case` macros.
 - Traits, instances, generic specialization, and derived record equality.
+- Contracts on functions, `(requires ...)` and `(ensures (r) ...)`: parsed and
+  type-checked, but not checked at run time or proved yet
+  ([the plan](docs/proposals/VERIFICATION.md)).
 - `(include "relative/path.wisp")` for source inclusion. The numeric standard
   library in `std/num.wisp` supplies operators such as `+` through traits.
 
