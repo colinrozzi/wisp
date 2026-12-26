@@ -9,7 +9,8 @@ use theater::messages::TheaterCommand;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
 use wisp_interpreter_actor::{
-    MANIFEST, Runtime, resolve, sessions::Note, short_id, source::SourceBundle, transport,
+    MANIFEST, Runtime, SessionEnded, resolve, sessions::Note, short_id, source::SourceBundle,
+    transport,
 };
 
 mod boot;
@@ -263,13 +264,21 @@ impl ReadFrom {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let args = Args::parse();
     // Env-filtered logs (RUST_LOG=...), so the daemon's Theater/handler activity
-    // is visible. Silent unless RUST_LOG is set.
+    // is visible. Without RUST_LOG, only errors; at the REPL's prompt nothing, as
+    // it says itself what went wrong.
+    let default = match args.command {
+        Some(Command::Repl) => "off",
+        _ => "error",
+    };
     let _ = tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default)),
+        )
         .with_writer(std::io::stderr)
         .try_init();
-    let args = Args::parse();
     let port = args.port;
     match args.command.unwrap_or(Command::Serve) {
         Command::Serve => {
@@ -1688,15 +1697,25 @@ async fn repl(loaded: Loaded, config: ReplConfig) -> Result<()> {
             if line.trim() == ":quit" {
                 break;
             }
-            let value = session.evaluate(&line).await?;
+            let value = match session.evaluate(&line).await {
+                Ok(value) => value,
+                Err(error) if error.is::<SessionEnded>() => return Err(error),
+                // The session lives: this is the line's answer.
+                Err(error) => format!("error: {error:#}"),
+            };
             output.write_all(format!("{value}\n").as_bytes()).await?;
         }
         Ok::<(), anyhow::Error>(())
     }
     .await;
+    // Said before the cleanup, which takes seconds and may fail on a dead actor.
+    if let Err(error) = result {
+        eprintln!("{error:#}\nstart a new one with: theater-repl repl");
+        let _ = runtime.shutdown().await;
+        std::process::exit(1);
+    }
     session.shutdown().await?;
-    runtime.shutdown().await?;
-    result
+    runtime.shutdown().await
 }
 
 #[cfg(test)]
