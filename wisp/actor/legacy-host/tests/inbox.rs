@@ -240,3 +240,39 @@ fn readers_keep_their_own_place_and_lose_nothing() {
     let (code, _) = finish(waiter, 20);
     assert_eq!(code, Some(1));
 }
+
+/// What a monitoring session's on-actor-event receives: two elements, the
+/// subject's id and the event type, as (help "triggers") says (t-2e8162).
+#[test]
+fn on_actor_event_receives_the_id_and_the_event_type() {
+    let daemon = Daemon::start();
+    daemon.ok(&["new", "watcher"]);
+    daemon.ok(&["new", "subject"]);
+    let id = daemon.actor("subject");
+    // Answer only the death, with how many elements e has.
+    daemon.ok(&[
+        "eval",
+        "watcher",
+        "(define on-actor-event (lambda (e) \
+           (if (string=? (car (cdr e)) \"terminated\") (list (list-len e) e) 0)))",
+    ]);
+    let monitored = daemon.ok(&["eval", "watcher", &format!("(monitor \"{id}\")")]);
+    assert!(monitored.starts_with("(ok"), "monitor: {monitored}");
+    daemon.ok(&["stop", "subject"]);
+
+    let expected = format!("(2 (\"{id}\" \"terminated\"))");
+    until("the subject's terminated event", || {
+        daemon
+            .ok(&["eval", "watcher", "(events-after 0)"])
+            .contains(&expected)
+    });
+
+    let help = daemon.ok(&["eval", "watcher", "(help \"triggers\")"]);
+    let line = help
+        .replace("\\n", "\n")
+        .lines()
+        .find(|line| line.trim_start().starts_with("on-actor-event"))
+        .unwrap()
+        .to_string();
+    assert!(line.contains("e=(id event-type)"), "{line}");
+}
