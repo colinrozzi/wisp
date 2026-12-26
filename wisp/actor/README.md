@@ -703,7 +703,8 @@ handlers you define like any other trigger:
 
 ⁷ `(monitor id)` watches another actor's whole event chain (self-service — you can
 only monitor on your own behalf); every chain event of the subject is delivered to
-your `on-actor-event` handler as `(sequence subject event-type)`. `(link id)`
+your `on-actor-event` handler as a list of two strings, `(subject event-type)`: the
+actor's id, then the type, `(car (cdr e))`. `(link id)`
 fate-shares instead (no callback — if the subject dies, you are stopped);
 `(unmonitor)`/`(unlink)` detach. **Each call on the monitored actor yields two
 `"wasm"` events (call + result)** plus one per host-call it makes, so it is chatty —
