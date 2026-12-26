@@ -73,6 +73,13 @@ LISP
 | `version` | print the installed version (also `--version`) |
 | `upgrade` | download the latest release and replace this binary in place |
 
+**When a session ends by itself.** An `error:` answer is only an answer, and the session
+carries on. A trap in the interpreter (it ran out of memory, or one evaluation took over
+300 seconds) ends the session for good, with everything defined in it: Theater never runs
+a trapped actor again. The command that hit it prints `error: session ended: …`, and later
+ones `no such session`. `new` starts a fresh one, under the same name if you like. `repl`
+prints why and exits 1.
+
 **Output for reading vs. parsing.** By default `eval` prints a top-level string
 result raw — real newlines, no quotes or escapes, ending in one newline — so a
 string like `(tickets)`'s table reads as a table; other values print as Wisp. `read`
@@ -539,7 +546,7 @@ the host's pinned Theater deps):
 ```sh
 # Build + run the host. Its build.rs compiles the actor (to wisp/actor/actor.wasm
 # and into the binary), again whenever actor.wisp, interpreter/*.wisp or the
-# compiler change. First build pulls Theater from git (pinned rev) and is slow
+# compiler change. First build pulls Theater from git (the commit in Cargo.lock) and is slow
 # (~minutes); later builds are fast.
 cd wisp/actor/legacy-host && cargo build
 ./target/debug/theater-repl serve

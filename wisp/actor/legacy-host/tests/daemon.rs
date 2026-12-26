@@ -1068,6 +1068,34 @@ fn panic_stops_the_session() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A trap ends the session: the client that hit it is told so in one line, the name
+/// is free again, and the daemon's other sessions carry on.
+#[test]
+fn a_trap_ends_the_session_and_the_client_says_so() {
+    let root = std::env::temp_dir().join(format!("wisp-trap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let daemon = Daemon::start(&root);
+    daemon.ok(&["new", "t"]);
+    daemon.ok(&["new", "other"]);
+    daemon.ok(&["eval", "t", "(define precious 42)"]);
+    let trap = "(define grow (lambda (s) (grow (string-append s s)))) (grow \"xxxxxxxx\")";
+    let said = daemon.fails(&["eval", "t", trap]);
+    assert!(
+        said.starts_with("error: session ended: the interpreter trapped") && !said.contains('\n'),
+        "{said}"
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while daemon.fails(&["eval", "t", "precious"]) != "no such session: t" {
+        assert!(Instant::now() < deadline, "t is still listed");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(daemon.ok(&["eval", "other", "(+ 1 2)"]), "3");
+    daemon.ok(&["new", "t"]);
+    assert_eq!(daemon.ok(&["eval", "t", "(+ 1 2)"]), "3");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A bundled package (0290): the actor with its sources built into its wasm. Its
 /// start file and every module it requires come from the package, never the
 /// disk, so a file at the same path under the fs root doesn't shadow one, and a

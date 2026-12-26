@@ -86,6 +86,16 @@ actor's invariant may assume that a trap ends the actor.
 
 *Decided 2026-12-25 (ticket t-16fae9).*
 
+## The REPL follows Theater's main
+
+`theater-repl` depends on Theater's `main` branch, not a tag or a fixed rev, like keeper and
+ntwk. `Cargo.lock` pins the commit, so a build is still repeatable.
+
+**So:** `cargo update theater` in `wisp/actor/legacy-host` moves it, and what breaks is
+fixed in the same PR.
+
+*Decided 2026-12-25 (ticket t-67784594fb8c).*
+
 ## Working here
 
 PRs merge fast, and problems are fixed forward: CI runs the full tests on main, not on
