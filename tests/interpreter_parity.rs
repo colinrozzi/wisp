@@ -2141,6 +2141,8 @@ fn test_syntax_rules_examples_and_hygiene_match_rust_compiler() {
             ("test-else", &[], 42),
             ("test-cond", &[1], 100),
             ("test-cond", &[0], 0),
+            ("test-let-star", &[10], 43),
+            ("test-groups", &[3], 53),
         ],
         false,
     );

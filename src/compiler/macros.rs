@@ -405,6 +405,13 @@ pub(crate) fn parse_syntax_rule(
     let pattern = parse_pattern(&items[0], macro_name, literals, &mut pattern_vars)?;
     let template = parse_template(&items[1], &pattern_vars)?;
 
+    let mut ranks = HashMap::new();
+    pattern_ranks(&pattern, 0, &mut ranks);
+    if let Err(reason) = check_template_ranks(&template, &ranks, 0) {
+        eprintln!("In a syntax rule of '{macro_name}': {reason}");
+        return None;
+    }
+
     Some(SyntaxRule { pattern, template })
 }
 
@@ -607,6 +614,7 @@ pub(crate) fn expand_macros(expr: SExpr, macros: &CollectedMacros, depth: usize)
                             let macro_scope = fresh_scope();
 
                             // Expand the template with bindings
+                            let bindings = bindings.iter().map(|(k, v)| (k.as_str(), v)).collect();
                             let expanded =
                                 expand_template(&rule.template, &bindings, &span, macro_scope);
 
@@ -632,24 +640,12 @@ pub(crate) fn expand_macros(expr: SExpr, macros: &CollectedMacros, depth: usize)
                             let macro_scope = fresh_scope();
 
                             // Create compile-time environment with pattern bindings
-                            let mut ct_env: HashMap<String, CompileTimeValue> = HashMap::new();
-                            for (name, binding) in &bindings {
-                                match binding {
-                                    PatternBinding::Single(sexpr) => {
-                                        ct_env.insert(
-                                            name.clone(),
-                                            CompileTimeValue::Syntax(sexpr.clone()),
-                                        );
-                                    }
-                                    PatternBinding::List(sexprs) => {
-                                        let vals = sexprs
-                                            .iter()
-                                            .map(|s| CompileTimeValue::Syntax(s.clone()))
-                                            .collect();
-                                        ct_env.insert(name.clone(), CompileTimeValue::List(vals));
-                                    }
-                                }
-                            }
+                            let ct_env: HashMap<String, CompileTimeValue> = bindings
+                                .iter()
+                                .map(|(name, binding)| {
+                                    (name.clone(), compile_time_binding(binding))
+                                })
+                                .collect();
 
                             // Evaluate guard if present
                             let guard_result = if let Some(guard) = &clause.guard {
@@ -707,6 +703,16 @@ pub(crate) fn expand_macros(expr: SExpr, macros: &CollectedMacros, depth: usize)
         }
         // Pass through other forms
         other => other,
+    }
+}
+
+/// A pattern binding as `syntax-case` transformers see it: syntax, or a (nested) list.
+pub(crate) fn compile_time_binding(binding: &PatternBinding) -> CompileTimeValue {
+    match binding {
+        PatternBinding::Single(sexpr) => CompileTimeValue::Syntax(sexpr.clone()),
+        PatternBinding::List(values) => {
+            CompileTimeValue::List(values.iter().map(compile_time_binding).collect())
+        }
     }
 }
 
@@ -1159,30 +1165,30 @@ pub(crate) fn match_pattern_impl(
                         }
                     }
 
-                    // Match the repeated elements in the middle
+                    // Match each repeated item on its own, then gather what each
+                    // variable captured: one binding per item, nested as deeply as
+                    // the ellipses the variable sits under.
                     let repeated_items = &items[before.len()..after_start];
-
-                    // Collect bindings from repeated pattern
-                    // We need to match each repeated item and collect all the bindings
-                    match repeated.as_ref() {
-                        Pattern::Variable(var_name) => {
-                            // Simple case: pattern variable matches each item
-                            let values: Vec<SExpr> = repeated_items.to_vec();
-                            bindings.insert(var_name.clone(), PatternBinding::List(values));
-                            true
+                    let mut ranks = HashMap::new();
+                    pattern_ranks(repeated, 0, &mut ranks);
+                    // Zero items still bind every variable, to an empty list.
+                    let mut captures: HashMap<String, Vec<PatternBinding>> =
+                        ranks.into_keys().map(|name| (name, Vec::new())).collect();
+                    for item in repeated_items {
+                        let mut item_bindings = HashMap::new();
+                        if !match_pattern_impl(repeated, item, literals, &mut item_bindings) {
+                            return false;
                         }
-                        _ => {
-                            // Complex pattern - match each item and collect bindings
-                            // For now, only support simple variable patterns in ellipsis
-                            // A full implementation would need to collect nested bindings
-                            for item in repeated_items {
-                                if !match_pattern_impl(repeated, item, literals, bindings) {
-                                    return false;
-                                }
-                            }
-                            true
+                        for (name, binding) in item_bindings {
+                            captures.entry(name).or_default().push(binding);
                         }
                     }
+                    bindings.extend(
+                        captures
+                            .into_iter()
+                            .map(|(name, values)| (name, PatternBinding::List(values))),
+                    );
+                    true
                 }
                 _ => false,
             }
@@ -1190,28 +1196,91 @@ pub(crate) fn match_pattern_impl(
     }
 }
 
+/// The ellipsis rank of each variable in a pattern: how many `...` it sits under.
+pub(crate) fn pattern_ranks(pattern: &Pattern, depth: usize, ranks: &mut HashMap<String, usize>) {
+    match pattern {
+        Pattern::Variable(name) => {
+            ranks.insert(name.clone(), depth);
+        }
+        Pattern::Literal(_) | Pattern::Wildcard => {}
+        Pattern::List(patterns) => {
+            for p in patterns {
+                pattern_ranks(p, depth, ranks);
+            }
+        }
+        Pattern::ListWithEllipsis {
+            before,
+            repeated,
+            after,
+        } => {
+            for p in before.iter().chain(after) {
+                pattern_ranks(p, depth, ranks);
+            }
+            pattern_ranks(repeated, depth + 1, ranks);
+        }
+    }
+}
+
+/// Check that a template uses each pattern variable under enough ellipses, and that
+/// each of its ellipses has a variable to repeat. `depth` is how many it is under.
+pub(crate) fn check_template_ranks(
+    template: &Template,
+    ranks: &HashMap<String, usize>,
+    depth: usize,
+) -> Result<(), String> {
+    match template {
+        Template::Variable(name) if ranks.get(name).is_some_and(|rank| *rank > depth) => Err(
+            format!("pattern variable '{name}' requires more template ellipses"),
+        ),
+        Template::Variable(_) | Template::Symbol(_) | Template::Atom(_) => Ok(()),
+        Template::List(templates) => templates
+            .iter()
+            .try_for_each(|t| check_template_ranks(t, ranks, depth)),
+        Template::Ellipsis(inner) => {
+            let mut names = Vec::new();
+            template_variables(inner, &mut names);
+            if !names
+                .iter()
+                .any(|name| ranks.get(*name).is_some_and(|rank| *rank > depth))
+            {
+                return Err("template ellipsis needs a repeated pattern variable".to_string());
+            }
+            check_template_ranks(inner, ranks, depth + 1)
+        }
+    }
+}
+
+/// The pattern variables a template mentions, at any depth.
+pub(crate) fn template_variables<'a>(template: &'a Template, names: &mut Vec<&'a str>) {
+    match template {
+        Template::Variable(name) => names.push(name),
+        Template::Symbol(_) | Template::Atom(_) => {}
+        Template::List(templates) => {
+            for t in templates {
+                template_variables(t, names);
+            }
+        }
+        Template::Ellipsis(inner) => template_variables(inner, names),
+    }
+}
+
 /// Expand a template with bindings
 pub(crate) fn expand_template(
     template: &Template,
-    bindings: &HashMap<String, PatternBinding>,
+    bindings: &HashMap<&str, &PatternBinding>,
     span: &Span,
     macro_scope: ScopeId,
 ) -> SExpr {
     match template {
         Template::Variable(name) => {
-            match bindings.get(name) {
+            match bindings.get(name.as_str()) {
                 Some(PatternBinding::Single(expr)) => {
                     // Keep original scopes (from call site)
                     expr.clone()
                 }
-                Some(PatternBinding::List(exprs)) => {
-                    // This shouldn't happen in non-ellipsis context
-                    // Return first element or error
-                    if let Some(first) = exprs.first() {
-                        first.clone()
-                    } else {
-                        SExpr::List(vec![], span.clone())
-                    }
+                Some(PatternBinding::List(_)) => {
+                    // `check_template_ranks` rejected such a rule when it was defined
+                    panic!("Pattern variable '{name}' requires more template ellipses");
                 }
                 None => {
                     // Unbound variable - treat as symbol with macro scope
@@ -1250,81 +1319,51 @@ pub(crate) fn expand_template(
     }
 }
 
-/// Expand an ellipsis template, returning multiple S-expressions
+/// Expand an ellipsis template, returning multiple S-expressions.
+///
+/// The variables in it that are still bound to lists step together, one element per
+/// copy; an element that is itself a list is left for an ellipsis further in. The
+/// other variables are the same in every copy.
 pub(crate) fn expand_ellipsis_template(
     template: &Template,
-    bindings: &HashMap<String, PatternBinding>,
+    bindings: &HashMap<&str, &PatternBinding>,
     span: &Span,
     macro_scope: ScopeId,
 ) -> Vec<SExpr> {
-    // Find how many iterations we need by checking list bindings
-    let count = find_ellipsis_count(template, bindings);
+    let mut names = Vec::new();
+    template_variables(template, &mut names);
+
+    let mut copy_bindings: HashMap<&str, &PatternBinding> = HashMap::new();
+    let mut repeated: Vec<(&str, &[PatternBinding])> = Vec::new();
+    for name in names {
+        match bindings.get(name).copied() {
+            Some(PatternBinding::List(values)) => repeated.push((name, values)),
+            Some(single) => {
+                copy_bindings.insert(name, single);
+            }
+            None => {}
+        }
+    }
+
+    let count = repeated.first().map_or(0, |(_, values)| values.len());
+    if let Some((name, values)) = repeated.iter().find(|(_, values)| values.len() != count) {
+        panic!(
+            "Macro template has inconsistent ellipsis lengths: '{}' matched {} and '{}' matched {}",
+            repeated[0].0,
+            count,
+            name,
+            values.len()
+        );
+    }
 
     (0..count)
-        .map(|i| expand_template_at_index(template, bindings, span, macro_scope, i))
-        .collect()
-}
-
-/// Find the number of elements in ellipsis bindings
-pub(crate) fn find_ellipsis_count(
-    template: &Template,
-    bindings: &HashMap<String, PatternBinding>,
-) -> usize {
-    match template {
-        Template::Variable(name) => match bindings.get(name) {
-            Some(PatternBinding::List(items)) => items.len(),
-            _ => 0,
-        },
-        Template::List(templates) => {
-            // Find the first list binding
-            for t in templates {
-                let count = find_ellipsis_count(t, bindings);
-                if count > 0 {
-                    return count;
-                }
+        .map(|i| {
+            for (name, values) in &repeated {
+                copy_bindings.insert(name, &values[i]);
             }
-            0
-        }
-        _ => 0,
-    }
-}
-
-/// Expand a template at a specific ellipsis index
-pub(crate) fn expand_template_at_index(
-    template: &Template,
-    bindings: &HashMap<String, PatternBinding>,
-    span: &Span,
-    macro_scope: ScopeId,
-    index: usize,
-) -> SExpr {
-    match template {
-        Template::Variable(name) => match bindings.get(name) {
-            Some(PatternBinding::List(items)) => items
-                .get(index)
-                .cloned()
-                .unwrap_or_else(|| SExpr::List(vec![], span.clone())),
-            Some(PatternBinding::Single(expr)) => expr.clone(),
-            None => SExpr::Sym(name.clone(), span.with_scope(macro_scope)),
-        },
-        Template::Symbol(name) => SExpr::Sym(name.clone(), span.with_scope(macro_scope)),
-        Template::Atom(sexpr) => add_scope_to_sexpr(sexpr, macro_scope),
-        Template::List(templates) => {
-            let items: Vec<_> = templates
-                .iter()
-                .map(|t| match t {
-                    Template::Ellipsis(inner) => {
-                        // Nested ellipsis - expand at this index
-                        expand_template_at_index(inner, bindings, span, macro_scope, index)
-                    }
-                    _ => expand_template_at_index(t, bindings, span, macro_scope, index),
-                })
-                .collect();
-            SExpr::List(items, span.with_scope(macro_scope))
-        }
-        Template::Ellipsis(inner) => {
-            expand_template_at_index(inner, bindings, span, macro_scope, index)
-        }
-    }
+            expand_template(template, &copy_bindings, span, macro_scope)
+        })
+        .collect()
 }
 
 /// Add a scope to an S-expression

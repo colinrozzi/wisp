@@ -77,6 +77,11 @@ With `syntax-rules`, macros use declarative pattern matching:
 | `(t1 t2 ...)` | List with each sub-template expanded |
 | `(t ...)` | Repeated for each match of the ellipsis pattern |
 
+Ellipses nest: `((name val) ...) ...` keeps each group's captures together. Variables
+repeated by one ellipsis must have matched the same number of elements, and one captured
+outside a group is the same in every copy. A rule whose template uses a variable under too
+few ellipses, or repeats something with no repeated variable in it, is rejected.
+
 ### Data Structures
 
 ```rust
@@ -129,8 +134,8 @@ enum Template {
 enum Binding {
     /// Single value
     Single(SExpr),
-    /// List of values (from ellipsis match)
-    List(Vec<SExpr>),
+    /// One binding per element an ellipsis matched; nested ellipses nest the lists
+    List(Vec<Binding>),
 }
 ```
 
@@ -217,7 +222,7 @@ enum Binding {
 - [x] Simple single-pattern macros
 - [x] Multiple-pattern macros
 - [x] Ellipsis patterns and templates
-- [ ] Nested ellipsis (future work)
+- [x] Nested ellipsis (`tests/syntax_rules.rs`)
 - [x] Literal keywords
 - [x] Hygiene with syntax-rules
 

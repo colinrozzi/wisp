@@ -1576,11 +1576,12 @@ pub(crate) enum Template {
     Ellipsis(Box<Template>),
 }
 
-/// Binding from pattern matching - either single value or list (from ellipsis)
+/// Binding from pattern matching: a single value, or one binding per element an
+/// ellipsis matched (themselves lists, for a variable under several ellipses)
 #[derive(Debug, Clone)]
 pub(crate) enum PatternBinding {
     Single(SExpr),
-    List(Vec<SExpr>),
+    List(Vec<PatternBinding>),
 }
 
 /// A single syntax-rules rule (pattern -> template)

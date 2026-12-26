@@ -126,7 +126,7 @@ Added `define-syntax` with `syntax-rules` for Scheme-style pattern matching macr
 - `define-syntax` for defining pattern-matching macros
 - `syntax-rules` with literal keywords
 - Pattern variables that bind to matched expressions
-- Ellipsis (`...`) for matching zero or more elements
+- Ellipsis (`...`) for matching zero or more elements, including nested ellipses
 - Multiple patterns tried in order
 - Full hygiene integration
 
@@ -378,7 +378,6 @@ Potential Phase 6+ enhancements:
 - Custom syntax classes
 - `datum->syntax` for controlled hygiene breaking
 - Reader macros for custom syntax
-- Nested ellipsis support in syntax-rules
 - Module system with macro imports/exports
 
 ---
