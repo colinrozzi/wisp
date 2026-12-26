@@ -11,7 +11,9 @@
 
   ; ── the two actors ────────────────────────────────────────────────────
   ; ntwk's node/manifest.toml and ntwk-tickets' core/manifest.toml, with their blanks: PACKAGES
-  ; the folder their wasms are in, and STORE where the node keeps its events, both full paths.
+  ; the folder their wasms are in, STORE where the node keeps its events, both full paths, and
+  ; CORE the core's id. The core signs with your key, so only this actor may call it, and only
+  ; the core the node: `callers` says so.
   (define node-manifest "inline:
 name = \"ntwk-node\"
 version = \"0.1.0\"
@@ -21,6 +23,9 @@ type = \"self\"
 [[handler]]
 type = \"filesystem\"
 path = \"STORE\"
+[[handler]]
+type = \"rpc\"
+callers = [\"CORE\"]
 [[handler]]
 type = \"message-server\"
 ")
@@ -33,6 +38,7 @@ package = \"PACKAGES/tickets-core.wasm\"
 type = \"self\"
 [[handler]]
 type = \"rpc\"
+callers = [\"spawner\"]
 [[handler]]
 type = \"tcp\"
 allowed_listen = [\"127.0.0.1:0\"]
@@ -75,8 +81,8 @@ type = \"message-server\"
     (begin
       (stop-left-over)
       (fs-mkdir "node")   ; an error if it's there already, which is fine
-      (let (node (spawn (fill (fill node-manifest "PACKAGES" packages) "STORE" (string-append home "/node"))))
-        (let (core (spawn (fill core-manifest "PACKAGES" packages)))
+      (let (core (spawn (fill core-manifest "PACKAGES" packages)))
+        (let (node (spawn (fill (fill (fill node-manifest "PACKAGES" packages) "STORE" (string-append home "/node")) "CORE" core)))
           (begin
             (need "setting up tickets-core" (call core "ntwk:tickets/peers.setup" node "127.0.0.1:0"))
             (map (lambda (peer) (need "adding a peer" (call core "ntwk:tickets/peers.add-peer" peer))) peers)

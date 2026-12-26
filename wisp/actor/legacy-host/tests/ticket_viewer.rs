@@ -152,7 +152,7 @@ impl Viewer {
         page
     }
 
-    /// The node and core it says it started
+    /// The core and node it says it started
     fn children(&self) -> Vec<String> {
         let ids = std::fs::read_to_string(self.home.join("children")).unwrap();
         ids.lines().map(String::from).collect()
@@ -244,7 +244,13 @@ fn shows_projects_tickets_and_what_happened_to_one(viewer: Viewer) {
     let before = viewer.children();
     assert_eq!(before.len(), 2);
     viewer.cli(&["new", "killer"]);
-    viewer.cli(&["eval", "killer", &format!("(stop-actor \"{}\")", before[1])]);
+    // The core signs with the user's key: only the viewer may call it, and only it the node
+    for id in &before {
+        let call = format!("(call \"{id}\" \"ntwk:tickets/core.projects\")");
+        let said = viewer.cli(&["eval", "killer", &call]);
+        assert!(said.contains("rpc refused"), "{said}");
+    }
+    viewer.cli(&["eval", "killer", &format!("(stop-actor \"{}\")", before[0])]);
     let deadline = Instant::now() + Duration::from_secs(180);
     while viewer.children().len() != 2 || viewer.children() == before {
         assert!(Instant::now() < deadline, "{}", viewer.cli(&["services"]));

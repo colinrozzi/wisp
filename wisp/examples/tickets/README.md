@@ -42,9 +42,8 @@ theater-repl -p 7811 --config config.toml serve
 Then open http://127.0.0.1:7810/. In `manifest.toml`, `listen` is where it serves and `peer` the core it
 syncs with (`127.0.0.1:7802`; `$NTWK_PEERS/tickets` lists the ones that are up). Its core signs in to
 the peer as you, with the key `ntwk-me`; nothing here writes an event with it. **There is no login:**
-whoever can reach the address can read every ticket, so keep it on 127.0.0.1. Nor is its core
-guarded from the daemon's other actors: any of them may call it, and it signs with your key. That is the other
-reason for a daemon of its own.
+whoever can reach the address can read every ticket, so keep it on 127.0.0.1. Its core signs
+with your key, so it takes calls from the viewer only.
 
 When its node or core ends, so does the viewer, and the daemon starts all three again. With no peer up it
 still serves, from what its node has kept (nothing, the first time), and tries the peer again every 5 seconds.

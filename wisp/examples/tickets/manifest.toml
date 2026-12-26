@@ -19,9 +19,9 @@ type = "self"
 type = "filesystem"
 path = "HOME"
 
-# It asks its core, and its core asks its node: a sibling, so the node has to take calls from
-# any actor, and it may only be given a rule this actor has. This one exports nothing to call
-# but Theater's callbacks (a bundle built with --manifest has no evaluate).
+# It asks its core, and its core asks its node. Each of those says who may call it (core.wisp), but
+# a child may only narrow this actor's rule, so this one's has to be the widest. It exports nothing
+# to call but Theater's callbacks (a bundle built with --manifest has no evaluate).
 [[handler]]
 type = "rpc"
 callers = ["any"]
