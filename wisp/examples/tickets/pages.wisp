@@ -11,15 +11,15 @@
   ; With contracts, so that `theater-repl bundle --compile` can compile it (README.md)
   (provide proj tick note proj.id tick.id tick.project
     (contract-out
-      (escape (-> string string))
-      (projects-page (-> (list proj) (list tick) string))
-      (project-page (-> proj (list tick) string string))
-      (ticket-page (-> tick proj (list note) (list tick) string))
-      (message-page (-> string string string))))
+      (escape fn<string -> string>)
+      (projects-page fn<list<proj> list<tick> -> string>)
+      (project-page fn<proj list<tick> string -> string>)
+      (ticket-page fn<tick proj list<note> list<tick> -> string>)
+      (message-page fn<string string -> string>)))
 
   ; Of ntwk:tickets/core's project, ticket and change, what the pages show (core.wisp fills
   ; them in). Their counts are u32, which a record here can't hold, so these are s32.
-  (record proj (id string) (name string) (members (list string)) (tickets s32))
+  (record proj (id string) (name string) (members list<string>) (tickets s32))
   (record tick (id string) (project string) (parent string) (title string) (body string)
                (reporter string) (assignee string) (status string) (comments s32) (links s32))
   ; kind: status, assign, comment or link
@@ -63,8 +63,7 @@ nav a[aria-current] { color: inherit; font-weight: 600; text-decoration: none; }
 .status { font-size: .8rem; border: 1px solid; border-radius: 1rem; padding: .05rem .5rem; white-space: nowrap; }
 .open { color: light-dark(#1d4ed8, #93b4ff); } .in-progress { color: light-dark(#92400e, #fbbf24); }
 .done { color: light-dark(#166534, #6ee7a0); } .closed { color: var(--dim); }
-.text { white-space: pre-wrap; overflow-wrap: anywhere; margin: .25rem 0; }
-")
+.text { white-space: pre-wrap; overflow-wrap: anywhere; margin: .25rem 0; }")
   ; title is text; body is HTML
   (define page (lambda (title body)
     (string-append

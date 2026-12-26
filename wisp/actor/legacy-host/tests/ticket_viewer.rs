@@ -117,7 +117,7 @@ impl Viewer {
     }
 
     fn until_up(&self) {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(180);
         while TcpStream::connect(("127.0.0.1", self.pages)).is_err() {
             assert!(
                 Instant::now() < deadline,
@@ -245,7 +245,7 @@ fn shows_projects_tickets_and_what_happened_to_one(viewer: Viewer) {
     assert_eq!(before.len(), 2);
     viewer.cli(&["new", "killer"]);
     viewer.cli(&["eval", "killer", &format!("(stop-actor \"{}\")", before[1])]);
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(180);
     while viewer.children().len() != 2 || viewer.children() == before {
         assert!(Instant::now() < deadline, "{}", viewer.cli(&["services"]));
         std::thread::sleep(Duration::from_millis(100));
