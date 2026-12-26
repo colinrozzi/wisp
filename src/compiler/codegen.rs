@@ -112,8 +112,8 @@ pub(crate) fn gen_expr(
             let cond_ty = gen_expr(
                 cond, out, indent, env, signatures, globals, records, variants, false,
             );
-            if cond_ty != Type::S32 {
-                panic!("if condition must be s32");
+            if !matches!(cond_ty, Type::S32 | Type::Bool) {
+                panic!("if condition must be s32 or bool");
             }
             let result_ty = expr_type(then_branch, env, signatures, globals, records, variants);
             let branch_drops = rc_branch_drops(&[then_branch, else_branch], &[&[], &[]]);
@@ -281,12 +281,18 @@ pub(crate) fn gen_expr(
                 out.push_str(&format!("{}local.get {}\n", pad, value_local));
             } else {
                 // Normal instructions - emit args then instruction
-                for arg in args {
-                    gen_expr(
-                        arg, out, indent, env, signatures, globals, records, variants, false,
-                    );
-                }
+                let arg_tys: Vec<Type> = args
+                    .iter()
+                    .map(|arg| {
+                        gen_expr(
+                            arg, out, indent, env, signatures, globals, records, variants, false,
+                        )
+                    })
+                    .collect();
                 out.push_str(&format!("{}{}\n", pad, name));
+                if let Some(info) = lookup_wasm_instr_for(name, &arg_tys) {
+                    return info.result;
+                }
             }
             instr_info.result
         }
@@ -2884,6 +2890,11 @@ pub(crate) fn value_to_sexpr(value: &InlineValue, span: &Span) -> SExpr {
         InlineValue::S64(n) => SExpr::Int {
             value: *n,
             ty: Type::S64,
+            span: span.clone(),
+        },
+        InlineValue::Int { value, ty } => SExpr::Int {
+            value: *value,
+            ty: ty.clone(),
             span: span.clone(),
         },
         InlineValue::F32(n) => SExpr::Float {
