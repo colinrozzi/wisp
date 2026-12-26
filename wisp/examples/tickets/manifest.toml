@@ -1,0 +1,60 @@
+# What the ticket viewer runs with, as a service of a theater-repl daemon (README.md). Fill in
+# HOME, a folder of its own (a full path; the daemon's filesystem root holds it), and PACKAGES,
+# the folder with ntwk-tickets' tickets-core.wasm and ntwk-node.wasm.
+name = "tickets-viewer"
+version = "0.1.0"
+package = "tickets-viewer.wasm"
+initial_state = """
+start tickets/start.wisp
+arg listen 127.0.0.1:7810
+arg home HOME
+arg packages PACKAGES
+arg peer 127.0.0.1:7802"""
+
+[[handler]]
+type = "self"
+
+# its node's store, and its children's ids
+[[handler]]
+type = "filesystem"
+path = "HOME"
+
+# It asks its core, and its core asks its node: a sibling, so the node has to take calls from
+# any actor, and it may only be given a rule this actor has. This one exports nothing to call
+# but Theater's callbacks (a bundle built with --manifest has no evaluate).
+[[handler]]
+type = "rpc"
+callers = ["any"]
+
+# to spawn the two, and stop them
+[[handler]]
+type = "runtime"
+
+# to end when one of them does
+[[handler]]
+type = "lifecycle"
+
+# the pages, and its core's peers
+[[handler]]
+type = "tcp"
+
+[[handler]]
+type = "timer"
+
+# its core's: your key, to sync as you, and nonces
+[[handler]]
+type = "keys"
+keys = ["ntwk-me"]
+
+[[handler]]
+type = "random"
+
+# its core's: the node's watch
+[[handler]]
+type = "message-server"
+
+# mutate, and not only children: when it is started again it stops the node and core the one
+# before it left running, and those are not its own children
+[permission_policy.runtime]
+type = "restrict"
+config = { mutate = true }
