@@ -1,5 +1,0 @@
-package example:wisp;
-
-world wisp {
-  export emit-wasm: func() -> list<s32>;
-}
