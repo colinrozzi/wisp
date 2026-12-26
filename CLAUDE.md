@@ -35,6 +35,8 @@ New Hampshire, the Granite State.)
 - `wisp/actor/` — the Wisp Theater actor (`actor.wisp` → `actor.wasm`, which
   `(include)`s `wisp/interpreter/evaluator.wisp`) and the `theater-repl` daemon
   (`wisp/actor/legacy-host/`, crate `wisp-interpreter-actor`, its own workspace).
+- `wisp/std/`, `wisp/examples/` — Wisp's standard library (built into the daemon) and
+  example services.
 - `crates/`, `wisp-actor/` — legacy/experimental, excluded from the workspace.
 
 ### Pack Packages (Not WASM Components)

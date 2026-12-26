@@ -121,7 +121,7 @@ the host filesystem. The host registers `resolve-path` and `read-source` through
 Theater's import registry, so their responses are recorded and replayable.
 
 The standard library (`wisp/std/*.wisp`) is compiled into the binary and added to
-every bundle as `std/list.wisp`, `std/str.wisp` and `std/result.wisp`; an entry
+every bundle as `std/list.wisp`, `std/str.wisp`, `std/result.wisp` and `std/http.wisp`; an entry
 for the same path in `sources.json` or `--bundle` replaces it.
 
 `(require NAME "path")` and `(reload NAME)` read the filesystem capability first

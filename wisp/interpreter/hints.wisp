@@ -26,6 +26,8 @@
       "it is in the standard library: (require str \"std/str.wisp\")")
     ((word-of? name " is-some is-none opt-or is-ok is-err res-or res-or-else err-or ")
       "it is in the standard library: (require result \"std/result.wisp\")")
+    ((word-of? name " http-server http-server-with http-connection http-data http-closed http-tick http-request http-parse http-method http-path http-query http-headers http-header http-body http-reply http-text http-redirect http-with-header http-render ")
+      "it is in the standard library: (require http \"std/http.wisp\")")
     ((word-of? name " print println display displayln newline write printf format ")
       "the REPL shows each input's value, and (log \"text\") writes to the actor's log")
     ((word-of? name " set! setq setf ")
