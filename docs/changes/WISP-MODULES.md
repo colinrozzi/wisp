@@ -133,7 +133,7 @@ load-once + cycle detection; REPL-and-top-level-file as a module; the prelude as
 module.
 
 **Layered later (hang off the v1 core without rebuilding it):** the `only-in` /
-`prefix-in` (both done) / `rename-in` / `except-in` algebra; `provide` of macros (proposed in
+`prefix-in` (both done) / `rename-in` / `except-in` algebra; `provide` of macros (done,
 [WISP-MACRO-EXPORTS.md](../proposals/WISP-MACRO-EXPORTS.md)); re-export; submodules; versioning + fetch/registry (how
 a library's *source* reaches the bundle in the first place — the separate "distribution
 layer").
@@ -152,9 +152,9 @@ layer").
    write `/`.
 3. **Locating a module's source — by name → bundle path** (like `include`
    resolution), not an explicit file path, so programs don't hardcode file layout.
-4. **Macros across modules — deferred.** v1 provides functions/values only; `provide`
-   of a macro waits for Wisp's macro/phase story to get its own design pass, now proposed
-   in [WISP-MACRO-EXPORTS.md](../proposals/WISP-MACRO-EXPORTS.md).
+4. **Macros across modules — deferred from v1, then built (2026-12-26).** `provide` and
+   `require` take `define-syntax` macros by name; the design is
+   [WISP-MACRO-EXPORTS.md](../proposals/WISP-MACRO-EXPORTS.md).
 
 ## Implementation plan (grounded in the interpreter)
 
@@ -212,7 +212,7 @@ untouched and make `$bindings` hold the *current* module's env, backed by a regi
   - Compiled modules (`wisp_emit.rs`) take the same sets and refuse the same clashes; a
     clash there used to compile, with the later require winning.
 - **Later layers** (separate bricks, no core rebuild): `rename-in`/`except-in`;
-  `provide` of macros; re-export; the distribution layer
+  re-export; the distribution layer
   (how a library's source reaches the bundle: fetch/registry/versioning).
 - **C — `(provide (contract-out (name contract) ...))`. DONE (M0 of
   WISP-COMPILER.md; `wisp/interpreter/contracts.wisp`).** A contracted name is

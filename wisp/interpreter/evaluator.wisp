@@ -43,14 +43,14 @@
 
 (fn lookup ((name string) (env (list binding))) value
   (let (local (lookup-local name env (i32.sub (list-len env) 1)))
-    (if (failed? local)
-      (let (root (global.get $bindings))
-        (let (found (lookup-local name root (i32.sub (list-len root) 1)))
-          (if (failed? found)
-            (if (if (builtin? name) 1 (if (collection-builtin? name) 1 (if (string-primitive? name) 1 (if (numeric-primitive? name) 1 (if (container-builtin? name) 1 (host-builtin? name)))))) (builtin name)
-              (if (string=? name "nil") (nil) (unbound-symbol name)))
-            found)))
-      local)))
+    (if (failed? local) (lookup-root name (global.get $bindings)) local)))
+; NAME in a module's bindings ROOT, or the builtin of that name.
+(fn lookup-root ((name string) (root (list binding))) value
+  (let (found (lookup-local name root (i32.sub (list-len root) 1)))
+    (if (failed? found)
+      (if (if (builtin? name) 1 (if (collection-builtin? name) 1 (if (string-primitive? name) 1 (if (numeric-primitive? name) 1 (if (container-builtin? name) 1 (host-builtin? name)))))) (builtin name)
+        (if (string=? name "nil") (nil) (unbound-symbol name)))
+      found)))
 
 ; Concatenate environments (syntax-rules merges match bindings with it). Lexical
 ; environments need no defensive copy: list-push leaves its argument unchanged
@@ -100,7 +100,7 @@
         (value-case expr
           ((integer-literal n) (placed (resolve-integer n expected) env))
           ((symbol name) (placed (lookup name env) env))
-          ((identifier name key) (placed (lookup-identifier name key env) env))
+          ((identifier name key home) (placed (lookup-identifier name key home env) env))
           ((sequence items)
             (if (i32.eq (list-len items) 0) expr
               (eval-form items env depth top expected)))
@@ -127,7 +127,7 @@
             (if (string=? name "lambda") (placed (eval-lambda items env) env)
               (if (string=? name "let") (eval-let items env depth expected)
                 (if (string=? name "begin") (eval-body-expected items 1 env depth top (nil) expected)
-                  (if (logic-form? name env) (eval-logic-form name items env depth expected)
+                  (if (logic-form? (list-get items 0) env) (eval-logic-form name items env depth expected)
                     (eval-declaration-or-call name items env depth top expected)))))))))
     (eval-call items env depth expected)))
 
@@ -166,12 +166,19 @@
 ; operand, and their last operand (or the chosen cond body) is a tail position,
 ; so it carries depth unchanged. and/or return the deciding value itself.
 ; As in Scheme they are keywords a binding can shadow: code that defines its own
-; and (say an (fn and ...) over i64.and) keeps calling it.
-(fn logic-form? ((name string) (env (list binding))) s32
-  (if (i32.or (string=? name "and") (i32.or (string=? name "or") (string=? name "cond")))
-    (i32.and (failed? (lookup-local name env (i32.sub (list-len env) 1)))
-      (failed? (lookup-local name (global.get $bindings) (i32.sub (list-len (global.get $bindings)) 1))))
-    0))
+; and (say an (fn and ...) over i64.and) keeps calling it. For a name a macro introduced,
+; that is a binding the macro made or its own module's, not one of the macro's user.
+(fn logic-form? ((head value) (env (list binding))) s32
+  (let (name (symbol-name head))
+    (if (i32.or (string=? name "and") (i32.or (string=? name "or") (string=? name "cond")))
+      (value-case head
+        ((identifier id-name key home)
+          (i32.and (i32.and (unbound-in? key env) (unbound-in? key (global.get $bindings)))
+            (unbound-in? name (module-bindings home))))
+        (else (i32.and (unbound-in? name env) (unbound-in? name (global.get $bindings)))))
+      0)))
+(fn unbound-in? ((name string) (env (list binding))) s32
+  (failed? (lookup-local name env (i32.sub (list-len env) 1))))
 
 (fn eval-logic-form ((name string) (items (list value)) (env (list binding)) (depth s32) (expected string)) value
   (if (string=? name "cond") (eval-cond items 1 env depth expected)
@@ -326,15 +333,17 @@
     (bind-args params args (i32.add index 1)
       (list-push env (binding (binding-key (list-get params index)) (list-get args index))))))
 
-; Introduced free identifiers resolve at top level or through the selected trait
-; dictionary. Ordinary caller locals cannot capture these references.
-(fn lookup-identifier ((name string) (key string) (env (list binding))) value
+; Introduced free identifiers resolve at the top level of the macro's own module, HOME,
+; or through the selected trait dictionary. Neither the caller's locals nor its module's
+; names can capture these references. A top-level name the expansion itself defined is
+; under its key in the module that used the macro.
+(fn lookup-identifier ((name string) (key string) (home string) (env (list binding))) value
   (let (local (lookup-local key env (i32.sub (list-len env) 1)))
     (if (failed? local)
       (let (root (lookup-local key (global.get $bindings) (i32.sub (list-len (global.get $bindings)) 1)))
         (if (failed? root)
           (let (method (lookup-local (string-append " trait:" name) env (i32.sub (list-len env) 1)))
-            (if (failed? method) (lookup name (list-new binding)) method)) root))
+            (if (failed? method) (lookup-root name (module-bindings home)) method)) root))
       local)))
 
 (fn eval-call ((items (list value)) (env (list binding)) (depth s32) (expected string)) value
@@ -413,6 +422,7 @@
       (register-mount-spec)
       (global.set $session-globals (list-new global-binding))
       (global.set $session-macros (list-new binding))
+      (global.set $macro-home "")
       (global.set $traits (list-new trait-definition))
       (global.set $instances (list-new trait-implementation))
       (global.set $declared-by (list-new binding))
@@ -450,9 +460,5 @@
       (let (forms (expand-source source base 0))
         (utf8-safe
           (value-case forms
-            ((sequence items)
-              (let (expanded (prepare-macros items))
-                (value-case expanded
-                  ((sequence ready) (show (finish-evaluation (eval-body ready 0 (list-new binding) 0 1 (nil)))))
-                  (else (show (finish-evaluation expanded))))))
+            ((sequence items) (show (finish-evaluation (eval-program items 0 0))))
             (else (show (finish-evaluation forms)))))))))

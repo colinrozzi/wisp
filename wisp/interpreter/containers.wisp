@@ -71,7 +71,7 @@
         ((u16-value n) (finish-hash (mix-hash (hash-start 6) n)))
         ((text s) (finish-hash (hash-bytes s 0 (hash-start 7))))
         ((symbol s) (finish-hash (hash-bytes s 0 (hash-start 8))))
-        ((identifier s key) (finish-hash (hash-bytes s 0 (hash-start 8))))
+        ((identifier s key home) (finish-hash (hash-bytes s 0 (hash-start 8))))
         ((boolean b) (finish-hash (mix-hash (hash-start 9) b)))
         ((sequence items) (hash-items items 0 (hash-start 10) d))
         ((typed-list element items) (hash-items items 0 (hash-start 11) d))
@@ -91,7 +91,7 @@
 (fn same-name? ((a value) (b value)) s32
   (value-case b
     ((symbol s) (string=? s (symbol-name a)))
-    ((identifier s key) (string=? s (symbol-name a)))
+    ((identifier s key home) (string=? s (symbol-name a)))
     (else 0)))
 (fn items-equal ((a (list value)) (b (list value)) (i s32) (depth s32)) s32
   (if (i32.ne (list-len a) (list-len b)) 0
@@ -113,7 +113,7 @@
         ((double n) (value-case b ((double m) (f64.eq n m)) (else 0)))
         ((text s) (value-case b ((text t) (string=? s t)) (else 0)))
         ((symbol s) (same-name? a b))
-        ((identifier s key) (same-name? a b))
+        ((identifier s key home) (same-name? a b))
         ((sequence items) (value-case b ((sequence other) (items-equal items other 0 d)) (else 0)))
         ((typed-list element items)
           (value-case b

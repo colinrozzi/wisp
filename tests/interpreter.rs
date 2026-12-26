@@ -2231,3 +2231,217 @@ fn test_interpreter_errors_name_typed_functions_and_modules() {
         eval(&mut s, source, expected);
     }
 }
+
+// ---- macros and modules (docs/proposals/WISP-MACRO-EXPORTS.md) --------------
+
+/// A macro belongs to the module that declares it: a module can declare and use its own,
+/// before or after the use, and neither the session nor another module sees it.
+#[test]
+fn test_interpreter_module_macros_are_private() {
+    let mut s = session();
+    eval(
+        &mut s,
+        "(module m (provide six dbl) (define six (twice 3)) (define-syntax twice (syntax-rules () ((_ x) (+ x x)))) (defmacro inc (x) `(+ ,x 1)) (define dbl (lambda (x) (inc (twice x)))))",
+        "()",
+    );
+    eval(&mut s, "(require m) (list six (dbl 5))", "(6 11)");
+    eval(&mut s, "(twice 3)", "error: unbound symbol: twice");
+    // The session's own macros stop at a module's edge, both ways.
+    eval(&mut s, "(defmacro here (x) `(+ ,x 1))", "()");
+    eval(&mut s, "(here 1)", "2");
+    eval(
+        &mut s,
+        "(module n (define y (here 1)))",
+        "error: in (define y ...): unbound symbol: here",
+    );
+    // Procedural macros too, and a macro may use another.
+    eval(
+        &mut s,
+        "(module p (provide n) (define-syntax add (syntax-case-lambda (stx) ((_ a b) #'(plus a b)))) (define-syntax plus (syntax-rules () ((_ a b) (+ a b)))) (define n (add 1 2))) (require p) n",
+        "3",
+    );
+}
+
+/// Each form is expanded just before it is evaluated, so a require brings macros to the
+/// forms after it, in a module, a file or one line of input.
+#[test]
+fn test_interpreter_expands_form_by_form() {
+    let mut s = session();
+    eval(
+        &mut s,
+        "(module check (provide check) (define-syntax check (syntax-rules () ((_ e) (if e 1 0)))))",
+        "()",
+    );
+    eval(&mut s, "(require check) (check (> 2 1))", "1");
+    eval(
+        &mut s,
+        "(module app (provide test) (require (prefix-in c/ check)) (define test (lambda (x) (c/check (> x 0))))) (require app) (list (test 5) (test -5))",
+        "(1 0)",
+    );
+    // An expansion failure keeps what ran before it, as an evaluation failure does, and a
+    // bad declaration is refused before anything runs.
+    eval(&mut s, "(define marker 1)", "1");
+    eval(
+        &mut s,
+        "(define marker 2) (check)",
+        "error: no matching syntax rule: check",
+    );
+    eval(&mut s, "marker", "2");
+    eval(
+        &mut s,
+        "(define marker 3) (define-syntax bad)",
+        "error: define-syntax expects name and transformer",
+    );
+    eval(&mut s, "marker", "2");
+    // In a module the failure names its form.
+    eval(
+        &mut s,
+        "(module bad (require check) (define x (check)))",
+        "error: in (define x ...): no matching syntax rule: check",
+    );
+}
+
+const CHECKER: &str = "(module check (provide check) (define fail (lambda (what) (list \"failed\" what))) (define-syntax report (syntax-rules () ((_ e) (fail 'e)))) (define-syntax check (syntax-rules () ((_ e) (if e 1 (report e))))))";
+
+/// A name a macro introduces means what it means in the macro's own module: its private
+/// functions and macros, whatever the importer calls them or has under the same names.
+#[test]
+fn test_interpreter_macro_names_resolve_at_home() {
+    let mut s = session();
+    eval(&mut s, CHECKER, "()");
+    eval(
+        &mut s,
+        "(module app (provide test) (require (prefix-in c/ check)) (define fail 7) (define-syntax report (syntax-rules () ((_ e) 8))) (define test (lambda (x) (c/check (> x fail)))))",
+        "()",
+    );
+    eval(
+        &mut s,
+        "(require app) (list (test 9) (test 1))",
+        "(1 (\"failed\" (> x fail)))",
+    );
+    // The importer's locals, functions and core-form names don't capture it either.
+    eval(
+        &mut s,
+        "(module logic (provide both) (define-syntax both (syntax-rules () ((_ a b) (and a b)))))",
+        "()",
+    );
+    eval(
+        &mut s,
+        "(require logic) (define and (lambda (a b) 99)) (list (both 1 2) (and 1 2))",
+        "(2 99)",
+    );
+    eval(&mut s, "(let (and 5) (both 1 2))", "2");
+    // Home doesn't define it, so the importer's own is not found in its place.
+    eval(
+        &mut s,
+        "(module gap (provide gap) (define-syntax gap (syntax-rules () ((_) step)))) (require gap) (define step 7) (gap)",
+        "error: unbound symbol: step",
+    );
+    // A private helper stays private.
+    eval(&mut s, "(fail 1)", "error: unbound symbol: fail");
+}
+
+/// What an exported macro declares where it is used works there: names the caller gives are
+/// the caller's, and a type or trait the template names reaches the template's own uses.
+#[test]
+fn test_interpreter_imported_macros_declare_in_the_importer() {
+    let mut s = session();
+    eval(
+        &mut s,
+        "(module defs (provide def-const def-cell def-shape def-shown) \
+           (define bump (lambda (x) (+ x 1))) \
+           (define-syntax def-const (syntax-rules () ((_ n v) (begin (define tmp v) (define n (lambda () (bump tmp))))))) \
+           (define-syntax def-cell (syntax-rules () ((_ n) (begin (record cell (x s32)) (define n (cell.x (cell 4))))))) \
+           (define-syntax def-shape (syntax-rules () ((_ n) (begin (variant shape (dot s32) (blank)) (define n (match (dot 6) ((dot v) v) ((blank) 0))))))) \
+           (define-syntax def-shown (syntax-rules () ((_ n) (begin (trait (Shown T) (fn shown ((x T)) s32)) (instance (Shown s32) (fn shown ((x s32)) s32 (+ x 1))) (define n (shown 7)))))))",
+        "()",
+    );
+    eval(&mut s, "(require defs) (def-const five 4) (five)", "5");
+    eval(&mut s, "tmp", "error: unbound symbol: tmp");
+    eval(&mut s, "(def-cell four) four", "4");
+    eval(&mut s, "(cell.x (cell 9))", "9");
+    eval(&mut s, "(def-shape six) six", "6");
+    eval(&mut s, "(def-shown eight) eight", "8");
+}
+
+/// provide and require take a macro by name, with the import sets, clashes and re-exports
+/// a function has.
+#[test]
+fn test_interpreter_macros_are_provided_and_required() {
+    let mut s = session();
+    eval(&mut s, CHECKER, "()");
+    eval(
+        &mut s,
+        "(module other (provide check extra) (define-syntax check (syntax-rules () ((_ e) 2))) (define extra 3))",
+        "()",
+    );
+    eval(
+        &mut s,
+        "(require check) (require other)",
+        "error: conflicting import: check from check and other; rename one side, like (require (prefix-in other/ other)), or take only some names with only-in",
+    );
+    eval(&mut s, "extra", "error: unbound symbol: extra");
+    eval(
+        &mut s,
+        "(require (prefix-in o/ (only-in other check))) (list (check 1) (o/check 1))",
+        "(1 2)",
+    );
+    eval(
+        &mut s,
+        "(require (only-in other nope))",
+        "error: only-in: module other does not provide nope",
+    );
+    // Passed on by a module that required it, it still belongs to its own.
+    eval(
+        &mut s,
+        "(module between (require (prefix-in c/ check)) (provide c/check)) (module far (provide r) (require between) (define r (c/check false))) (require far) r",
+        "(\"failed\" false)",
+    );
+    // Its own name in a pattern still matches under a prefix.
+    eval(
+        &mut s,
+        "(module named (provide inc) (define-syntax inc (syntax-rules () ((inc x) (inc x 1)) ((inc x y) (+ x y))))) (require (prefix-in n/ named)) (n/inc 4)",
+        "5",
+    );
+    // A session's later definition shadows an import, as it does a function's.
+    eval(&mut s, "(define check (lambda (x) 40)) (check 1)", "40");
+    eval(&mut s, "(require check) (check 1)", "1");
+    eval(
+        &mut s,
+        "(define-syntax check (syntax-rules () ((_ e) 41))) (check 1)",
+        "41",
+    );
+}
+
+/// In one module a name is a macro or a define, a defmacro isn't provided, and a contract
+/// is a function's.
+#[test]
+fn test_interpreter_provide_refuses_macros_it_cannot_export() {
+    let mut s = session();
+    eval(
+        &mut s,
+        "(module twice (provide x) (define-syntax x (syntax-rules () ((_) 1))) (define x 2))",
+        "error: module twice has x as both a macro and a define",
+    );
+    eval(
+        &mut s,
+        "(module dm (provide inc) (defmacro inc (x) `(+ ,x 1)))",
+        "error: in (provide inc): can't provide inc: a defmacro's names are looked up where it is used, so write it with define-syntax and syntax-rules",
+    );
+    eval(
+        &mut s,
+        "(module cm (provide (contract-out (m (-> s32 s32)))) (define-syntax m (syntax-rules () ((_ x) x))))",
+        "error: in (provide ...): contract-out: m is a macro, which can't have a contract; provide it by name",
+    );
+    // A provided macro may use its module's defmacro, whose names then mean what they do there.
+    eval(
+        &mut s,
+        "(module mix (provide safe) (define floor 10) (defmacro at-least (x) `(let (low floor) (if (< ,x low) low ,x))) (define-syntax safe (syntax-rules () ((_ e) (at-least e)))))",
+        "()",
+    );
+    eval(
+        &mut s,
+        "(require mix) (define floor 0) (let (low 12) (list (safe low) (safe 3)))",
+        "(12 10)",
+    );
+}

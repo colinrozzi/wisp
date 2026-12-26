@@ -349,6 +349,14 @@ pub(crate) fn read_module(path: &Path, roots: &[PathBuf]) -> Result<WispModule, 
                 }
                 m.records.push((n.to_string(), fields));
             }
+            // docs/proposals/WISP-MACRO-EXPORTS.md, brick D
+            Some(head @ ("defmacro" | "define-syntax")) => {
+                return Err(format!(
+                    "{}: macros aren't in the compiled subset yet: ({head} {} ...)",
+                    m.name,
+                    f.get(1).and_then(sym).unwrap_or("")
+                ));
+            }
             other => {
                 return Err(format!(
                     "{}: top-level form {other:?} isn't in the compiled subset",

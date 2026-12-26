@@ -1013,6 +1013,50 @@ fn bad_import_sets_are_refused_compiled() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Macros aren't in the compiled subset yet (docs/proposals/WISP-MACRO-EXPORTS.md, brick D):
+/// a module that declares one, or requires one from a module that does, is refused by name.
+#[test]
+fn macros_are_refused_compiled() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dir = std::env::temp_dir().join(format!("wisp_macros_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+    write(
+        "check.wisp",
+        "(module check (provide check) (define-syntax check (syntax-rules () ((_ e) (if e 1 0)))))",
+    );
+    write(
+        "app.wisp",
+        "(module app (provide f) (require check \"./check.wisp\") (define f (lambda (x) (check x))))",
+    );
+    write(
+        "old.wisp",
+        "(module old (provide f) (defmacro inc (x) `(+ ,x 1)) (define f (lambda (x) (inc x))))",
+    );
+    for (file, error) in [
+        (
+            "check.wisp",
+            "check: macros aren't in the compiled subset yet: (define-syntax check ...)",
+        ),
+        (
+            "app.wisp",
+            "check: macros aren't in the compiled subset yet: (define-syntax check ...)",
+        ),
+        (
+            "old.wisp",
+            "old: macros aren't in the compiled subset yet: (defmacro inc ...)",
+        ),
+    ] {
+        let got = compiler::emit_wisp_module(
+            &dir.join(file),
+            &[root.join("wisp")],
+            &root.join("wisp/interpreter/runtime.wisp"),
+        );
+        assert_eq!(got.err().map(|e| e.to_string()).as_deref(), Some(error));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A non-lambda define is one value, evaluated once (as the interpreter does at load): module
 /// state a function changes is seen by the next call. field's paths.wisp keeps its store
 /// directory this way; a fresh value each use lost it.

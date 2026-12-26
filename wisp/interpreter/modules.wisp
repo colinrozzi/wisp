@@ -10,11 +10,14 @@
 ; require, with the module it came from and the name that module provides it under
 ; (they differ under prefix-in), so requiring the same thing again is idempotent and
 ; only a DIFFERENT provide under the same name is a conflict, and so (reload NAME) can
-; find every copy.
+; find every copy. `macro?` tells which of the module's two tables holds it.
+; `macros` are the module's own and the ones it required (macros.wisp). They are the
+; current module's in $session-macros, as `env` is in $bindings, so a macro applies only in
+; the module that declares or requires it.
 ; `source` is the explicit path/URL the module was loaded from, or "" for a module
 ; defined in-session; reload re-reads it.
-(record imported (name string) (source string) (export string))
-(record module (name string) (env (list binding)) (exports (list string)) (imports (list imported)) (source string))
+(record imported (name string) (source string) (export string) (macro? s32))
+(record module (name string) (env (list binding)) (exports (list string)) (imports (list imported)) (source string) (macros (list binding)))
 (global $modules (list module) mut 0)
 (global $current-module string mut 0)
 (global $current-exports (list string) mut 0)
@@ -60,7 +63,7 @@
   (begin
     (global.set $modules
       (list-push (drop-module (global.get $modules) 0 (global.get $current-module) (list-new module))
-        (module (global.get $current-module) (global.get $bindings) (global.get $current-exports) (global.get $current-imports) (global.get $current-source))))
+        (module (global.get $current-module) (global.get $bindings) (global.get $current-exports) (global.get $current-imports) (global.get $current-source) (global.get $session-macros))))
     (let (index (find-module (global.get $modules) (i32.sub (list-len (global.get $modules)) 1) name))
       (if (i32.lt_s index 0)
         (begin
@@ -68,6 +71,7 @@
           (global.set $current-exports (list-new string))
           (global.set $current-imports (list-new imported))
           (global.set $current-source "")
+          (global.set $session-macros (list-new binding))
           (global.set $current-module name)
           (nil))
         (let (target (list-get (global.get $modules) index))
@@ -76,9 +80,20 @@
             (global.set $current-exports (module.exports target))
             (global.set $current-imports (module.imports target))
             (global.set $current-source (module.source target))
+            (global.set $session-macros (module.macros target))
             (global.set $current-module name)
             (global.set $modules (drop-module (global.get $modules) 0 name (list-new module)))
             (nil)))))))
+
+; Module NAME's top-level bindings and its macros, or none if it isn't loaded.
+(fn module-bindings ((name string)) (list binding)
+  (if (string=? name (global.get $current-module)) (global.get $bindings)
+    (let (index (find-module (global.get $modules) (i32.sub (list-len (global.get $modules)) 1) name))
+      (if (i32.lt_s index 0) (list-new binding) (module.env (list-get (global.get $modules) index))))))
+(fn module-macros ((name string)) (list binding)
+  (if (string=? name (global.get $current-module)) (global.get $session-macros)
+    (let (index (find-module (global.get $modules) (i32.sub (list-len (global.get $modules)) 1) name))
+      (if (i32.lt_s index 0) (list-new binding) (module.macros (list-get (global.get $modules) index))))))
 
 ; (module NAME body...) evaluates its body in NAME's own fresh env, so its
 ; defines never leak into the requiring module. The body runs at top level.
@@ -90,20 +105,51 @@
           (begin
             (switch-module (symbol-name (list-get items 1)))
             (forget-contracts (symbol-name (list-get items 1)))
-            (let (body (eval-module-body (declaration-tail items) 0 depth))
-              (let (result (if (failed? body) body (module-contracts-problem (symbol-name (list-get items 1)))))
+            (let (body (eval-program (declaration-tail items) (i32.add depth 1) 1))
+              (let (result (if (failed? body) body (module-problem (symbol-name (list-get items 1)))))
                 (begin
                   (switch-module previous)
                   (if (failed? result) result (nil)))))))
         (failure "module expects a symbol name")))))
 
-; Evaluate a module's forms in order. A failure names the form it came from.
-(fn eval-module-body ((forms (list value)) (index s32) (depth s32)) value
-  (if (i32.ge_s index (list-len forms)) (nil)
-    (let (v (eval (list-get forms index) (list-new binding) (i32.add depth 1) 1))
-      (if (failed? v)
-        (failure (string-append "in " (string-append (form-summary (list-get forms index)) (string-append ": " (failure-message v)))))
-        (eval-module-body forms (i32.add index 1) depth)))))
+; Evaluate the top-level forms of an input, a file or a module body in order, giving the
+; last one's value. Their macro declarations are collected first, so a form can use a macro
+; declared after it, and a bad one is refused before anything runs. Then each form is
+; expanded just before it is evaluated, so a require brings its macros to the forms after
+; it. In a module (NAMED 1) a failure names the form it came from.
+(fn eval-program ((forms (list value)) (depth s32) (named s32)) value
+  (let (declared (declare-macros forms named))
+    (if (failed? declared) declared (eval-forms forms 0 depth named (nil)))))
+(fn eval-forms ((forms (list value)) (index s32) (depth s32) (named s32) (last value)) value
+  (if (i32.ge_s index (list-len forms)) last
+    (let (form (list-get forms index))
+      (if (macro-declaration? (form-head form))
+        (begin (redeclare-macro form) (eval-forms forms (i32.add index 1) depth named last))
+        (let (expanded (expand-top-form form))
+          (let (v (if (failed? expanded) expanded (eval expanded (list-new binding) depth 1)))
+            (if (failed? v) (if named (failure-in form v) v)
+              (eval-forms forms (i32.add index 1) depth named v))))))))
+(fn failure-in ((form value) (v value)) value
+  (failure (string-append "in " (string-append (form-summary form) (string-append ": " (failure-message v))))))
+
+; Why the module just evaluated can't stand, or nil.
+(fn module-problem ((name string)) value
+  (let (problem (module-macros-problem name (global.get $session-macros) 0))
+    (if (failed? problem) problem (module-contracts-problem name))))
+(fn module-macros-problem ((module-name string) (macros (list binding)) (index s32)) value
+  (if (i32.ge_s index (list-len macros)) (nil)
+    (let (name (binding.name (list-get macros index)))
+      (if (i32.eq (unbound-in? name (global.get $bindings)) 0)
+        (failure (string-append "module " (string-append module-name (string-append " has " (string-append name " as both a macro and a define")))))
+        (if (i32.ge_s (find-contract module-name name) 0) (macro-contract-problem name)
+          (if (if (name-member? (global.get $current-exports) 0 name) (defmacro? (binding.item (list-get macros index))) 0)
+            (provide-defmacro-problem name)
+            (module-macros-problem module-name macros (i32.add index 1))))))))
+(fn macro-contract-problem ((name string)) value
+  (failure (string-append "contract-out: " (string-append name " is a macro, which can't have a contract; provide it by name"))))
+; A defmacro's template is only names, so in another module they would be the importer's.
+(fn provide-defmacro-problem ((name string)) value
+  (failure (string-append "can't provide " (string-append name ": a defmacro's names are looked up where it is used, so write it with define-syntax and syntax-rules"))))
 
 ; A short picture of a source form for an error: the head and the atoms after it,
 ; up to three items, then "..." for the rest: (define web-connection ...). A
@@ -134,12 +180,13 @@
       (let (r (add-contracts (items-of (list-get items index)) 1))
         (if (failed? r) r (add-exports items (i32.add index 1))))
     (if (symbol? (list-get items index))
-      (begin
-        (let (name (symbol-name (list-get items index)))
-          (global.set $current-exports
-            (if (name-member? (global.get $current-exports) 0 name) (global.get $current-exports)
-              (list-push (global.get $current-exports) name))))
-        (add-exports items (i32.add index 1)))
+      (let (name (symbol-name (list-get items index)))
+        (if (defmacro? (macro-named name (global.get $session-macros))) (provide-defmacro-problem name)
+          (begin
+            (global.set $current-exports
+              (if (name-member? (global.get $current-exports) 0 name) (global.get $current-exports)
+                (list-push (global.get $current-exports) name)))
+            (add-exports items (i32.add index 1)))))
       (failure "provide expects symbols or (contract-out ...)")))))
 
 (fn eval-provide ((items (list value)) (top s32)) value
@@ -321,7 +368,7 @@
       ((text text-source)
         (let (forms (expand-source text-source path 0))
           (value-case forms
-            ((sequence items) (source-failure (eval-body items 0 (list-new binding) 0 1 (nil)) path))
+            ((sequence items) (source-failure (eval-program items 0 0) path))
             (else forms))))
       (else source))))
 
@@ -339,7 +386,7 @@
   (begin
     (global.set $modules
       (list-push (global.get $modules)
-        (module name (compiled-binds name fns 0 (list-new binding)) fns (list-new imported) path)))
+        (module name (compiled-binds name fns 0 (list-new binding)) fns (list-new imported) path (list-new binding))))
     (let (declared (compiled-records name (compiled-module-records name) 1))
       (if (failed? declared) declared
         (compiled-records name (compiled-module-types name) 0)))))
@@ -418,7 +465,7 @@
   (let (index (find-module (global.get $modules) (i32.sub (list-len (global.get $modules)) 1) name))
     (if (i32.lt_s index 0) (failure (string-append "source did not define module " name))
       (let (m (list-get (global.get $modules) index))
-        (let (missing (undefined-export (module.env m) (module.exports m) 0))
+        (let (missing (undefined-export (module.env m) (module.macros m) (module.exports m) 0))
           (if (string-len missing)
             (failure (string-append "module " (string-append name (string-append " provides undefined name " missing))))
             (nil)))))))
@@ -429,11 +476,12 @@
 ; A failed load leaves nothing behind, so a later require reads the file again
 ; and can declare the same names. The mark is taken before the load: the modules
 ; that existed then, and the sizes of the session-wide tables a module's forms add
-; to (types, globals, traits, instances, macros). Rolling back drops every module
+; to (types, globals, traits, instances), and the macros of the module that asked for it.
+; Rolling back drops every module
 ; registered since (the half-built one and any dependency it loaded) and shrinks
 ; the tables back. A type keeps its slot, because values carry its index as their
 ; id, but loses its name.
-(record load-mark (modules (list string)) (types s32) (globals s32) (traits s32) (instances s32) (macros s32))
+(record load-mark (modules (list string)) (types s32) (globals s32) (traits s32) (instances s32) (macros (list binding)))
 
 (fn module-names ((modules (list module)) (index s32) (out (list string))) (list string)
   (if (i32.ge_s index (list-len modules)) out
@@ -442,7 +490,7 @@
 (fn load-mark-now () load-mark
   (load-mark (module-names (global.get $modules) 0 (list-new string))
     (list-len (global.get $types)) (list-len (global.get $session-globals)) (list-len (global.get $traits))
-    (list-len (global.get $instances)) (list-len (global.get $session-macros))))
+    (list-len (global.get $instances)) (global.get $session-macros)))
 
 (fn keep-modules ((modules (list module)) (index s32) (names (list string)) (out (list module))) (list module)
   (if (i32.ge_s index (list-len modules)) out
@@ -472,8 +520,7 @@
       (begin (global.set $traits (list-prefix (global.get $traits) (load-mark.traits mark) 0 (list-new trait-definition))) 0) 0)
     (if (i32.gt_s (list-len (global.get $instances)) (load-mark.instances mark))
       (begin (global.set $instances (list-prefix (global.get $instances) (load-mark.instances mark) 0 (list-new trait-implementation))) 0) 0)
-    (if (i32.gt_s (list-len (global.get $session-macros)) (load-mark.macros mark))
-      (begin (global.set $session-macros (list-prefix (global.get $session-macros) (load-mark.macros mark) 0 (list-new binding))) 0) 0)
+    (global.set $session-macros (load-mark.macros mark))
     error))
 
 ; Remember where a just-loaded (suspended) module came from, for (reload NAME).
@@ -484,7 +531,7 @@
         (begin
           (global.set $modules
             (list-push (drop-module (global.get $modules) 0 name (list-new module))
-              (module name (module.env m) (module.exports m) (module.imports m) path)))
+              (module name (module.env m) (module.exports m) (module.imports m) path (module.macros m))))
           (nil))))))
 
 ; The index of the import bound as NAME, or -1.
@@ -526,21 +573,23 @@
 ; What a checked import set brings in from module SOURCE, which provides EXPORTS.
 ; MISSING is the first name an only-in asks for that isn't there, or "".
 (record import-set (names (list imported)) (missing string))
-(fn import-set-of ((spec value) (source string) (exports (list string))) import-set
-  (if (symbol? spec) (import-set (plain-imports exports 0 source (list-new imported)) "")
+; The ones among MACROS come in as macros.
+(fn import-set-of ((spec value) (source string) (exports (list string)) (macros (list binding))) import-set
+  (if (symbol? spec) (import-set (plain-imports exports 0 source macros (list-new imported)) "")
     (let (items (items-of spec))
       (if (string=? (form-head spec) "only-in")
-        (let (inner (import-set-of (list-get items 1) source exports))
+        (let (inner (import-set-of (list-get items 1) source exports macros))
           (if (string-len (import-set.missing inner)) inner
             (only-imports (import-set.names inner) items 2 (list-new imported))))
-        (let (inner (import-set-of (list-get items 2) source exports))
+        (let (inner (import-set-of (list-get items 2) source exports macros))
           (import-set
             (prefix-imports (symbol-name (list-get items 1)) (import-set.names inner) 0 (list-new imported))
             (import-set.missing inner)))))))
-(fn plain-imports ((exports (list string)) (index s32) (source string) (out (list imported))) (list imported)
+(fn plain-imports ((exports (list string)) (index s32) (source string) (macros (list binding)) (out (list imported))) (list imported)
   (if (i32.ge_s index (list-len exports)) out
-    (plain-imports exports (i32.add index 1) source
-      (list-push out (imported (list-get exports index) source (list-get exports index))))))
+    (plain-imports exports (i32.add index 1) source macros
+      (list-push out (imported (list-get exports index) source (list-get exports index)
+        (i32.eq (unbound-in? (list-get exports index) macros) 0))))))
 (fn only-imports ((names (list imported)) (items (list value)) (index s32) (out (list imported))) import-set
   (if (i32.ge_s index (list-len items)) (import-set out "")
     (let (n (symbol-name (list-get items index)))
@@ -551,7 +600,7 @@
   (if (i32.ge_s index (list-len names)) out
     (let (i (list-get names index))
       (prefix-imports prefix names (i32.add index 1)
-        (list-push out (imported (string-append prefix (imported.name i)) (imported.source i) (imported.export i)))))))
+        (list-push out (imported (string-append prefix (imported.name i)) (imported.source i) (imported.export i) (imported.macro? i)))))))
 
 (fn same-import? ((a imported) (b imported)) s32
   (i32.and (string=? (imported.source a) (imported.source b)) (string=? (imported.export a) (imported.export b))))
@@ -559,16 +608,18 @@
   (import-index (global.get $current-imports) (i32.sub (list-len (global.get $current-imports)) 1) name))
 
 ; Why the current module can't take in NAMES from an env, or nil: a name it already
-; imports as something else, or one the module provides but doesn't define.
-(fn imports-problem ((names (list imported)) (index s32) (env (list binding))) value
+; imports as something else, or one the module provides but doesn't define (or defines with
+; defmacro: only a session, which has no end to check at, gets this far with one).
+(fn imports-problem ((names (list imported)) (index s32) (env (list binding)) (macros (list binding))) value
   (if (i32.ge_s index (list-len names)) (nil)
     (let (i (list-get names index))
       (let (at (current-import (imported.name i)))
         (if (if (i32.lt_s at 0) 0 (i32.eq (same-import? (list-get (global.get $current-imports) at) i) 0))
           (import-conflict (list-get (global.get $current-imports) at) i)
-          (if (failed? (lookup-local (imported.export i) env (i32.sub (list-len env) 1)))
+          (if (if (imported.macro? i) 0 (unbound-in? (imported.export i) env))
             (failure (string-append "module " (string-append (imported.source i) (string-append " provides undefined name " (imported.export i)))))
-            (imports-problem names (i32.add index 1) env)))))))
+            (if (if (imported.macro? i) (defmacro? (macro-named (imported.export i) macros)) 0) (provide-defmacro-problem (imported.export i))
+              (imports-problem names (i32.add index 1) env macros))))))))
 (fn import-conflict ((prior imported) (new imported)) value
   (let (source (imported.source new))
     (failure (string-append "conflicting import: " (string-append (imported.name new)
@@ -579,17 +630,46 @@
 
 ; Bind checked imports into the current module, each wrapped if contracted. One already
 ; bound from the same provide is left as it is.
-(fn bind-imports ((names (list imported)) (index s32) (env (list binding))) value
+(fn bind-imports ((names (list imported)) (index s32) (env (list binding)) (macros (list binding))) value
   (if (i32.ge_s index (list-len names)) (nil)
     (let (i (list-get names index))
       (begin
         (if (i32.lt_s (current-import (imported.name i)) 0)
           (begin
-            (publish (imported.name i) (import-value i env))
+            (if (imported.macro? i) (import-macro (imported.name i) (macro-named (imported.export i) macros))
+              (begin (import-over-macro (imported.name i)) (publish (imported.name i) (import-value i env)) 0))
             (global.set $current-imports (list-push (global.get $current-imports) i))
             0)
           0)
-        (bind-imports names (i32.add index 1) env)))))
+        (bind-imports names (i32.add index 1) env macros)))))
+; In the session the last of a require, a define and a macro declaration to name NAME has
+; it. In a module, a macro and another kind of thing under one name stay side by side here,
+; and module-problem refuses them at its end.
+(fn import-macro ((name string) (definition value)) s32
+  (begin
+    (if (string=? (global.get $current-module) "main")
+      (begin (global.set $bindings (drop-binding (global.get $bindings) 0 name (list-new binding))) 0) 0)
+    (global.set $session-macros (upsert-binding (global.get $session-macros) name definition))
+    0))
+(fn import-over-macro ((name string)) s32
+  (if (string=? (global.get $current-module) "main") (drop-macro name) 0))
+(fn drop-macro ((name string)) s32
+  (if (unbound-in? name (global.get $session-macros)) 0
+    (begin (global.set $session-macros (drop-binding (global.get $session-macros) 0 name (list-new binding))) 0)))
+; The import of a macro as NAME in the current module, or -1; and forgetting it, so that
+; what the module itself gives the name stays when the macro's module reloads.
+(fn macro-import ((name string)) s32
+  (let (at (current-import name))
+    (if (i32.lt_s at 0) -1
+      (if (imported.macro? (list-get (global.get $current-imports) at)) at -1))))
+(fn forget-macro-import ((name string)) s32
+  (let (at (macro-import name))
+    (if (i32.lt_s at 0) 0
+      (begin (global.set $current-imports (drop-at (global.get $current-imports) at 0 (list-new imported))) 1))))
+; A session's define shadows a macro it required.
+(fn shadow-imported-macro ((name string)) s32
+  (if (string=? (global.get $current-module) "main")
+    (if (forget-macro-import name) (drop-macro name) 0) 0))
 (fn import-value ((i imported) (env (list binding))) value
   (contract-wrap (imported.source i) (imported.export i) (lookup-local (imported.export i) env (i32.sub (list-len env) 1))))
 
@@ -599,12 +679,12 @@
   (let (index (find-module (global.get $modules) (i32.sub (list-len (global.get $modules)) 1) name))
     (if (i32.lt_s index 0) (failure (string-append "required source did not define module " name))
       (let (m (list-get (global.get $modules) index))
-        (let (set (import-set-of spec name (module.exports m)))
+        (let (set (import-set-of spec name (module.exports m) (module.macros m)))
           (if (string-len (import-set.missing set))
             (failure (string-append "only-in: module " (string-append name (string-append " does not provide " (import-set.missing set)))))
-            (let (problem (imports-problem (import-set.names set) 0 (module.env m)))
+            (let (problem (imports-problem (import-set.names set) 0 (module.env m) (module.macros m)))
               (if (failed? problem) problem
-                (bind-imports (import-set.names set) 0 (module.env m))))))))))
+                (bind-imports (import-set.names set) 0 (module.env m) (module.macros m))))))))))
 
 ; Resolve the module SPEC takes from (loading it from the explicit PATH if it is not
 ; already loaded), then bind what SPEC names into the current module.
@@ -641,7 +721,8 @@
 ; Returns the names importers lost because the new version no longer provides them.
 ; A value copied by hand (`(define f imported-f)`) is not an import and keeps the
 ; old version (a copied closure keeps its old body, though top-level names in it
-; still resolve in NAME's current env).
+; still resolve in NAME's current env). Likewise a macro: importers expand with the new one
+; from now on, and code already expanded keeps the old expansion.
 (fn eval-reload ((items (list value)) (top s32)) value
   (if (i32.eq top 0) (failure "reload is only supported at top level")
     (if (i32.ne (list-len items) 2) (failure "reload expects (reload name)")
@@ -680,13 +761,13 @@
   (let (found (find-module (global.get $modules) (i32.sub (list-len (global.get $modules)) 1) name))
     (if (i32.lt_s found 0) (restore-module name old (failure (string-append "source did not define module " name)))
       (let (fresh (list-get (global.get $modules) found))
-        (let (missing (undefined-export (module.env fresh) (module.exports fresh) 0))
+        (let (missing (undefined-export (module.env fresh) (module.macros fresh) (module.exports fresh) 0))
           (if (string-len missing)
             (restore-module name old
               (failure (string-append "module " (string-append name (string-append " provides undefined name " missing)))))
             (begin
               (set-module-source name (module.source old))
-              (rebind-importers name (module.env fresh) (module.exports fresh)))))))))
+              (rebind-importers name fresh))))))))
 
 ; Put the old module back, discarding whatever the failed reload registered.
 (fn restore-module ((name string) (old module) (error value)) value
@@ -694,11 +775,11 @@
     (global.set $modules (list-push (drop-module (global.get $modules) 0 name (list-new module)) old))
     error))
 
-; The first provided name that the env does not define, or "".
-(fn undefined-export ((env (list binding)) (exports (list string)) (index s32)) string
+; The first provided name that neither the env nor the macros define, or "".
+(fn undefined-export ((env (list binding)) (macros (list binding)) (exports (list string)) (index s32)) string
   (if (i32.ge_s index (list-len exports)) ""
-    (if (failed? (lookup-local (list-get exports index) env (i32.sub (list-len env) 1))) (list-get exports index)
-      (undefined-export env exports (i32.add index 1)))))
+    (if (i32.and (unbound-in? (list-get exports index) env) (unbound-in? (list-get exports index) macros)) (list-get exports index)
+      (undefined-export env macros exports (i32.add index 1)))))
 
 (fn drop-binding ((env (list binding)) (index s32) (name string) (out (list binding))) (list binding)
   (if (i32.ge_s index (list-len env)) out
@@ -706,41 +787,47 @@
       (if (string=? name (binding.name (list-get env index))) out
         (list-push out (list-get env index))))))
 
-; One importer's env/imports after a reload, plus the names dropped so far.
-(record rebound (env (list binding)) (imports (list imported)) (dropped (list string)))
+; One importer's env/macros/imports after a reload, plus the names dropped so far.
+(record rebound (env (list binding)) (macros (list binding)) (imports (list imported)) (dropped (list string)))
 
-; Walk one importer's imports. An import from SOURCE-NAME that the new version
-; still provides is overwritten, under the name it was imported as, with the new value (the overwrite path require's
-; idempotent skip lacks); one it no longer provides is unbound and reported.
-; Imports from other modules pass through. drop-binding copies, so the importer's
-; original env list is never mutated.
-(fn rebind-imports ((source-name string) (env (list binding)) (exports (list string)) (imports (list imported)) (index s32) (acc rebound)) rebound
+; Walk one importer's imports. An import from SOURCE-NAME that the new version FRESH
+; still provides is overwritten, under the name it was imported as, with the new value or
+; macro (the overwrite path require's idempotent skip lacks); one it no longer provides is
+; unbound and reported. Imports from other modules pass through. drop-binding copies, so
+; the importer's original lists are never mutated.
+(fn rebind-imports ((source-name string) (fresh module) (imports (list imported)) (index s32) (acc rebound)) rebound
   (if (i32.ge_s index (list-len imports)) acc
     (let (entry (list-get imports index))
-      (let (n (imported.name entry))
-        (rebind-imports source-name env exports imports (i32.add index 1)
-          (if (string=? source-name (imported.source entry))
-            (if (name-member? exports 0 (imported.export entry))
-              (rebound
-                (list-push (drop-binding (rebound.env acc) 0 n (list-new binding))
-                  (binding n (import-value entry env)))
-                (list-push (rebound.imports acc) entry)
-                (rebound.dropped acc))
-              (rebound
-                (drop-binding (rebound.env acc) 0 n (list-new binding))
-                (rebound.imports acc)
-                (if (name-member? (rebound.dropped acc) 0 n) (rebound.dropped acc)
-                  (list-push (rebound.dropped acc) n))))
-            (rebound (rebound.env acc) (list-push (rebound.imports acc) entry) (rebound.dropped acc))))))))
+      (rebind-imports source-name fresh imports (i32.add index 1)
+        (if (i32.eq (string=? source-name (imported.source entry)) 0)
+          (rebound (rebound.env acc) (rebound.macros acc) (list-push (rebound.imports acc) entry) (rebound.dropped acc))
+          (let (n (imported.name entry))
+            (let (env (if (imported.macro? entry) (rebound.env acc) (drop-binding (rebound.env acc) 0 n (list-new binding))))
+              (let (macros (if (imported.macro? entry) (drop-binding (rebound.macros acc) 0 n (list-new binding)) (rebound.macros acc)))
+                (if (name-member? (module.exports fresh) 0 (imported.export entry))
+                  (rebind-import entry fresh (rebound env macros (rebound.imports acc) (rebound.dropped acc)))
+                  (rebound env macros (rebound.imports acc)
+                    (if (name-member? (rebound.dropped acc) 0 n) (rebound.dropped acc)
+                      (list-push (rebound.dropped acc) n))))))))))))
+; The new version may have turned a function into a macro, or back.
+(fn rebind-import ((entry imported) (fresh module) (acc rebound)) rebound
+  (let (n (imported.name entry))
+    (let (definition (macro-named (imported.export entry) (module.macros fresh)))
+      (let (macro? (i32.eq (failed? definition) 0))
+        (rebound
+          (if macro? (rebound.env acc) (list-push (rebound.env acc) (binding n (import-value entry (module.env fresh)))))
+          (if macro? (list-push (rebound.macros acc) (binding n definition)) (rebound.macros acc))
+          (list-push (rebound.imports acc) (imported n (imported.source entry) (imported.export entry) macro?))
+          (rebound.dropped acc))))))
 
 ; Refresh every suspended module in the registry; returns the dropped names.
-(fn rebind-modules ((mods (list module)) (index s32) (source-name string) (env (list binding)) (exports (list string)) (out (list module)) (dropped (list string))) (list string)
+(fn rebind-modules ((mods (list module)) (index s32) (source-name string) (fresh module) (out (list module)) (dropped (list string))) (list string)
   (if (i32.ge_s index (list-len mods))
     (begin (global.set $modules out) dropped)
     (let (m (list-get mods index))
-      (let (r (rebind-imports source-name env exports (module.imports m) 0 (rebound (module.env m) (list-new imported) dropped)))
-        (rebind-modules mods (i32.add index 1) source-name env exports
-          (list-push out (module (module.name m) (rebound.env r) (module.exports m) (rebound.imports r) (module.source m)))
+      (let (r (rebind-imports source-name fresh (module.imports m) 0 (rebound (module.env m) (module.macros m) (list-new imported) dropped)))
+        (rebind-modules mods (i32.add index 1) source-name fresh
+          (list-push out (module (module.name m) (rebound.env r) (module.exports m) (rebound.imports r) (module.source m) (rebound.macros r)))
           (rebound.dropped r))))))
 
 (fn name-symbols ((names (list string)) (index s32) (out (list value))) value
@@ -748,11 +835,12 @@
     (name-symbols names (i32.add index 1) (list-push out (symbol (list-get names index))))))
 
 ; Refresh the suspended modules, then the current one (which lives in the globals).
-(fn rebind-importers ((name string) (env (list binding)) (exports (list string))) value
-  (let (dropped (rebind-modules (global.get $modules) 0 name env exports (list-new module) (list-new string)))
-    (let (r (rebind-imports name env exports (global.get $current-imports) 0 (rebound (global.get $bindings) (list-new imported) dropped)))
+(fn rebind-importers ((name string) (fresh module)) value
+  (let (dropped (rebind-modules (global.get $modules) 0 name fresh (list-new module) (list-new string)))
+    (let (r (rebind-imports name fresh (global.get $current-imports) 0 (rebound (global.get $bindings) (global.get $session-macros) (list-new imported) dropped)))
       (begin
         (global.set $bindings (rebound.env r))
+        (global.set $session-macros (rebound.macros r))
         (global.set $current-imports (rebound.imports r))
         (name-symbols (rebound.dropped r) 0 (list-new value))))))
 
