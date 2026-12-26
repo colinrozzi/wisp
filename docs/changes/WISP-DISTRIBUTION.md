@@ -57,8 +57,10 @@ What a user sees in practice:
 
 - **Provided names come in unqualified.** After
   `(require sessions "experiment/lib/sessions.wisp")` you call `(session-actor "bob")`,
-  not `sessions.session-actor`; there is no `NAME.` prefix. (Qualified access is the
-  planned `prefix-in` layer from [WISP-MODULES.md](WISP-MODULES.md), not yet built.)
+  not `sessions.session-actor`; there is no `NAME.` prefix. For qualified access, or when
+  two libraries provide the same name, require it with a prefix:
+  `(require (prefix-in s/ sessions) "experiment/lib/sessions.wisp")` gives
+  `s/session-actor` ([WISP-MODULES.md](WISP-MODULES.md), import sets).
 - **An already-loaded module is not re-read, even with a source.** Load-once is keyed
   on `NAME`, so a second `(require NAME "path")` in the same session reuses the
   in-memory instance and ignores the file. If you edit a library, the session that

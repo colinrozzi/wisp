@@ -411,19 +411,39 @@ fn shared_modules(
     let mut shared = vec![Vec::new(); shape.compile.len()];
     for (_, text) in sources.iter().filter(|(k, _)| !in_packages.contains(*k)) {
         for part in text.split("(require").skip(1) {
-            let name: String = part
-                .trim_start()
-                .chars()
-                .take_while(|c| !c.is_whitespace() && *c != '(' && *c != ')' && *c != '"')
-                .collect();
-            if let Some(&k) = stateful.get(&name)
-                && !shared[k].contains(&name)
+            let name = required_module(part);
+            if let Some(&k) = stateful.get(name)
+                && !shared[k].iter().any(|s| s == name)
             {
-                shared[k].push(name);
+                shared[k].push(name.to_string());
             }
         }
     }
     Ok(shared)
+}
+
+/// The module a require names, from the text after `(require`: its import set may nest it,
+/// as in `(prefix-in p/ (only-in paths dir))`. "" if there is none.
+fn required_module(text: &str) -> &str {
+    // the next atom, and the text after it
+    fn atom(text: &str) -> (&str, &str) {
+        let text = text.trim_start();
+        let end = text
+            .find(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '"'))
+            .unwrap_or(text.len());
+        text.split_at(end)
+    }
+    let mut text = text.trim_start();
+    while let Some(set) = text.strip_prefix('(') {
+        let (head, rest) = atom(set);
+        text = match head {
+            "only-in" => rest,
+            "prefix-in" => atom(rest).1,
+            _ => return "",
+        }
+        .trim_start();
+    }
+    atom(text).0
 }
 
 /// The host interfaces a compiled package imports: every import's module but
@@ -521,6 +541,22 @@ mod tests {
         );
         assert!(top_file(Path::new("actor-main.wisp"), &sources, false).is_err());
         assert!(top_file(main, &BTreeMap::new(), false).is_err());
+    }
+
+    #[test]
+    fn a_require_names_its_module_through_import_sets() {
+        for (text, module) in [
+            (" paths \"./paths.wisp\")", "paths"),
+            (" paths)", "paths"),
+            (" (prefix-in p/ paths) \"./paths.wisp\")", "paths"),
+            ("\n  (only-in paths dir) \"./paths.wisp\")", "paths"),
+            (" (prefix-in p/ (only-in paths dir)))", "paths"),
+            (" (only-in (prefix-in p/ paths) p/dir))", "paths"),
+            (" (rename-in paths))", ""),
+            ("", ""),
+        ] {
+            assert_eq!(required_module(text), module, "{text}");
+        }
     }
 
     #[test]

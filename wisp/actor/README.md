@@ -572,6 +572,15 @@ The list walks are tail calls by index, so a list of 10000 is fine. One top-leve
 evaluation still has a budget of 1,000,000 steps, and `sort` reaches it at about
 1800 elements. Evaluate `(step-limit 10000000)` first to sort 10000.
 
+Two libraries that provide the same name clash, and the second `require` is an error.
+Require one with a prefix, or take only the names you need:
+
+```lisp
+(require (prefix-in s/ str) "std/str.wisp")          ; s/split, s/join, ...
+(require (only-in list map fold) "std/list.wisp")    ; just map and fold
+(require (prefix-in l/ (only-in list sort)))         ; l/sort
+```
+
 `require` reads the filesystem first and falls back to the bundle, so a file at
 `std/list.wisp` under the filesystem root shadows the built-in one.
 

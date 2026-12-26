@@ -60,10 +60,16 @@ The REPL session, and any plain top-level file, is itself a module (the implicit
   resolve it with the forms below. (This keeps simple programs clean and makes clashes
   loud rather than silently shadowing.)
 
-**Layered later (designed-for; pure desugaring over the core resolver — no rebuild):**
-- `(require (only-in m a b))` — bring only `a`, `b`.
+**Import sets (done, 2026-12-25):**
+- `(require (only-in m a b))` — bring only `a`, `b`. A name `m` doesn't provide is an
+  error.
 - `(require (prefix-in p m))` — bring exports with a prefix (this is also how you get
-  *qualified* access, e.g. `(require (prefix-in list/ list))` → `list/map`).
+  *qualified* access, e.g. `(require (prefix-in list/ list))` → `list/map`). The prefix
+  is any symbol, used as written.
+- They nest, `(prefix-in s/ (only-in str split))`, and the source stays the require's
+  second argument: `(require (prefix-in s/ str) "std/str.wisp")`.
+
+**Layered later (designed-for; pure desugaring over the core resolver — no rebuild):**
 - `(require (rename-in m (old new)))` — import with renaming.
 - `(require (except-in m x))` — everything except `x`.
 - `(require (combine-in …))`, re-export via `(provide (all-from-out m))`, etc.
@@ -77,7 +83,7 @@ Module = {
   name     : string
   env      : (list binding)     ; the module's own definitions (private)
   exports  : (list string)      ; names made public via provide
-  imports  : (list binding)     ; names brought in from required modules
+  imports  : (list imported)    ; names brought in: as what, from which module, its name there
   requires : (list string)      ; dependency module names (for load-once + cycles)
 }
 ```
@@ -127,8 +133,8 @@ load-once + cycle detection; REPL-and-top-level-file as a module; the prelude as
 module.
 
 **Layered later (hang off the v1 core without rebuilding it):** the `only-in` /
-`prefix-in` / `rename-in` / `except-in` algebra; `provide` of macros (with whatever
-phase story Wisp settles on); re-export; submodules; versioning + fetch/registry (how
+`prefix-in` (both done) / `rename-in` / `except-in` algebra; `provide` of macros (proposed in
+[WISP-MACRO-EXPORTS.md](../proposals/WISP-MACRO-EXPORTS.md)); re-export; submodules; versioning + fetch/registry (how
 a library's *source* reaches the bundle in the first place — the separate "distribution
 layer").
 
@@ -136,17 +142,19 @@ layer").
 
 1. **`require` default — Racket semantics: unqualified, with conflict = error.**
    `(require m)` brings `m`'s provided names in unqualified; two imports of the same
-   name is an error, resolved with the layered `only-in`/`prefix-in`/`rename-in`/
-   `except-in` forms. A local `define` may shadow an import (REPL ergonomics); two
+   name is an error, resolved with `only-in` or `prefix-in` (`rename-in` and `except-in`
+   are still to come). A local `define` may shadow an import (REPL ergonomics); two
    *imports* colliding is the error case. The core resolver supports qualified access
-   too — it's just spelled `(require (prefix-in …))` once that layer lands.
-2. **Qualifier/prefix character — deferred with `prefix-in` (not a v1 blocker).**
-   When `prefix-in` lands it needs the reader to allow the separator in symbol
-   constituents; leaning `:` (Racket-ish). Revisit at that layer.
+   too — it's just spelled `(require (prefix-in …))`.
+2. **Qualifier/prefix character — the requirer's choice (settled with `prefix-in`,
+   2026-12-25).** The prefix is any symbol, separator included, and the reader already
+   takes both `list/map` and `list:map` as symbols, so the language fixes none. The docs
+   write `/`.
 3. **Locating a module's source — by name → bundle path** (like `include`
    resolution), not an explicit file path, so programs don't hardcode file layout.
 4. **Macros across modules — deferred.** v1 provides functions/values only; `provide`
-   of a macro waits for Wisp's macro/phase story to get its own design pass.
+   of a macro waits for Wisp's macro/phase story to get its own design pass, now proposed
+   in [WISP-MACRO-EXPORTS.md](../proposals/WISP-MACRO-EXPORTS.md).
 
 ## Implementation plan (grounded in the interpreter)
 
@@ -191,8 +199,20 @@ untouched and make `$bindings` hold the *current* module's env, backed by a regi
   is a conflict; privates are never bound; a provided-but-undefined name errors.
   Tested: cross-module use, privates invisible, conflict errors, idempotent reload,
   the require-self guard, and file-based load-once (engine suite).
-- **Later layers** (separate bricks, no core rebuild): `only-in`/`prefix-in`/
-  `rename-in`/`except-in`; `provide` of macros; re-export; the distribution layer
+- **Import sets: `only-in` and `prefix-in`. DONE (2026-12-25).** An import set becomes a
+  list of (local name, module, provided name) before anything is bound
+  (`import-set-of`, `modules.wisp`), and each import is recorded that way, so:
+  - A `require` that fails binds nothing. Before, a clash left the names ahead of it bound.
+  - Requiring the same provide under the same name again is idempotent. The same provide
+    may also be bound under several names, and `reload` refreshes each, reporting a lost
+    one by its local name.
+  - A record's constructor and accessors take the prefix (`g/point`, `g/point.x`). Its
+    name as a type or in a `match` pattern doesn't: types are session-wide.
+  - Contract blame uses the provided name.
+  - Compiled modules (`wisp_emit.rs`) take the same sets and refuse the same clashes; a
+    clash there used to compile, with the later require winning.
+- **Later layers** (separate bricks, no core rebuild): `rename-in`/`except-in`;
+  `provide` of macros; re-export; the distribution layer
   (how a library's source reaches the bundle: fetch/registry/versioning).
 - **C — `(provide (contract-out (name contract) ...))`. DONE (M0 of
   WISP-COMPILER.md; `wisp/interpreter/contracts.wisp`).** A contracted name is

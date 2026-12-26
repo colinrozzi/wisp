@@ -407,7 +407,7 @@
       (global.set $modules (list-new module))
       (global.set $current-module "main")
       (global.set $current-exports (list-new string))
-      (global.set $current-imports (list-new binding))
+      (global.set $current-imports (list-new imported))
       (global.set $current-source "")
       (global.set $types (list-new named-type))
       (register-mount-spec)
