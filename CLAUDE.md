@@ -110,6 +110,8 @@ embedded in the module to convert arguments and results.
 - `tokenizer.rs` — `tokenize()`: source → `Token` stream.
 - `parser.rs` — `parse_sexpr()` → `SExpr`; `parse_program()`/`parse_expr()` → typed
   `Program`/`Expr`.
+- `type_syntax.rs` — the `<>` forms, read as lists: `list<T>` → `(list T)`; its tests hold
+  Wisp's reader to the same table.
 - `macros.rs` — defmacro, syntax-rules, syntax-case, pattern matching.
 - `lower.rs` — `expand_generics()`/`Lowering`: monomorphize generics/traits, expand
   `derive`, resolve generic ADTs by name.
@@ -142,14 +144,15 @@ back-end differs.
 ## Language Features (Granite)
 
 Functions: `(fn name ((param type) ...) return-type body)`
-Generics: a `fn` with a `(where (Trait T) ...)` clause is a template, monomorphized per concrete type. A bare `(where T)` is an unconstrained type parameter; multiple allowed (`(where T U)`, `(where (Ord T) (Convert T U))`).
-Higher-order functions: a parameter typed `(-> arg... ret)` takes a function *name*, resolved at compile time — `(map f xs)` specializes to `map--f--T` with `f` inlined (defunctionalization; no runtime closures).
+**Types with arguments:** `list<T>`, `result<list<u8> string>`, `fn<T U -> V>`; spaces between arguments, not commas. Reader sugar for `(list T)` and `(-> T U V)`, which stay valid and are all that macros and later stages see (`type_syntax.rs`; Wisp's `reader.wisp` has the same rules). A `<` opens type arguments only right after a name, so `(< a b)`, `<=` and `string->bytes` are symbols.
+Generics: `(fn name<T U> (params) ret body)` is a template, monomorphized per concrete type. Constraints go in a clause after the return type: `(where Ord<T> Convert<T U>)`. The sugar puts `T` in that clause too, so the list form is `(fn name (params) ret (where T U) body)`.
+Higher-order functions: a parameter typed `fn<arg... -> ret>` takes a function *name*, resolved at compile time — `(map f xs)` specializes to `map--f--T` with `f` inlined (defunctionalization; no runtime closures).
 Imports/Exports: `(import module func ((param type) ...) return-type)`; `(export name)` or `(export (fn ...))`.
-**Variants/records:** `(variant name (case payload...) ...)`, `(record name (field type) ...)`; both may be generic (`(variant (Name T ...) ...)`), monomorphized by name in lowering.
+**Variants/records:** `(variant name (case payload...) ...)`, `(record name (field type) ...)`; both may be generic (`(variant Name<T ...> ...)`), monomorphized by name in lowering.
 **Match:** `(match e ((case binding...) body) ...)` — exhaustive, `_` wildcard supported.
-**Traits/instances:** `(trait (Name T ...) (fn method (params) : ret) ...)` + `(instance (Name Type ...) (fn method ... body) ...)`; resolve at compile time, expected type disambiguates return-typed methods.
+**Traits/instances:** `(trait Name<T ...> (fn method (params) : ret) ...)` + `(instance Name<Type ...> (fn method ... body) ...)`; resolve at compile time, expected type disambiguates return-typed methods.
 **Deriving:** `(derive Trait Type)` generates an instance at compile time (`Eq` on records and variants).
-**Substructural:** `(lin T)` = used exactly once, `(aff T)` = at most once; checker-only (erases to `T`). A variant case payload may be `(lin T)`/`(aff T)` — type-state (a linear value whose structural type narrows on `match`).
+**Substructural:** `lin<T>` = used exactly once, `aff<T>` = at most once; checker-only (erases to `T`). A variant case payload may be `lin<T>`/`aff<T>` — type-state (a linear value whose structural type narrows on `match`).
 **Capabilities:** `(capability Name)` declares an unforgeable linear resource; `(with-cap (c Name) body)` mints it (RAII, released strictly last), `(& c)` borrows without consuming, `(release-cap c)` is the terminal consumer.
 **Macros:** `(defmacro name (params...) template)`; quasiquote `` `expr ``, unquote `,expr`, splice `,@expr`.
 **Globals:** `(global $name type mut|const init-value)`, `(global.get $name)`, `(global.set $name value)`.

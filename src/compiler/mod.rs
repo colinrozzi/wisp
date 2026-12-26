@@ -26,6 +26,8 @@ mod repl;
 pub use repl::{Outcome, ReplSession};
 mod typecheck;
 pub(crate) use typecheck::*;
+mod type_syntax;
+pub(crate) use type_syntax::*;
 mod macros;
 mod wisp_contract;
 mod wisp_emit;

@@ -487,9 +487,9 @@ With `--manifest M` (0305), the package imports exactly the host interfaces M's
 
 With `--compile F` (one of the bundle's files, repeatable), the module F is **compiled**
 to a package and composed into the actor (compiled Wisp, docs/changes/WISP-COMPILER.md):
-- **F provides with contracts:** `(provide (contract-out (f (-> string s32 (list string)))))`.
-  The contracts are its interface: s32, s64, bool, string, `(list c)`, `(option c)`,
-  `(result c e)` and records so far.
+- **F provides with contracts:** `(provide (contract-out (f fn<string s32 -> list<string>>)))`.
+  The contracts are its interface: s32, s64, bool, string, `list<c>`, `option<c>`,
+  `result<c e>` and records so far.
 - **require binds it to the package:** interpreted code in the bundle requires F as
   usual and its calls go to the compiled code. A wrong-typed argument is refused before
   the call, blaming the caller; a result outside its contract is refused, blaming F.

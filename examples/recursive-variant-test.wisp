@@ -3,7 +3,7 @@
 ; Define a simple tree structure (simpler than full sexpr)
 (variant tree
   (leaf s32)
-  (node (list tree)))
+  (node list<tree>))
 
 ; Check if tree is a leaf
 (fn is-leaf ((t tree)) s32

@@ -46,7 +46,12 @@ frozen, and new language work goes into the Rust compiler.
 Type arguments are written `list<s32>`, `result<ticket string>`, in source as well as in
 docs.
 
-*Decided 2026-12-25 ([docs/proposals/TYPE-SYNTAX.md](docs/proposals/TYPE-SYNTAX.md), #222).*
+**So:** it is reader sugar for the list forms, `(list s32)`, which stay valid. The type
+checker, codegen and macros only see lists. `<` right after a name, with no space, opens
+type arguments; any other `<` is part of a symbol.
+
+*Decided 2026-12-25 ([docs/proposals/TYPE-SYNTAX.md](docs/proposals/TYPE-SYNTAX.md), #222; ticket
+t-0d8c29).*
 
 ## Granite programs can be proved
 
