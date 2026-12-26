@@ -36,7 +36,7 @@ The initial language has s32/s64 integers, f32/f64 floats, strings, symbols, lis
 u8 bytes, unit, named records and variants, typed lists, options, results, tuples,
 and built-in functions.
 
-A byte list (`(list u8)`) has two representations that behave the same: a typed
+A byte list (`list<u8>`) has two representations that behave the same: a typed
 list of `u8` values (what `list-push` onto `(list-new u8)` builds), and **packed
 bytes**, one `[len][data]` buffer in the layout of a string (values.wisp
 `bytes`). Packed bytes are what a host byte array decodes to (`fs-read`, tcp
@@ -205,8 +205,10 @@ invalid unexecuted branches and other static checks remain parity work.
 (match (rectangle 6 7) ((circle r) r) ((rectangle w h) (i32.mul w h))) ; 42
 ```
 
-Compound type declarations can nest `(list T)`, `(option T)`, `(result T E)`,
-and `(tuple T1 T2 ...)`, including named record/variant types. Empty lists and
+Compound type declarations can nest `list<T>`, `option<T>`, `result<T E>`,
+and `tuple<T1 T2 ...>`, including named record/variant types. This is Granite's
+[type syntax](../../README.md#types): the reader turns `list<T>` into the list
+`(list T)`, which you can also write, and which is how types print. Empty lists and
 absent option/result branches retain their declared types. Tuple construction
 infers each field's type; values can be passed, returned, and stored in other
 containers. Like the compiler, `(tuple ...)` requires at least one element and
@@ -219,7 +221,7 @@ there is currently no tuple projection form.
 (list-len xs)                        ; 1
 (some s32 42)                        ; (some 42)
 (some 42)                            ; (some 42)
-(none (list s32))                    ; (none)
+(none list<s32>)                     ; (none)
 (err s32 string "oops")              ; (err "oops")
 (ok 1)                               ; (ok 1)
 (err "oops")                         ; (err "oops")
@@ -236,8 +238,8 @@ label from its value, and a side with no payload is labelled `(tuple)`, as in a 
 result that does not declare that side. An untyped list is labelled with a tuple of
 its element labels, and a closure or a symbol with `(tuple)`. So `(ok 1)` builds
 the same value as `(ok s32 (tuple) 1)`. A function declared to return
-`(result s32 string)` compares both labels, so it still needs the typed form,
-`(ok s32 string 1)`; likewise `(none)` is not an `(option s32)`, and `(none s32)` is.
+`result<s32 string>` compares both labels, so it still needs the typed form,
+`(ok s32 string 1)`; likewise `(none)` is not an `option<s32>`, and `(none s32)` is.
 `ok`, `err`, `some` and `none` are forms, not functions: `(map ok xs)` does
 not work; wrap them in a lambda.
 
@@ -308,7 +310,7 @@ an update would copy it.
   goes. A container that holds itself, directly or through a closure, is never
   freed.
 
-Inside, a vector is a `(list value)` the container owns, changed with
+Inside, a vector is a `list<value>` the container owns, changed with
 Granite's in-place `list-set!`, `list-push!` and `list-truncate!`. A map
 (`containers.wisp`) keeps its entries in insertion order in parallel lists and
 finds them through an open-addressing table of entry indices, sized to a power
@@ -333,7 +335,7 @@ assignment before evaluating its expression. Duplicate declarations are errors.
   (global.set $counter (i32.add (global.get $counter) 1)))
 (next)                              ; 1
 (next)                              ; 2
-(global $items (list s32) mut 0)
+(global $items list<s32> mut 0)
 (global.set $items (list-new s32))
 (global.set $items (list-push (global.get $items) 42)) ; #<list s32 (42)>
 ```
@@ -475,19 +477,20 @@ those paths are incomplete in the Rust compiler. It rejects invalid builtin
 arguments instead of silently treating them as zero. Procedure bodies and helper
 functions from the ordinary session are not callable during expansion.
 
-Generic functions use the compiler's `where` syntax. Type parameters are inferred
+Generic functions use the compiler's syntax: `(fn name<T> ...)`, with constraints in
+a `where` clause. Type parameters are inferred
 from argument values and a known scalar return type. Compound signatures such as
-`(list T)`, `(option T)`, `(result T U)`, tuples, and `(-> T U)` are matched
+`list<T>`, `option<T>`, `result<T U>`, tuples, and `fn<T -> U>` are matched
 structurally. The interpreter substitutes concrete types into type annotations
 and constructors, then evaluates the function body with ordinary local bindings.
 It does not generate additional Wasm.
 
 ```lisp
-(trait (Add T) (fn add ((a T) (b T)) T))
-(instance (Add s32) (fn add ((a s32) (b s32)) s32 (i32.add a b)))
-(fn twice ((x T)) T (where (Add T)) (add x x))
+(trait Add<T> (fn add ((a T) (b T)) T))
+(instance Add<s32> (fn add ((a s32) (b s32)) s32 (i32.add a b)))
+(fn twice<T> ((x T)) T (where Add<T>) (add x x))
 (twice 21)                          ; 42
-(fn singleton ((x T)) (list T) (where T) (list-push (list-new T) x))
+(fn singleton<T> ((x T)) list<T> (list-push (list-new T) x))
 (list-get (singleton 42s64) 0)       ; 42s64
 ```
 
@@ -510,7 +513,7 @@ change the comparison. Signature checks and duplicate-instance checks run before
 publication. Both the Rust compiler's `=` method and the self-hosted compiler's
 `eq` spelling are recognized, with `=` preferred when present.
 
-Function parameters use `(-> argument-types... result-type)`. Typed functions,
+Function parameters use `fn<argument-types... -> result-type>`. Typed functions,
 generic functions, trait methods, and lexical closures can be passed as values.
 Function contracts check argument and return types when called. An untyped lambda
 does not itself supply type-inference information: infer its type from other
@@ -546,8 +549,8 @@ compiled directly for a host that keeps its Wasm instance alive. It also exports
 canonical source filename or empty for interactive input. Both use the Pack/Graph
 ABI. Hosts must supply two imports in the `wisp-source` module:
 
-- `resolve-path(base: string, path: string) -> (result string string)` returns a canonical filename.
-- `read-source(path: string) -> (result string string)` returns UTF-8 source.
+- `resolve-path(base: string, path: string) -> result<string string>` returns a canonical filename.
+- `read-source(path: string) -> result<string string>` returns UTF-8 source.
 
 Ordinary I/O failures use the result's error string. Reading Lisp syntax, expanding
 includes, and evaluating forms remain in Wisp. The local host implements these

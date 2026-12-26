@@ -1592,13 +1592,21 @@ pub(crate) fn parse_sexpr(
         Some((TokenKind::LParen, start_span)) => {
             let mut elems = Vec::new();
             let mut i = pos + 1;
+            let mut fn_type_params = false;
             loop {
                 match tokens.get(i).map(|t| (&t.kind, &t.span)) {
                     Some((TokenKind::RParen, end_span)) => {
                         let span = start_span.merge(end_span);
+                        if fn_type_params {
+                            elems = type_params_to_where(elems)?;
+                        }
                         return Ok((SExpr::List(elems, span), i + 1));
                     }
                     Some(_) => {
+                        // The name in `(fn name<T> ...)`.
+                        if elems.len() == 1 && head_sym(&elems) == Some("fn") {
+                            fn_type_params = opens_type(tokens, i);
+                        }
                         let (sexpr, next) = parse_sexpr(tokens, i)?;
                         elems.push(sexpr);
                         i = next;
@@ -1617,6 +1625,15 @@ pub(crate) fn parse_sexpr(
                 "unexpected closing parenthesis",
                 span.clone(),
             ));
+        }
+        Some((TokenKind::Symbol(_), _)) if opens_type(tokens, pos) => {
+            return parse_type_args(tokens, pos);
+        }
+        Some((TokenKind::TypeOpen | TokenKind::TypeClose, span)) => {
+            return Err(CompileError::new("expected a type here", span.clone()));
+        }
+        Some((TokenKind::Invalid(message), span)) => {
+            return Err(CompileError::new(message.clone(), span.clone()));
         }
         Some((TokenKind::Symbol(s), span)) => (SExpr::Sym(s.clone(), span.clone()), pos + 1),
         Some((TokenKind::Number(NumericToken::Int { value, ty }), span)) => (

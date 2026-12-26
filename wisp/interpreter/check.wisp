@@ -24,11 +24,28 @@
 ; ---- positions ----
 ; The reader's values carry no positions, so find a form's parts by reading it again:
 ; the start of each of its items, in the order items-of gives them.
-(fn part-starts ((src string) (pos s32)) (list s32)
-  (if (i32.eq (string-ref src pos) 40) (starts-from src (i32.add pos 1) (list-new s32))
-    ; 'x reads as (quote x): the prefix stands for the symbol
-    (list-push (list-push (list-new s32) pos)
-      (skip-space src (i32.add pos (prefix-length src pos))))))
+; A type written list<T> has no calls to place, so all its items are at its start.
+(fn part-starts ((src string) (pos s32) (items (list value))) (list s32)
+  (if (i32.eq (string-ref src pos) 40)
+    (match-starts items (starts-from src (i32.add pos 1) (list-new s32)) pos)
+    (if (atom-at? src pos) (same-starts pos (list-len items) (list-new s32))
+      ; 'x reads as (quote x): the prefix stands for the symbol
+      (list-push (list-push (list-new s32) pos)
+        (skip-space src (i32.add pos (prefix-length src pos)))))))
+; The reader gives a (fn name<T> ...) a where clause its text doesn't have. Place that at
+; the name. A (where ...) it added to has only type parameters: all are at its start.
+(fn match-starts ((items (list value)) (starts (list s32)) (pos s32)) (list s32)
+  (let (size (list-len starts))
+    (if (i32.eq size (list-len items)) starts
+      (if (if (i32.eq (i32.add size 1) (list-len items)) (string=? (symbol-name (list-get items 0)) "fn") 0)
+        (insert-start starts 0 (where-place items) (list-new s32))
+        (same-starts pos (list-len items) (list-new s32))))))
+(fn insert-start ((starts (list s32)) (index s32) (at s32) (out (list s32))) (list s32)
+  (if (i32.ge_s index (list-len starts)) out
+    (insert-start starts (i32.add index 1) at
+      (list-push (if (i32.eq index at) (list-push out (list-get starts 1)) out) (list-get starts index)))))
+(fn same-starts ((pos s32) (count s32) (out (list s32))) (list s32)
+  (if (i32.ge_s (list-len out) count) out (same-starts pos count (list-push out pos))))
 (fn starts-from ((src string) (pos s32) (out (list s32))) (list s32)
   (let (start (skip-space src pos))
     (if (i32.ge_s start (string-len src)) out
@@ -65,7 +82,7 @@
 (fn walk ((h hunt) (v value) (pos s32) (tail s32) (out (list string))) (list string)
   (let (items (items-of v))
     (if (i32.eq (list-len items) 0) out
-      (walk-form h (symbol-name (list-get items 0)) items (part-starts (hunt.src h) pos) pos tail out))))
+      (walk-form h (symbol-name (list-get items 0)) items (part-starts (hunt.src h) pos items) pos tail out))))
 
 (fn walk-form ((h hunt) (head string) (items (list value)) (starts (list s32)) (pos s32) (tail s32) (out (list string))) (list string)
   (if (if (i32.eq (list-len items) 3) (string=? (symbol-name (list-get items 1)) ":") 0)
@@ -105,7 +122,7 @@
     (walk-clauses h items starts (i32.add index 1) tail
       (let (clause (items-of (list-get items index)))
         (if (i32.eq (list-len clause) 0) out
-          (let (parts (part-starts (hunt.src h) (list-get starts index)))
+          (let (parts (part-starts (hunt.src h) (list-get starts index) clause))
             (walk-body h clause parts 1 tail (walk-at h clause parts 0 out))))))))
 (fn walk-arms ((h hunt) (items (list value)) (starts (list s32)) (index s32) (tail s32) (out (list string))) (list string)
   (if (i32.ge_s index (list-len items)) out
@@ -113,11 +130,11 @@
       (let (arm (items-of (list-get items index)))
         (if (i32.eq (list-len arm) 0) out
           (if (binds? (items-of (list-get arm 0)) 1 (hunt.name h)) out
-            (walk-body h arm (part-starts (hunt.src h) (list-get starts index)) 1 tail out)))))))
+            (walk-body h arm (part-starts (hunt.src h) (list-get starts index) arm) 1 tail out)))))))
 ; (let (name value) body ...) or (let ((name value) ...) body ...)
 (fn walk-let ((h hunt) (items (list value)) (starts (list s32)) (tail s32) (out (list string))) (list string)
   (let (pair (items-of (list-get items 1)))
-    (let (parts (part-starts (hunt.src h) (list-get starts 1)))
+    (let (parts (part-starts (hunt.src h) (list-get starts 1) pair))
       (let (several (if (list-len pair) (sequence? (list-get pair 0)) 1))
         (let (valued (if several (walk-bindings h pair parts 0 out) (walk-each h pair parts 1 0 out)))
           (if (if several (binds? pair 0 (hunt.name h)) (string=? (symbol-name (list-get pair 0)) (hunt.name h))) valued
@@ -127,13 +144,13 @@
     (walk-bindings h pairs starts (i32.add index 1)
       (let (pair (items-of (list-get pairs index)))
         (if (i32.eq (list-len pair) 0) out
-          (walk-each h pair (part-starts (hunt.src h) (list-get starts index)) 1 0 out))))))
+          (walk-each h pair (part-starts (hunt.src h) (list-get starts index) pair) 1 0 out))))))
 ; Inside a quasiquote only the unquotes that belong to it (level 1) are evaluated.
 (fn walk-quoted ((h hunt) (v value) (pos s32) (level s32) (out (list string))) (list string)
   (let (items (items-of v))
     (if (i32.eq (list-len items) 0) out
       (let (head (symbol-name (list-get items 0)))
-        (let (starts (part-starts (hunt.src h) pos))
+        (let (starts (part-starts (hunt.src h) pos items))
           (if (string=? head "quasiquote") (walk-quoted-items h items starts 1 (i32.add level 1) out)
             (if (i32.or (string=? head "unquote") (string=? head "unquote-splice"))
               (if (i32.eq level 1) (walk-each h items starts 1 0 out)
@@ -161,12 +178,12 @@
   (let (items (items-of v))
     (let (head (head-of v))
       (if (if (string=? head "module") 1 (if (string=? head "begin") 1 (string=? head "export")))
-        (definitions-from src items (part-starts src pos) 1 out)
+        (definitions-from src items (part-starts src pos items) 1 out)
         (if (i32.lt_s (list-len items) 3) out
-          (if (string=? head "define") (add-define src items (part-starts src pos) out)
+          (if (string=? head "define") (add-define src items (part-starts src pos items) out)
             (if (string=? head "fn")
               (let (name (symbol-name (list-get items 1)))
-                (list-push out (definition name 1 (binds? (items-of (list-get items 2)) 0 name) items (part-starts src pos) 3)))
+                (list-push out (definition name 1 (binds? (items-of (list-get items 2)) 0 name) items (part-starts src pos items) 3)))
               out)))))))
 (fn definitions-from ((src string) (items (list value)) (starts (list s32)) (index s32) (out (list definition))) (list definition)
   (if (i32.ge_s index (list-len items)) out
@@ -181,7 +198,7 @@
         (if (i32.or (i32.eq (string=? (head-of (list-get items 2)) "lambda") 0) (i32.lt_s (list-len lambda-items) 3)) out
           (let (name (symbol-name header))
             (list-push out (definition name 0 (binds? (items-of (list-get lambda-items 1)) 0 name)
-              lambda-items (part-starts src (list-get starts 2)) 2))))))))
+              lambda-items (part-starts src (list-get starts 2) lambda-items) 2))))))))
 
 (fn macros-in ((forms (list value)) (index s32) (out (list string))) (list string)
   (if (i32.ge_s index (list-len forms)) out

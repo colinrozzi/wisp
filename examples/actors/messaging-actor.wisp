@@ -11,25 +11,25 @@
 (import theater:simple/runtime log ((msg string)) s32)
 
 (export "theater:simple/actor.init"
-  (fn init ((state (option (list u8))))
-    (result (tuple (option (list u8))) string)
+  (fn init ((state option<list<u8>>))
+    result<tuple<option<list<u8>>> string>
     (begin
       (log "Messaging actor initialized!")
-      (ok (tuple (option (list u8))) string
+      (ok tuple<option<list<u8>>> string
           (tuple state)))))
 
 (export "theater:simple/message-server-client.handle-send"
-  (fn handle-send ((state (option (list u8))) (params (tuple (list u8))))
-    (result (tuple (option (list u8))) string)
+  (fn handle-send ((state option<list<u8>>) (params tuple<list<u8>>))
+    result<tuple<option<list<u8>>> string>
     (begin
       (log "Received message!")
-      (ok (tuple (option (list u8))) string
+      (ok tuple<option<list<u8>>> string
           (tuple state)))))
 
 (export "theater:simple/message-server-client.handle-request"
-  (fn handle-request ((state (option (list u8))) (params (tuple string (list u8))))
-    (result (tuple (option (list u8)) (tuple (option (list u8)))) string)
+  (fn handle-request ((state option<list<u8>>) (params tuple<string list<u8>>))
+    result<tuple<option<list<u8>> tuple<option<list<u8>>>> string>
     (begin
       (log "Received request!")
-      (ok (tuple (option (list u8)) (tuple (option (list u8)))) string
-          (tuple state (tuple (none (list u8))))))))
+      (ok tuple<option<list<u8>> tuple<option<list<u8>>>> string
+          (tuple state (tuple (none list<u8>)))))))
