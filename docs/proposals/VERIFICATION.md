@@ -37,8 +37,8 @@ What I found:
    - Compiled `list-get`, `string-ref` and `substring` don't check bounds (ticket 1 in §7).
      `(list-get xs -1)` returned 16, a word of the allocator's own header, where `granite eval`
      reports an error.
-   - A handler that traps leaves the actor paused with its globals half-written, and
-     `resume` carries on from there (§4.3).
+   - A handler that traps leaves its actor's globals half-written, and `resume` could
+     carry on from there (§4.3; decided, and fixed in Theater #300).
 
 What a proof would *not* say: that Z3, our condition generator, Granite's code generator,
 wasmtime or Theater are correct. §6 lists everything trusted.
@@ -477,9 +477,8 @@ does it for Kubernetes controllers.
 
 ### 4.3 A trap halfway
 
-If a handler traps, Theater records the error and pauses the actor. It doesn't roll back
-memory. `resume` then continues with whatever the globals held. So this handler can break
-a proved invariant:
+A handler that traps leaves its globals as they were at that moment: nothing rolls back
+memory. If anything runs in the actor again, this handler can break a proved invariant:
 
 ```lisp
 (begin
@@ -494,8 +493,14 @@ being interrupted are all outside the proof. Two answers, and I'd take both:
   stores it with one instruction. The state is therefore always the old one or the new
   one. `granite verify` should require it: at most one `global.set` of a global with an
   invariant on each path, and no import call after it.
-- **Ask Theater not to resume a trapped actor without a restart,** or to make it explicit.
-  That is a Theater decision, so it's a separate ticket.
+- **Never run a trapped actor again.** Decided 2026-12-25 (t-16fae9b3fdd8), as Erlang does
+  it: the caller gets an error, the actor ends, and its supervisor starts it again from
+  `init`, never from the last state. Before, Theater ended a trapped actor too, but until
+  it had, `resume` was accepted and ran the half-written state (reproduced). Theater #300
+  makes the instance refuse every call after a trap.
+
+The second is enough to keep an invariant over one actor's state. The first still makes
+the proof easier, and what a dead actor leaves easier to read.
 
 The first rule leads to the shape t-db319c describes, and it's also the easiest to prove:
 a pure `step : (state, event) -> (state, outputs)`, and a thin handler that calls it,
@@ -750,7 +755,7 @@ Sizes are relative: S, M, L. None of these has been filed.
 | 7 | Refuse a call whose export `requires` fails, as a badly typed one is refused | S | 6 |
 | 8 | Type invariants on records and variants | S | 6 |
 | 9 | **Actor invariants, checked after each export,** with `establishes` and the one-store-last rule | M | 6 |
-| 10 | Decide what resuming a trapped actor should do (Theater) | S | |
+| 10 | Decide what resuming a trapped actor should do (Theater): never; Theater #300 | S | |
 
 **Stage 2: proof**
 
