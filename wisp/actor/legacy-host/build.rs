@@ -11,6 +11,7 @@ mod granite_crypto;
 
 fn main() {
     compile_actor();
+    compile_checker();
     write_actor_sources();
 
     let version = std::env::var("THEATER_REPL_VERSION")
@@ -85,6 +86,19 @@ fn compile_actor() {
         &out_dir.join("actor.wasm"),
         &manifest_dir.join("../actor.wasm"),
     );
+}
+
+/// Compile the interpreter's `check.wisp` to `$OUT_DIR/check.wasm`, which src/check.rs embeds.
+/// compile_actor already watches the interpreter's sources and GRANITE_RC.
+fn compile_checker() {
+    let manifest_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let source = manifest_dir.join("../../interpreter/check.wisp");
+    if let Err(error) =
+        granite::compiler::compile(&source, &out_dir.join("check"), Default::default())
+    {
+        panic!("compiling wisp/interpreter/check.wisp failed: {error:#}");
+    }
 }
 
 /// Refuse a granite-crypto.wasm whose sha256 isn't the one granite-crypto.toml pins.

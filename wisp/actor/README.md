@@ -69,6 +69,7 @@ LISP
 | `services` | each boot-list service: state, restarts, session id, last death |
 | `start <name>` | start a boot-list service that is stopped, exited or given up, with a fresh restart limit |
 | `repl` | interactive stdin/stdout prompt against a private session (for a human) |
+| `check <path>...` | check Wisp files, or every `*.wisp` under a directory, without running them (below); needs no daemon |
 | `version` | print the installed version (also `--version`) |
 | `upgrade` | download the latest release and replace this binary in place |
 
@@ -79,6 +80,28 @@ and `follow` print one `handler: result` line per firing, the event dropped and 
 string result raw. These defaults are for reading: a raw string can span lines or
 look like any other value. Scripts should parse `eval --literal` and `read --full`
 / `follow --full`, which print exactly what the session's printer writes.
+
+**`check`** reads each file with the reader sessions use and prints one line per finding,
+`PATH: error: …` or `PATH: warning: …`, and nothing for a file with none:
+
+```text
+$ theater-repl check lib
+lib/a.wisp: error: line 12, column 1: unclosed parenthesis: the one that opens here is never closed
+lib/b.wisp: warning: line 5, column 19: sum calls itself outside tail position; this fails past 4096 nested levels
+```
+
+An **error** is a file no session can load, and makes `check` exit 1. Run it after a
+merge: git can join two branches that each added a `)` to one line into a file that is
+one short, with no conflict. A **warning** is a recursive call that nests one or more
+evaluator levels each time round, so it works on a short list and fails with `evaluation
+nesting limit` on one of a few thousand items (inside a quasiquote, past 128 levels).
+Make it a tail call with an accumulator (like `map-from` in `wisp/std/list.wisp`), or
+leave it if its input stays small: warnings don't change the exit status. Every call of a
+typed `fn` nests, tail or not, because its result is checked after it returns; write a
+long loop with `define`. `check` looks at `define`s and `fn`s that call themselves, and
+at two in one file that call each other. It can't see a call through another name or into
+another file, and it passes over uses of macros the file defines. It is for Wisp, not for
+Granite sources, which are also named `.wisp`.
 
 A **session** is any interpreter actor in the runtime: an actor that exports
 `theater:simple/wisp.evaluate`, whether `new` made it or another actor spawned it

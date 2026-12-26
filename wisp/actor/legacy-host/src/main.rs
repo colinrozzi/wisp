@@ -13,6 +13,7 @@ use wisp_interpreter_actor::{
 };
 
 mod boot;
+mod check;
 mod inspect;
 
 /// The actor built into the binary (compiled by build.rs). A released
@@ -184,6 +185,17 @@ enum Command {
     Repl,
     /// Print the installed version.
     Version,
+    /// Check Wisp files without running them, with the reader sessions use. An error:
+    /// the file can't be read (unbalanced parentheses, a bad string). A warning: a
+    /// function calls itself, or a function that calls it back, so that each call
+    /// nests, which works on short lists and fails past 4096 levels; a tail call with
+    /// an accumulator loops instead. Prints nothing and exits 0 when there is nothing
+    /// to say; exits 1 if there is an error, not for warnings. Needs no daemon.
+    Check {
+        /// Wisp files, or directories to search for *.wisp.
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
     /// Build a bundled package (0290): this release's Wisp actor with FILE...
     /// (paths under ROOT, embedded under those same paths) built into its wasm,
     /// plus the standard library unless ROOT has its own std/ files. Writes
@@ -317,6 +329,12 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Command::Upgrade => upgrade(),
+        Command::Check { paths } => {
+            if !check::run(&paths)? {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
         client => run_client(client, port).await,
     }
 }
@@ -1340,6 +1358,7 @@ async fn run_client(command: Command, port: u16) -> Result<()> {
         Command::Serve
         | Command::Repl
         | Command::Version
+        | Command::Check { .. }
         | Command::Upgrade
         | Command::Bundle { .. } => {
             unreachable!("handled in main")
