@@ -544,7 +544,8 @@
               (mk-result-type ok (read-type-tag (global.get $tag-end))))
             (if (i32.eq tag (i32.const 22))              ; MAP (0x16): tag + key + value
               (let (k (read-type-tag (i32.add addr (i32.const 1))))
-                (unary-type "map" (read-type-tag (global.get $tag-end))))
+                (sequence (list-push (list-push (list-push (list-new value) (symbol "map")) k)
+                  (read-type-tag (global.get $tag-end)))))
               (if (i32.or (i32.eq tag (i32.const 9)) (i32.eq tag (i32.const 8))) ; RECORD/VARIANT: tag + namelen + name
                 (let (name (rdstr (i32.add addr (i32.const 1))))
                   (begin
@@ -603,7 +604,8 @@
           (if (rd8 (i32.add p (i32.const 4)))
             (compound (mk-result-type ok-ty err-ty) (if is-err "err" "ok")
               (list-push (list-new value) (dec-node (rd32 (i32.add p (i32.const 5))))))
-            (compound (mk-result-type ok-ty err-ty) (if is-err "err" "ok") (list-new value))))))))
+            ; as pack refuses it: whatever takes the value apart reads a payload
+            (begin (dec-fail "unmarshal: a result has no payload") (nil))))))))
 
 ; COUNT child indices (u32 each) from `indices`; stops at the first bad one.
 (fn unmarshal-children ((indices s32) (count s32) (i s32) (acc (list value))) (list value)

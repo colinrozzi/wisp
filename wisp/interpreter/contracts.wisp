@@ -128,7 +128,7 @@
 (fn add-contracts ((entries (list value)) (index s32)) value
   (if (i32.ge_s index (list-len entries)) (nil)
     (let (entry (items-of (list-get entries index)))
-      (if (i32.or (i32.ne (list-len entry) 2) (i32.eq (symbol? (list-get entry 0)) 0))
+      (if (if (i32.ne (list-len entry) 2) 1 (i32.eq (symbol? (list-get entry 0)) 0))
         (failure "contract-out expects (name contract) entries")
         (let (name (symbol-name (list-get entry 0)))
           (let (c (quote-value (list-get entry 1)))
