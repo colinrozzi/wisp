@@ -320,38 +320,88 @@ impl Interpreter {
         // fire first. Must sit above the step budget's fuel cost so the graceful
         // "step limit" error wins over a hard fuel trap; scaled with the 1M budget.
         self.store.set_fuel(20_000_000_000)?;
-        let input = pack::encode(&Value::Tuple(vec![
-            Value::String(source.into()),
-            Value::String(base.into()),
-        ]))?;
-        let ptr = self.alloc.call(&mut self.store, input.len() as i32)?;
-        let slots = self.alloc.call(&mut self.store, 8)?;
-        self.memory.write(&mut self.store, ptr as usize, &input)?;
-        // Wasm runs on the calling thread's stack, which may be smaller than
-        // WASM_STACK (test threads get 2 MiB), so evaluate on a thread sized for it.
-        let (store, evaluate, len) = (&mut self.store, &self.evaluate, input.len() as i32);
-        let status = std::thread::scope(|s| {
-            std::thread::Builder::new()
-                .stack_size(EVAL_THREAD_STACK)
-                .spawn_scoped(s, || evaluate.call(store, (ptr, len, slots, slots + 4)))?
-                .join()
-                .map_err(|_| anyhow::anyhow!("evaluator thread panicked"))?
-        })?;
-        ensure!(status == 0, "interpreter ABI returned status {status}");
-        let mut pointer_and_length = [0; 8];
-        self.memory
-            .read(&self.store, slots as usize, &mut pointer_and_length)?;
-        let ptr = u32::from_le_bytes(pointer_and_length[..4].try_into()?) as usize;
-        let len = u32::from_le_bytes(pointer_and_length[4..].try_into()?) as usize;
-        let end = ptr.checked_add(len).context("invalid output length")?;
-        let bytes = self
-            .memory
-            .data(&self.store)
-            .get(ptr..end)
-            .context("interpreter output outside memory")?;
-        match pack::decode(bytes)? {
-            Value::String(text) => Ok(text),
-            _ => bail!("interpreter returned a non-string value"),
-        }
+        call_for_text(
+            &mut self.store,
+            self.memory,
+            &self.alloc,
+            &self.evaluate,
+            &Value::Tuple(vec![
+                Value::String(source.into()),
+                Value::String(base.into()),
+            ]),
+        )
+    }
+}
+
+/// Call an export with `input` by the Pack ABI and give the string it returns.
+fn call_for_text<T: Send>(
+    store: &mut Store<T>,
+    memory: Memory,
+    alloc: &TypedFunc<i32, i32>,
+    export: &TypedFunc<(i32, i32, i32, i32), i32>,
+    input: &Value,
+) -> Result<String> {
+    let input = pack::encode(input)?;
+    let ptr = alloc.call(&mut *store, input.len() as i32)?;
+    let slots = alloc.call(&mut *store, 8)?;
+    memory.write(&mut *store, ptr as usize, &input)?;
+    // Wasm runs on the calling thread's stack, which may be smaller than
+    // WASM_STACK (test threads get 2 MiB), so evaluate on a thread sized for it.
+    let (running, len) = (&mut *store, input.len() as i32);
+    let status = std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(EVAL_THREAD_STACK)
+            .spawn_scoped(s, || export.call(running, (ptr, len, slots, slots + 4)))?
+            .join()
+            .map_err(|_| anyhow::anyhow!("evaluator thread panicked"))?
+    })?;
+    ensure!(status == 0, "interpreter ABI returned status {status}");
+    let mut pointer_and_length = [0; 8];
+    memory.read(&*store, slots as usize, &mut pointer_and_length)?;
+    let ptr = u32::from_le_bytes(pointer_and_length[..4].try_into()?) as usize;
+    let len = u32::from_le_bytes(pointer_and_length[4..].try_into()?) as usize;
+    let end = ptr.checked_add(len).context("invalid output length")?;
+    let bytes = memory
+        .data(&*store)
+        .get(ptr..end)
+        .context("interpreter output outside memory")?;
+    match pack::decode(bytes)? {
+        Value::String(text) => Ok(text),
+        _ => bail!("interpreter returned a non-string value"),
+    }
+}
+
+/// The source checker (`wisp/interpreter/check.wisp`), compiled: the reader a session
+/// uses, and the search for recursive calls that nest. It evaluates nothing and has no
+/// host to call.
+pub struct Checker {
+    module: Module,
+}
+
+impl Checker {
+    /// Load a compiled checker package from its bytes.
+    pub fn from_wasm(wasm: &[u8]) -> Result<Self> {
+        let mut config = Config::new();
+        config.wasm_tail_call(true);
+        config.max_wasm_stack(WASM_STACK);
+        let engine = Engine::new(&config)?;
+        Ok(Self {
+            module: Module::from_binary(&engine, wasm)?,
+        })
+    }
+
+    /// The findings in one file's text, each a line that starts `error: ` (it can't be
+    /// read, so nothing after that place was checked) or `warning: `.
+    pub fn check(&self, source: &str) -> Result<Vec<String>> {
+        let mut store = Store::new(self.module.engine(), ());
+        let instance = Linker::new(self.module.engine()).instantiate(&mut store, &self.module)?;
+        let memory = instance
+            .get_memory(&mut store, "memory")
+            .context("checker has no memory")?;
+        let alloc = instance.get_typed_func(&mut store, "__pack_alloc")?;
+        let check = instance.get_typed_func(&mut store, "check")?;
+        let input = Value::String(source.into());
+        let text = call_for_text(&mut store, memory, &alloc, &check, &input)?;
+        Ok(text.lines().map(String::from).collect())
     }
 }
