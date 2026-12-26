@@ -150,6 +150,7 @@ const STD: &[(&str, &str)] = &[
     ("std/list.wisp", include_str!("../wisp/std/list.wisp")),
     ("std/str.wisp", include_str!("../wisp/std/str.wisp")),
     ("std/result.wisp", include_str!("../wisp/std/result.wisp")),
+    ("std/http.wisp", include_str!("../wisp/std/http.wisp")),
 ];
 
 /// The answer to a host call that needs Theater, which this local host does not have:

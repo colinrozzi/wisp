@@ -39,6 +39,10 @@ const STD_SOURCES: &[(&str, &str)] = &[
             "/../../std/result.wisp"
         )),
     ),
+    (
+        "std/http.wisp",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/http.wisp")),
+    ),
 ];
 
 const VERSION: &str = env!("THEATER_REPL_VERSION");
