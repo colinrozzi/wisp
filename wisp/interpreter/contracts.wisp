@@ -35,7 +35,7 @@
 (fn contract-problem ((c value) (strict s32)) string
   (value-case c
     ((symbol n) (contract-name-problem n strict))
-    ((identifier n key) (contract-name-problem n strict))
+    ((identifier n key home) (contract-name-problem n strict))
     ((sequence items) (contract-form-problem items strict))
     (else (string-append "not a contract: " (show c)))))
 (fn contract-name-problem ((n string) (strict s32)) string
@@ -131,6 +131,7 @@
       (if (if (i32.ne (list-len entry) 2) 1 (i32.eq (symbol? (list-get entry 0)) 0))
         (failure "contract-out expects (name contract) entries")
         (let (name (symbol-name (list-get entry 0)))
+         (if (i32.eq (unbound-in? name (global.get $session-macros)) 0) (macro-contract-problem name)
           (let (c (quote-value (list-get entry 1)))
             (if (failed? c) (failure (string-append "contract-out: " (string-append name (string-append ": " (failure-message c)))))
               (let (items (items-of c))
@@ -143,7 +144,7 @@
                         (global.set $current-exports
                           (if (name-member? (global.get $current-exports) 0 name) (global.get $current-exports)
                             (list-push (global.get $current-exports) name)))
-                        (add-contracts entries (i32.add index 1))))))))))))))
+                        (add-contracts entries (i32.add index 1)))))))))))))))
 
 ; NAME from SOURCE as a requiring module sees it: wrapped if contracted.
 (fn contract-wrap ((source string) (name string) (v value)) value
@@ -160,7 +161,7 @@
   (if (i32.ge_s depth 4096) 0
     (value-case c
       ((symbol n) (contract-name-admits? n v))
-      ((identifier n key) (contract-name-admits? n v))
+      ((identifier n key home) (contract-name-admits? n v))
       ((sequence items) (contract-form-admits? items v (i32.add depth 1)))
       (else 0))))
 (fn contract-name-admits? ((n string) (v value)) s32

@@ -11,7 +11,8 @@
 ; and depth+1 for any other; apply-typed adds a level for every call of an `fn`. A change
 ; to those rules belongs here too. It is a heuristic about names: it can't see how long a
 ; list gets, a call through another name, or into another file, and it passes over a use
-; of a macro the file defines, whose expansion decides what is tail.
+; of a macro the file defines, whose expansion decides what is tail. A macro the file
+; requires looks like a function to it.
 (include "reader.wisp")
 (include "runtime.wisp")
 
@@ -200,10 +201,12 @@
             (list-push out (definition name 0 (binds? (items-of (list-get lambda-items 1)) 0 name)
               lambda-items (part-starts src (list-get starts 2) lambda-items) 2))))))))
 
+; The macros the file defines, at its top level or in its modules, whose forms are put at
+; the end of the list to walk.
 (fn macros-in ((forms (list value)) (index s32) (out (list string))) (list string)
   (if (i32.ge_s index (list-len forms)) out
     (let (form (list-get forms index))
-      (macros-in forms (i32.add index 1)
+      (macros-in (if (string=? (head-of form) "module") (copy-list (items-of form) 1 forms) forms) (i32.add index 1)
         (if (if (i32.or (string=? (head-of form) "defmacro") (string=? (head-of form) "define-syntax")) (i32.gt_s (list-len (items-of form)) 1) 0)
           (list-push out (symbol-name (list-get (items-of form) 1))) out)))))
 

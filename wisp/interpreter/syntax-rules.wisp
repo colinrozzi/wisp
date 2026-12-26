@@ -1,5 +1,5 @@
 ; Declarative macros. Captures are trees of syntax lists, indexed by ellipsis rank.
-; Introduced identifiers carry fresh keys; substitutions preserve caller keys.
+; Introduced identifiers carry fresh keys and the macro's module; substitutions preserve caller keys.
 (global $syntax-id s32 mut 0)
 (global $sr-vars (list value) mut 0)
 (record sr-match (ok s32) (bindings (list binding)))
@@ -93,7 +93,7 @@
                           (if (failed? rules) rules
                             (begin
                               (global.set $pending-macros (upsert-binding (global.get $pending-macros) name
-                                (sequence (list-push (list-push (list-push (list-new value)
+                                (declared-here name (list-push (list-push (list-push (list-new value)
                                   (symbol "syntax-rules")) (sequence literals)) rules))))
                               (nil))))))))))))))))
 
@@ -181,7 +181,7 @@
       (if (i32.or (i32.eq n -2) (if (i32.and (i32.ge_s n 0) (i32.ge_s count 0)) (i32.ne n count) 0)) -2
         (sr-count-items items (i32.add index 1) vars captures path (if (i32.ge_s n 0) n count))))))
 (fn sr-introduce ((name string) (scope string)) value
-  (identifier name (string-append scope name)))
+  (identifier name (string-append scope name) (global.get $macro-home)))
 (fn sr-template ((template value) (vars (list value)) (captures (list binding)) (path (list value)) (scope string)) value
   (if (i32.ge_s (global.get $macro-steps) 10000) (failure "macro expansion step limit")
     (begin
@@ -214,12 +214,13 @@
   (let (parts (items-of definition))
     (begin
       (global.set $syntax-id (i32.add (global.get $syntax-id) 1))
-      (sr-try-rules (items-of (list-get parts 2)) 0 (items-of (list-get parts 1)) (form-head input) input
+      (sr-try-rules (items-of (list-get parts 2)) 0 (items-of (list-get parts 1)) (symbol-name (list-get parts 4))
+        input (as-declared input (symbol-name (list-get parts 4)))
         (string-append " syntax:" (string-append (show (integer (global.get $syntax-id))) ":"))))))
-(fn sr-try-rules ((rules (list value)) (index s32) (literals (list value)) (name string) (input value) (scope string)) value
-  (if (i32.ge_s index (list-len rules)) (failure (string-append "no matching syntax rule: " name))
+(fn sr-try-rules ((rules (list value)) (index s32) (literals (list value)) (name string) (input value) (declared value) (scope string)) value
+  (if (i32.ge_s index (list-len rules)) (failure (string-append "no matching syntax rule: " (form-head input)))
     (let (parts (items-of (list-get rules index)))
-      (let (matched (sr-match-pattern (list-get parts 0) input literals name))
+      (let (matched (sr-match-pattern (list-get parts 0) declared literals name))
         (if (sr-match.ok matched)
           (sr-template (list-get parts 1) (items-of (list-get parts 2)) (sr-match.bindings matched) (list-new value) scope)
-          (sr-try-rules rules (i32.add index 1) literals name input scope))))))
+          (sr-try-rules rules (i32.add index 1) literals name input declared scope))))))

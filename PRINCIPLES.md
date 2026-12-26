@@ -24,6 +24,29 @@ should be used more. Write in the REPL, then ship compiled.
 
 *Colin, 2026-12-25.*
 
+## The REPL and a file mean the same thing
+
+Source means the same typed at the REPL, loaded from a file or written in a module. So
+every form is expanded just before it is evaluated, wherever it is, and a macro applies
+only in the module that declares or requires it: the session's own macros stop at a
+module's edge, because a module that leaned on them would fail when loaded from a file.
+
+**So:** a form that works on one line of the REPL works in a file, and the other way round.
+
+*Decided 2026-12-25 (ticket t-03a523,
+[docs/proposals/WISP-MACRO-EXPORTS.md](docs/proposals/WISP-MACRO-EXPORTS.md)).*
+
+## A `defmacro` isn't exported
+
+A module can provide a `define-syntax` macro but not a `defmacro`. A `defmacro`'s names are
+looked up where it is used, so an exported one would break under a prefix or capture the
+importer's names. Allowing it later is easy, and withdrawing it is not.
+
+**So:** `provide` of a `defmacro` is an error that says to write it with `syntax-rules`.
+
+*Decided 2026-12-25 (ticket t-03a523,
+[docs/proposals/WISP-MACRO-EXPORTS.md](docs/proposals/WISP-MACRO-EXPORTS.md)).*
+
 ## Compiled Wisp is the main line
 
 What ships is compiled Wisp: Wisp compiled through Granite to wasm. The interpreter is

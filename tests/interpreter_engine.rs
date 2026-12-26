@@ -627,6 +627,7 @@ async fn engine_session() {
     reload_session(&mut first, &files, &calls).await;
     reload_declarations_session(&mut first, &files).await;
     contract_reload_session(&mut first, &files).await;
+    macro_files_session(&mut first, &files).await;
     // A required file that does not read names its path and the error's place.
     files.lock().unwrap().insert(
         "lib/broken.wisp".to_string(),
@@ -962,6 +963,85 @@ async fn prefixed_reload(first: &mut WasmtimeInstance, files: &Files) {
         evaluate(first, "p/gone")
             .await
             .contains("unbound symbol: p/gone")
+    );
+}
+
+/// A required file declares and exports macros as a typed module does, a failed load leaves
+/// none behind, and reload gives importers the new macro for what they expand from then on.
+async fn macro_files_session(first: &mut WasmtimeInstance, files: &Files) {
+    let set = |path: &str, text: &str| {
+        files
+            .lock()
+            .unwrap()
+            .insert(path.to_string(), text.to_string());
+    };
+    let version = |template: &str, more: &str| {
+        format!(
+            "(module mac (provide grade{more})\n  (define base (lambda (x) (+ x 1)))\n  (define-syntax grade (syntax-rules () ((_ x) {template})))\n  (define-syntax spare (syntax-rules () ((_) 5))))"
+        )
+    };
+    set("lib/mac.wisp", &version("(base x)", " spare"));
+    set(
+        "lib/mac-user.wisp",
+        "(module mac-user (provide used) (require (prefix-in m/ mac) \"./mac.wisp\") (define used (lambda (x) (m/grade x))))",
+    );
+    assert_eq!(
+        evaluate(
+            first,
+            "(require mac-user \"lib/mac-user.wisp\") (require mac) (list (used 1) (grade 1) (spare))"
+        )
+        .await,
+        "(2 2 5)"
+    );
+    // The new macro is what main expands with; mac-user's code was expanded with the old.
+    set("lib/mac.wisp", &version("(* 10 (base x))", ""));
+    assert_eq!(evaluate(first, "(reload mac)").await, "(m/spare spare)");
+    assert_eq!(evaluate(first, "(list (used 1) (grade 1))").await, "(2 20)");
+    assert_eq!(
+        evaluate(first, "(spare)").await,
+        "error: unbound symbol: spare"
+    );
+    assert_eq!(evaluate(first, "(reload mac-user)").await, "()");
+    assert_eq!(evaluate(first, "(used 1)").await, "20");
+    // A reload that fails keeps the old macro.
+    set("lib/mac.wisp", &version("(nope", ""));
+    assert!(evaluate(first, "(reload mac)").await.starts_with("error:"));
+    assert_eq!(evaluate(first, "(grade 1)").await, "20");
+    // A macro may become a function, and a function a macro.
+    set(
+        "lib/mac.wisp",
+        "(module mac (provide grade) (define grade (lambda (x) 30)))",
+    );
+    assert_eq!(evaluate(first, "(reload mac)").await, "()");
+    assert_eq!(evaluate(first, "(car (list (grade 1) grade))").await, "30");
+    set("lib/mac.wisp", &version("40", ""));
+    assert_eq!(evaluate(first, "(reload mac)").await, "()");
+    assert_eq!(evaluate(first, "(grade 1)").await, "40");
+    // A form that can't expand fails the load, naming the form, and nothing is kept: not
+    // the module, nor a macro the file declared outside it.
+    set(
+        "lib/mac-bad.wisp",
+        "(define-syntax loose (syntax-rules () ((_) 1)))\n(module mac-bad (provide v) (define-syntax one (syntax-rules () ((_) 1)))\n  (define v (one 2)))",
+    );
+    assert_eq!(
+        evaluate(first, "(require mac-bad \"lib/mac-bad.wisp\")").await,
+        "error: cannot load module mac-bad: lib/mac-bad.wisp: in (define v ...): no matching syntax rule: one"
+    );
+    assert_eq!(
+        evaluate(first, "(loose)").await,
+        "error: unbound symbol: loose"
+    );
+    // The step limit is for what one form's macros make, not for a file's length.
+    let mut long = String::from("(module long (provide last)\n");
+    for i in 0..1200 {
+        long.push_str(&format!(" (define a{i} (lambda (x) (+ x (* 2 {i}))))\n"));
+    }
+    long.push_str(" (define last (a1199 1)))");
+    assert!(long.len() < 65536);
+    set("lib/long.wisp", &long);
+    assert_eq!(
+        evaluate(first, "(require long \"lib/long.wisp\") last").await,
+        "2399"
     );
 }
 

@@ -371,18 +371,19 @@ checked before expansion. A template can call other macros recursively.
 `(answer ,x ,@(list 1 2))             ; (answer 42 1 2)
 ```
 
-Includes expand first. Then all direct top-level macro declarations are collected
-and all remaining forms are expanded before evaluation, allowing a function to
-use a macro declared later in the same load graph. Definitions persist between
-inputs; the latest definition wins. Existing functions and closures retain their
+Includes expand first. Then all direct top-level macro declarations are collected, so
+a function can use a macro declared later in the same load graph, and each remaining form
+is expanded just before it is evaluated, so a `require` brings its macros to the forms
+after it, on the same line too. An input, a file and a `(module ...)` body all work this
+way. Definitions persist between inputs; the latest definition wins. Existing functions and closures retain their
 already expanded bodies. Quote protects data from expansion; quasiquote expands
 only the expressions in active unquotes. Backquote, comma, and comma-at also work
 for ordinary runtime list construction, with nested quasiquotes tracking their
 own commas. Splicing requires a Lisp list, and standalone comma forms are errors.
 
-Invalid macro declarations or expansion failures publish neither new macros nor
-ordinary definitions. After successful expansion the macro table is published;
-a subsequent evaluation error retains it along with earlier successful effects.
+An invalid macro declaration publishes neither new macros nor ordinary definitions.
+Otherwise the macros are published before anything is evaluated, and a form that fails, to
+expand or to evaluate, leaves them and the effects of the forms before it.
 Macros cannot generate new include directives or macro declarations for another
 collection pass. Quotation prefixes, `quote`, `include`, `defmacro`, and
 `define-syntax` are reserved macro names.
@@ -415,15 +416,41 @@ enough template ellipses; malformed rules are rejected before publication.
 Introduced identifiers have a fresh binding identity for each expansion. This
 applies to `let`, lambda and typed function parameters, and match bindings.
 Substituted syntax preserves its caller identity. Introduced free identifiers
-resolve in the top-level session environment, so a caller's local binding cannot
-capture a macro's helper reference. Top-level redefinition still affects those
+resolve at the top level of the module that declared the macro, so neither a caller's
+local binding nor its module can capture a macro's helper reference. Top-level redefinition still affects those
 helpers, like ordinary functions. Quotation prints/materializes ordinary symbols;
 private identities do not become user-visible names. Record/variant type names,
 field names, explicit globals, and literal keyword matching remain name-based.
 
-All macro forms share a persistent namespace: the latest declaration wins,
-including across forms. The existing expansion/publication and recovery rules
-apply to each. Local macro declarations are not supported.
+All macro forms share one persistent namespace in a module (the session is the module
+`main`): the latest declaration wins, including across forms. The existing
+expansion/publication and recovery rules apply to each. Local macro declarations are not
+supported.
+
+A macro applies only in the module that declares it, and in those that require it from
+there. `provide` and `require` take it by name, as they take a function, with the same
+import sets and clashes:
+
+```lisp
+(module check
+  (provide check)
+  (define fail (lambda (what) (list "failed" what)))   ; private
+  (define-syntax check
+    (syntax-rules () ((_ e) (if e 1 (fail 'e))))))
+(require (prefix-in c/ check))
+(c/check (> 1 2))                    ; ("failed" (> 1 2)): fail is check's own
+```
+
+- The session's own macros don't apply inside a `(module ...)`.
+- In a module a name is a macro or a define: one that is both is an error at its end. In
+  the session, a later `define` shadows a macro it required.
+- A `defmacro` can't be provided, because its names would be looked up where it is used.
+  A provided `define-syntax` macro may use one, though, and then they mean what they do in
+  its own module. `(contract-out ...)` of a macro is refused.
+- `(reload NAME)` gives importers the new macro for what they expand from then on; code
+  already expanded keeps the old expansion until its own module is reloaded.
+- A module compiled with `bundle --compile` can't declare or require macros yet.
+
 The self-hosted compiler does not implement `syntax-rules`; the Rust
 compiler follows the same ellipsis rules, but does not match numeric or string literal
 patterns, so those cases have interpreter-specific tests.
@@ -574,7 +601,7 @@ load graph. Include nesting and reader nesting are limited to 64, evaluator
 nesting to 4096 (non-tail levels; tail calls run flat), and each evaluation or handler call to 1,000,000 steps. `(step-limit)` returns
 that limit and `(step-limit N)` sets it for the session, from the next evaluation or handler
 call, between 1,000 and 20,000,000. A restarted session starts at the default again. Macro expansion allows at most
-100 nesting levels and 10,000 syntax/transformer visits per input. The local host also applies
+100 nesting levels and 10,000 visits to syntax that macros produce per top-level form. The local host also applies
 Wasmtime fuel to reader/printer and expansion work, which can be exhausted before
 the file limits are reached. The others
 are fixed implementation limits, not an expanded request protocol.

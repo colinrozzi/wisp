@@ -500,6 +500,7 @@ to a package and composed into the actor (compiled Wisp, docs/changes/WISP-COMPI
 - **require binds it to the package:** interpreted code in the bundle requires F as
   usual and its calls go to the compiled code. A wrong-typed argument is refused before
   the call, blaming the caller; a result outside its contract is refused, blaming F.
+- **No macros yet:** a compiled module that declares a macro, or requires one, is refused.
 - **Steps still count:** the package charges every function call against the
   evaluation's step limit, so an infinite loop in it ends with `evaluation step limit`.
 - **Nothing leaks:** the package's exports stay inside the actor.
@@ -610,6 +611,10 @@ Require one with a prefix, or take only the names you need:
 (require (only-in list map fold) "std/list.wisp")    ; just map and fold
 (require (prefix-in l/ (only-in list sort)))         ; l/sort
 ```
+
+A module can provide a `define-syntax` macro as it provides a function, and it is required
+the same way. The names it introduces are its own module's, whatever yours defines (see
+[the interpreter README](../interpreter/README.md)).
 
 ### HTTP services: `std/http`
 

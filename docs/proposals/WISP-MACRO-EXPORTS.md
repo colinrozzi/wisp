@@ -1,6 +1,7 @@
 # Exporting macros from Wisp modules
 
-**Status**: Proposed, nothing built. The questions at the end need an answer first.
+**Status**: Bricks A, B and C are built (2026-12-26, ticket t-03a52312a37a). D is not:
+compiled modules refuse macros by name.
 **Started**: 2026-12-25 (ticket t-48a793a527aa)
 **Related**: [WISP-MODULES.md](../changes/WISP-MODULES.md) decision 4, which deferred
 this; the macro sections of [the interpreter README](../../wisp/interpreter/README.md).
@@ -21,7 +22,7 @@ this; the macro sections of [the interpreter README](../../wisp/interpreter/READ
 
 `c/check` expands in `app`, and the `fail` it introduces is `check`'s private one.
 
-## What happens today
+## What happened before
 
 Checked in the REPL's evaluator on 2026-12-25:
 
@@ -90,17 +91,40 @@ introduced names that remember their module.
    own expander over the module before emitting it, not a second one written in Rust, so
    the two can't disagree.
 
+## As built
+
+What the proposal left open, tested in `tests/interpreter.rs` and
+`tests/interpreter_engine.rs`:
+
+- **The step limit** (10,000) is per top-level form and counts only syntax that macros
+  produce, so a long file that uses few macros doesn't reach it.
+- **An expansion failure in a module or a file** names its form, as an evaluation failure
+  does. A bad declaration is still refused before anything runs.
+- **What a macro declares** where it is used belongs to that module. A name the caller gave
+  is the caller's, and a record, variant or trait the template names is found by the
+  template's own uses of it.
+- **A private `defmacro` used by an exported macro** expands as if its template were
+  written in that macro's, so its names are the home module's too.
+- **`and`, `or` and `cond`** in a template are the core forms unless the home module
+  defines the name, whatever the importer defines.
+- **In the session**, the last of a `require`, a `define` and a macro declaration has the
+  name, as with functions. Declaring a macro and defining the same name there still keeps
+  both, as before.
+- **`provide` and `require` forms** aren't themselves expanded.
+
 ## Bricks
 
-Each is a PR with its own tests, and useful alone:
+Each is useful alone (A to C went in together):
 
 - **A. Macros inside modules** (1 and 2): declared, used and private there, in files too.
 - **B. Home-module resolution** (4). It must come before C, or exports would freeze the
   wrong meaning into libraries.
 - **C. `provide` and `require` of macros** (3, 5 and 7), with import sets and `reload`.
-- **D. Compiled modules** (8).
+- **D. Compiled modules** (8). Refusing is done; sharing the expander isn't.
 
 ## Questions for Colin
+
+Answered 2026-12-25 on ticket t-03a52312a37a: yes to all three, as recommended.
 
 1. **Should typed input also expand form by form?** Then
    `(require check "check.wisp") (check 1)` works on one line. The cost: today a failed
