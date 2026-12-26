@@ -4,6 +4,14 @@ use super::*;
 // and the CGRF/Pack encode+decode glue. Downstream of parse/lower/type-check. The
 // heap runtime is heap.rs; reference counting is rc.rs.
 
+/// Trap unless local `index` is an index of the list or string in local `object`: both
+/// start with their length. Unsigned, so a negative index is out of range too.
+fn emit_index_check(out: &mut String, pad: &str, index: u32, object: u32) {
+    out.push_str(&format!(
+        "{pad}local.get {index}\n{pad}local.get {object}\n{pad}i32.load\n{pad}i32.ge_u\n{pad}if\n{pad}  call $__granite_index_out_of_bounds\n{pad}end\n"
+    ));
+}
+
 // Expression emission threads distinct lexical and type environments recursively.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gen_expr(
@@ -1442,10 +1450,7 @@ pub(crate) fn gen_expr(
             let value_local = env.declare_local(elem_type.clone());
             out.push_str(&format!("{pad}local.set {value_local}\n"));
 
-            // Unsigned: a negative index is out of range too.
-            out.push_str(&format!(
-                "{pad}local.get {index_local}\n{pad}local.get {list_local}\n{pad}i32.load\n{pad}i32.ge_u\n{pad}if\n{pad}  unreachable\n{pad}end\n"
-            ));
+            emit_index_check(out, &pad, index_local, list_local);
             let addr_local = env.declare_local(Type::S32);
             out.push_str(&format!(
                 "{pad}local.get {list_local}\n{pad}i32.load offset=8\n{pad}local.get {index_local}\n{pad}i32.const {elem_size}\n{pad}i32.mul\n{pad}i32.add\n{pad}local.set {addr_local}\n"
@@ -1542,6 +1547,7 @@ pub(crate) fn gen_expr(
             );
             let index_local = env.declare_local(Type::S32);
             out.push_str(&format!("{}local.set {}\n", pad, index_local));
+            emit_index_check(out, &pad, index_local, list_local);
 
             // Load data pointer
             out.push_str(&format!("{}local.get {}\n", pad, list_local));
@@ -1618,20 +1624,19 @@ pub(crate) fn gen_expr(
             gen_expr(
                 string, out, indent, env, signatures, globals, records, variants, false,
             );
-            let operand = (rc_on() && !borrowed).then(|| {
-                let l = env.declare_local(Type::S32);
-                out.push_str(&format!("{}local.tee {}\n", pad, l));
-                l
-            });
-            out.push_str(&format!("{}i32.const 4\n", pad));
-            out.push_str(&format!("{}i32.add\n", pad));
+            let str_local = env.declare_local(Type::S32);
+            out.push_str(&format!("{pad}local.set {str_local}\n"));
             gen_expr(
                 index, out, indent, env, signatures, globals, records, variants, false,
             );
-            out.push_str(&format!("{}i32.add\n", pad));
-            out.push_str(&format!("{}i32.load8_u\n", pad));
-            if let Some(l) = operand {
-                emit_drop_local(out, &pad, l, &Type::Str);
+            let index_local = env.declare_local(Type::S32);
+            out.push_str(&format!("{pad}local.set {index_local}\n"));
+            emit_index_check(out, &pad, index_local, str_local);
+            out.push_str(&format!(
+                "{pad}local.get {str_local}\n{pad}local.get {index_local}\n{pad}i32.add\n{pad}i32.load8_u offset=4\n"
+            ));
+            if rc_on() && !borrowed {
+                emit_drop_local(out, &pad, str_local, &Type::Str);
             }
             Type::S32
         }
@@ -1658,6 +1663,11 @@ pub(crate) fn gen_expr(
                 end, out, indent, env, signatures, globals, records, variants, false,
             );
             out.push_str(&format!("{}local.set {}\n", pad, end_local));
+
+            // start <= end <= length, unsigned: a negative bound is past any length.
+            out.push_str(&format!(
+                "{pad}local.get {start_local}\n{pad}local.get {end_local}\n{pad}i32.gt_u\n{pad}local.get {end_local}\n{pad}local.get {str_local}\n{pad}i32.load\n{pad}i32.gt_u\n{pad}i32.or\n{pad}if\n{pad}  call $__granite_index_out_of_bounds\n{pad}end\n"
+            ));
 
             // Calculate new length: end - start
             let new_len_local = env.declare_local(Type::S32);
