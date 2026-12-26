@@ -210,7 +210,7 @@ The CLI has two execution commands:
   module it passes nothing, or one string with `--input`. Prefer `run`.
 
 The compiler metadata encoder, both runners, and Rust-backed REPL use CGRF v3
-through Packr v0.24.1 (imported as `pack`). The version is pinned once in the root
+through Packr (imported as `pack`). The version is pinned once, in the root
 `Cargo.toml` under `[workspace.dependencies]`. Recompile older `.wasm` artifacts
 before using them with these runners; changing an old artifact's header alone
 does not update its generated encoding code.

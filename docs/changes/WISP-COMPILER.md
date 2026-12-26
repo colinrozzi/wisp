@@ -1,12 +1,35 @@
 # Wisp Compiler (compile a Wisp module to a Pack package; import packages into Wisp)
 
-**Status**: plan (2026-12-06, ticket 0319), for colin, tova and lux to go through before
-tickets. Below it, the October design and B0 (wisp #56), kept as history: the plan builds
-on them and changes how a compiled module meets the world (contracts, bundle-time
-composition).
+**Status**: M0 to M3 shipped (2026-12-06 to 12-09): a Wisp module with contracts compiles
+to a package, composed into its bundle by `theater-repl bundle --compile F`. "What
+shipped" is next. The plan it was built from (2026-12-06, ticket 0319) follows, lightly
+corrected, and below that the October design and B0 (wisp #56), kept as history.
 **Related**: [WISP-MODULES.md](WISP-MODULES.md), [WISP-DISTRIBUTION.md](WISP-DISTRIBUTION.md),
 granite-crypto (github.com/colinrozzi/granite-crypto: the composition pattern), experiment
 doc/wisp-packages (bundles, `--manifest`).
+
+## What shipped
+
+| Milestone | PRs | What |
+|---|---|---|
+| M0 | #182 | `contract-out` on provides, checked between modules, blaming whoever broke the contract (`wisp/interpreter/contracts.wisp`) |
+| M1 | #183 | the runtime split: `wisp/interpreter/runtime.wisp` compiles and runs without the reader or evaluator |
+| M2 | #186, #189, #190 | the emitter (`src/compiler/wisp_emit.rs`), contracted provides as typed exports (`src/compiler/wisp_contract.rs`), `bundle --compile F`, and `require` binding a compiled module |
+| M3 | #192, #196, #197, #199, #203 | host calls under the actor's grants (`--compile F=iface,iface`), one copy of a module's state, a module's top level run at `require`, strings crossing as bytes |
+
+Usage is in [wisp/actor/README.md](../../wisp/actor/README.md#bundled-packages).
+
+- **Measured** (#186, field's event parser): ~236 µs and 371 steps per event compiled,
+  ~6,300 µs and ~6,335 steps interpreted, so ~27x faster and ~17x fewer steps. The
+  package was ~700 KB after `wasm-opt`: builtins reached by name keep everything
+  reachable.
+- **Contracts the compiled boundary carries:** `s32 s64 bool string`, `(list c)`,
+  `(option c)`, `(result c e)` and records. Not yet: floats, `bytes`, `(tuple c ...)`,
+  variants and refinements (`and`, `one-of`). Never: `(or c ...)` outside a variant.
+- **Forms the emitter compiles** are listed at the top of `wisp_emit.rs`. Any other form
+  is refused by name.
+- **Not built:** importing a package that isn't compiled Wisp
+  (`(require x (package "path/to/m.wasm"))`).
 
 ## The plan (2026-12-06)
 
@@ -21,10 +44,10 @@ Order: **(1)** split the runtime from the evaluator and **(2)** contract-out in 
 A module's interface is its provides with contracts:
 
     (provide (contract-out
-      (event-parse (-> string string string (list string)))
+      (event-encode (-> string string string string (list string) (list string) string string))
       (scope-covers? (-> string string bool))))
 
-**The contract language** is the mapping between Wisp values and Pack types, one to one: `s32 s64 f64 bool string bytes`, `(list c)`, `(option c)`, `(result c e)`, `(tuple c ...)`, and the module's own records and variants. **Refinements** (`(and string (max-len 200))`, `(one-of "a" "b")`) are checked at run time in both modes; the pact gets their base type. **Not in contracts:** lambdas, maps, vectors, symbols, untyped values; a provided function whose contract names one can't compile (it can still be provided without a contract, interpreted only). No function contracts inside an argument at first: a callback can't cross a package boundary.
+**The contract language** is the mapping between Wisp values and Pack types, one to one: `s32 s64 f64 bool string bytes`, `(list c)`, `(option c)`, `(result c e)`, `(tuple c ...)`, and the module's own records and variants. **Refinements** (`(and string (max-len 200))`, `(one-of "a" "b")`) are checked at run time in both modes; the pact gets their base type. **`(or c ...)` is interpreted-only**: it describes a value of several shapes, which no Pack type does except a variant, so the compiler refuses a provided function whose contract has an `or` outside a variant. A module to be compiled gives such a function a Pack-shaped interface instead: eventmodel's `event-parse` used to answer either a nine-field list or `(list "error: why")`, and for M2 became `(-> string string string (result event string))` with `event` a record, so neither an error nor a field can be misread by its shape. **Not in contracts:** lambdas, maps, vectors, symbols, untyped values; a provided function whose contract names one can't compile (it can still be provided without a contract, interpreted only). No function contracts inside an argument at first: a callback can't cross a package boundary.
 
 **Checked only between modules,** never within one (as Racket): a call inside a module costs nothing extra. A violation is an error that says who broke the contract: `event-parse: store.wisp passed s32 where string was promised`, or `event-parse returned (list s32 ...) where (list string) was promised` (the module's fault).
 
@@ -75,7 +98,7 @@ Core Wisp work first, each useful on its own:
 ### Milestones
 
 - **M0: contract-out** in the interpreter (another agent can take it, with this document as spec) and **M1: the runtime split** (beck), in parallel: neither needs the other.
-- **M2: compile eventmodel.wisp** to a package: its four provides contracted, its code first-order plus the lambdas it passes to fold. store.wisp imports it in the node bundle. **Done when:** the interpreted and compiled module give identical answers on field's parser cases (the 47 canonical-form cases and the 35 header-rule cases), the node bundle passes field's tests, and the 12-06 pull page fits the step limit with room. **Measured:** speed per event, package size, bundle size.
+- **M2: compile eventmodel.wisp** to a package: its four provides contracted (`event-parse` and `event-read` answering `(result event string)`, `scope-covers?` a `bool`), its code first-order plus the lambdas it passes to fold. store.wisp imports it in the node bundle. **Done when:** the interpreted and compiled module give identical answers on field's parser cases (the 47 canonical-form cases and the 35 header-rule cases), the node bundle passes field's tests, and the 12-06 pull page fits the step limit with room. **Measured:** speed per event, package size, bundle size.
 - **Then decide,** with M2's numbers: the full compiler (every builtin, closures throughout, records and variants), import of non-Wisp packages, the site's modules.
 
 ### Risks and what is unknown

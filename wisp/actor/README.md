@@ -465,7 +465,8 @@ With `--manifest M` (0305), the package imports exactly the host interfaces M's
 With `--compile F` (one of the bundle's files, repeatable), the module F is **compiled**
 to a package and composed into the actor (compiled Wisp, docs/changes/WISP-COMPILER.md):
 - **F provides with contracts:** `(provide (contract-out (f (-> string s32 (list string)))))`.
-  The contracts are its interface: s32, s64, bool, string and `(list c)` so far.
+  The contracts are its interface: s32, s64, bool, string, `(list c)`, `(option c)`,
+  `(result c e)` and records so far.
 - **require binds it to the package:** interpreted code in the bundle requires F as
   usual and its calls go to the compiled code. A wrong-typed argument is refused before
   the call, blaming the caller; a result outside its contract is refused, blaming F.
@@ -797,7 +798,7 @@ that keeps failing cannot pile up connections (0341). `(memory-stats)`
 returns `(("heap-bytes" n) ("heap-pages" n) ("bindings" n) ("modules" n)
 ("types" n) ("macros" n) ("events" n) ("events-dropped" n) ("handles" n)
 ("event-seq" n) ("cursors" n))`; `heap-bytes` is the allocator's live bytes
-(allocated and not yet freed; garbage nothing frees yet still counts),
+(allocated and not yet freed),
 `heap-pages` is the memory's size in 64 KiB pages (memory never shrinks, so
 this is the high-water mark), and
 `events-dropped` counts every firing the limit has dropped.
@@ -871,9 +872,9 @@ read-source:  func(path: string) -> result<string, string>
 
 Stock `theater spawn` doesn't provide it; the embedding host (here `legacy-host/`)
 registers it and builds the bundle from `sources.json`. Definitions persist in the
-session's Wasm heap until the actor stops; there is no GC — recreate a session to
-reclaim its heap. Validated against Theater rev
-`e2546700e00cb8c4a8050f27c62388bd57646483`, Packr 0.24.1.
+session's Wasm heap until they are redefined or the actor stops. The heap is reference
+counted: a value is freed when nothing holds it any more, though wasm memory never
+shrinks. The Theater revision and Packr version are pinned in `legacy-host/Cargo.toml`.
 
 | File | Purpose |
 | --- | --- |

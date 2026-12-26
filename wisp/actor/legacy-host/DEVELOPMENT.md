@@ -4,14 +4,15 @@ A Wisp-written evaluator running as a real Theater actor. One actor owns one
 persistent session. The local host supplies immutable source bundles and routes
 calls through Theater's mailbox; it does not evaluate Wisp itself.
 
-The source and shareable package live together in this directory; see [README.md](README.md).
+The actor's source and shareable package live in the directory above; see [its README](../README.md).
 `build.rs` compiles `../actor.wisp` whenever the actor's source or the compiler
 changes, so a plain `cargo build` here is all a fresh clone needs. `actor.wasm` is
 generated and not in git. `repl` and `serve` compile nothing at run time.
 
-This crate has its own Cargo workspace and lockfile. Theater is pinned by git
-rev in `Cargo.toml` (`cbb48982a66ab6adbf71b3ad9c6067a90c5dfb98` as of 2026-10-25).
-Packr resolves to 0.24.1 alongside Wisp; the upstream CLI's separate lockfile uses 0.24.0.
+This crate has its own Cargo workspace and lockfile. `Cargo.toml` pins Theater by git
+rev (the same one for every `theater*` crate) and Packr, which composes bundles, by
+exact version. Granite pins its own Packr in the root `Cargo.toml`, so this lockfile
+holds two versions of it.
 
 The lockfile also locks `granite` (the root crate, a path dependency). When the
 root `Cargo.toml` changes its dependencies, commit this `Cargo.lock` as it was
@@ -136,7 +137,8 @@ Limits: 4096 source bytes per evaluation, 32 KiB socket frames, 256 bundle files
 (initially 1 MiB). Existing evaluator depth/step limits still apply. Theater's
 epoch deadlines are 60 seconds for init and 300 seconds for other guest calls;
 the local Rust REPL's additional 20-million-fuel policy is not installed here.
-There is no GC: close/recreate a session to reclaim its heap. Language errors
+The heap is reference counted, so a session frees what it no longer holds, but wasm
+memory never shrinks: recreate a session to give its pages back. Language errors
 are recoverable; a Wasm trap or memory exhaustion may require a fresh actor.
 
 ## Validation
