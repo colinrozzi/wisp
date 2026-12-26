@@ -2,6 +2,8 @@
 
 This repo holds **two languages**, and the one-liner is: **Granite compiles Wisp.**
 
+**[PRINCIPLES.md](PRINCIPLES.md)** holds the decisions that shape Granite and Wisp, with the reason for each. Read it before changing how things work.
+
 **Granite** is a statically typed, ahead-of-time language that compiles
 S-expressions to WebAssembly — WASM instructions nearly 1:1, plus variants and
 records, exhaustive `match`, hygienic macros, traits and generics, substructural

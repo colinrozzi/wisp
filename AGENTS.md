@@ -5,6 +5,8 @@ agent, not only Claude: what Granite and Wisp are, the layout, the commands, the
 compiler's stages, testing and coding style. Where this file and CLAUDE.md differ,
 CLAUDE.md is right. This file holds only what CLAUDE.md doesn't say.
 
+- **[PRINCIPLES.md](PRINCIPLES.md)** holds the decisions that shape Granite and Wisp, with
+  the reason for each. Judge a change by it, and add to it when a change makes a new one.
 - Work inside `nix develop`: it supplies Rust and the native build dependencies.
 - Pull requests, CI, releases and generated files: [CONTRIBUTING.md](CONTRIBUTING.md).
 - Keep scratch build products under `target/` (an explicit out-stem such as
