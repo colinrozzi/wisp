@@ -80,7 +80,6 @@
   ; (viewer-start addr packages home peers): serve on addr; the rest is core-start's.
   (define viewer-start (lambda (addr packages home peers)
     (begin
-      (step-limit 20000000)   ; a list costs about 1,500 steps a ticket: 13,000 tickets
       (vector-push! running (core-start packages home peers))
       (set-interval "sync" 5000)
       (tcp-set-write-timeout 10000)   ; a client that won't read can't hold the actor

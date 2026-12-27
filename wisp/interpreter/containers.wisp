@@ -29,7 +29,7 @@
         (i32.or (string=? name "hash-map") (string=? name "equal?"))))))
 
 (fn copy-values ((items (list value)) (i s32) (out (list value))) (list value)
-  (if (i32.ge_s i (list-len items)) out
+  (if (i32.ge_s i (list-len items)) (begin (charge-items i) out)
     (copy-values items (i32.add i 1) (list-push out (list-get items i)))))
 
 ; ---------------------------------------------------------------------------
@@ -262,7 +262,7 @@
 
 ; The live entries as a fresh list: their keys (0), values (1), or (k v) pairs (2).
 (fn table-items ((t hash-table) (what s32) (i s32) (out (list value))) (list value)
-  (if (i32.ge_s i (list-len (hash-table.keys t))) out
+  (if (i32.ge_s i (list-len (hash-table.keys t))) (begin (charge-items i) out)
     (table-items t what (i32.add i 1)
       (if (i32.lt_s (list-get (hash-table.hashes t) i) 0) out
         (list-push out
@@ -272,7 +272,7 @@
                 (list-get (hash-table.vals t) i))))))))))
 
 (fn table-copy ((t hash-table) (i s32) (out hash-table)) hash-table
-  (if (i32.ge_s i (list-len (hash-table.keys t))) out
+  (if (i32.ge_s i (list-len (hash-table.keys t))) (begin (charge-items i) out)
     (begin
       (if (i32.lt_s (list-get (hash-table.hashes t) i) 0) 0
         (begin (table-set out (list-get (hash-table.keys t) i) (list-get (hash-table.vals t) i)) 0))
@@ -298,7 +298,7 @@
   (compound (unary-type "option" (sequence (list-push (list-new value) (symbol "tuple")))) "none" (list-new value)))
 
 (fn make-vector-items ((n s32) (fill value) (out (list value))) (list value)
-  (if (i32.ge_s (list-len out) n) out (make-vector-items n fill (list-push out fill))))
+  (if (i32.ge_s (list-len out) n) (begin (charge-items n) out) (make-vector-items n fill (list-push out fill))))
 (fn hash-map-pairs ((args (list value)) (i s32) (t hash-table)) value
   (if (i32.ge_s i (list-len args)) (map-value t)
     (let (r (table-set t (list-get args i) (list-get args (i32.add i 1))))

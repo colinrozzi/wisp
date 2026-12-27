@@ -12,16 +12,31 @@
 ; (from traits.wisp)
 (global $instances (list trait-implementation) mut 0)
 
+; What the builtins have copied since it was last asked, in evaluation steps. Values are
+; immutable, so (list-push xs v) or (cdr xs) copies the list, and a loop that grows one
+; takes time by its square. Each step takes these too, so that the step limit bounds the
+; time a loop takes whatever it does: copying 64 items, or 4096 bytes of a string, takes
+; about as long as a step or less. A smaller copy costs only its own step.
+(global $copy-steps s32 mut 0)
+(fn charge-items ((n s32)) s32
+  (begin (global.set $copy-steps (i32.add (global.get $copy-steps) (i32.div_s n 64))) 0))
+(fn charge-bytes ((n s32)) s32
+  (begin (global.set $copy-steps (i32.add (global.get $copy-steps) (i32.div_s n 4096))) 0))
+(fn take-copy-steps () s32
+  (let (n (global.get $copy-steps))
+    (begin (global.set $copy-steps 0) n)))
+
 ; (from evaluator.wisp)
 (fn apply-builtin ((name string) (args (list value))) value
   (if (string=? name "list") (rt-list args)
     (if (list-query? name) (apply-list-query name args)
     (if (string=? name "error") (apply-error args)
+    (if (string=? name "error-text") (apply-error-text args)
     (if (string=? name "not") (rt-not args)
     (if (string=? name "car") (rt-car args)
     (if (string=? name "cdr") (rt-cdr args)
     (if (string=? name "cons") (rt-cons args)
-      (rt-binary name args)))))))))
+      (rt-binary name args))))))))))
 
 ; Each builtin apply-builtin dispatches to, as its own function: compiled Wisp calls them
 ; directly (wisp_emit), so a package keeps only the builtins it names.
@@ -37,21 +52,23 @@
       ((sequence items)
         (if (i32.eq (list-len items) 0) (failure "car/cdr expects a nonempty list")
           (if car? (list-get items 0)
-            (sequence (copy-list items 1 (list-new value))))))
+            (begin (charge-items (list-len items)) (sequence (copy-list items 1 (list-new value)))))))
       ; A typed list's cdr keeps its element type, so a walk over (list u8)
       ; bytes stays a byte list all the way down.
       ((typed-list element items)
         (if (i32.eq (list-len items) 0) (failure "car/cdr expects a nonempty list")
           (if car? (list-get items 0)
-            (typed-list element (copy-list items 1 (list-new value))))))
+            (begin (charge-items (list-len items)) (typed-list element (copy-list items 1 (list-new value)))))))
       ((bytes b)
         (if (i32.eq (bytes-len b) 0) (failure "car/cdr expects a nonempty list")
-          (if car? (bytes-ref b 0) (bytes (bytes-from b 1)))))
+          (if car? (bytes-ref b 0) (begin (charge-bytes (bytes-len b)) (bytes (bytes-from b 1))))))
       (else (failure "car/cdr expects a list")))))
 (fn rt-cons ((args (list value))) value
   (if (i32.ne (list-len args) 2) (failure "expected two arguments")
     (value-case (list-get args 1)
-      ((sequence items) (sequence (copy-list items 0 (list-push (list-new value) (list-get args 0)))))
+      ((sequence items)
+        (begin (charge-items (list-len items))
+          (sequence (copy-list items 0 (list-push (list-new value) (list-get args 0))))))
       (else (failure "cons expects a list as its second argument")))))
 ; + - * / = and the comparisons. + - * / take two or more numbers and work from the
 ; left, (- a b c) being (- (- a b) c); the others take two.
@@ -87,6 +104,26 @@
     (value-case (list-get args 0)
       ((text message) (failure message))
       (else (failure (show (list-get args 0)))))))
+
+; (error-text e): an error as text. Host verbs give some errors as a string (call) and
+; some as a variant (spawn-actor, fs-read), which is there to match on; to say what went
+; wrong, this makes either one text: a string is itself, and a variant is its case and what
+; the case holds, "spawn-failed: bad-manifest: no package".
+(fn apply-error-text ((args (list value))) value
+  (if (i32.ne (list-len args) 1) (failure "error-text expects one argument")
+    (text (error-words (list-get args 0) ""))))
+(fn error-words ((v value) (out string)) string
+  (value-case v
+    ((text s) (string-append out s))
+    ((aggregate name id case-name fields) (case-words v case-name fields out))
+    ((open-variant type-name case-name tag fields) (case-words v case-name fields out))
+    ((compound ty case-name fields) (case-words v case-name fields out))
+    (else (string-append out (show v)))))
+(fn case-words ((v value) (case-name string) (fields (list value)) (out string)) string
+  (if (i32.eq (list-len fields) 0) (string-append out case-name)
+    (if (i32.eq (list-len fields) 1)
+      (error-words (list-get fields 0) (string-append out (string-append case-name ": ")))
+      (string-append out (show v)))))
 
 ; (from evaluator.wisp)
 (fn copy-list ((items (list value)) (index s32) (out (list value))) (list value)
@@ -302,7 +339,7 @@
     (i32.or (i32.or (string=? name "=") (comparison? name))
       (i32.or (string=? name "list")
         (i32.or (i32.or (string=? name "car") (i32.or (string=? name "cdr") (string=? name "cons")))
-          (i32.or (list-query? name) (i32.or (string=? name "error") (string=? name "not"))))))))
+          (i32.or (list-query? name) (i32.or (i32.or (string=? name "error") (string=? name "error-text")) (string=? name "not"))))))))
 
 ; (from integers.wisp)
 ; The ordering builtins < > <= >= work on every numeric type; integers compare signed.

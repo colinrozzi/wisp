@@ -1223,6 +1223,56 @@ fn a_bundled_package_runs_from_its_own_sources_only() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// `spawn-actor` of a manifest's text without `inline:` says so, and `error-text` makes one
+/// helper serve its error, a file's and a call's (t-b9d779).
+#[test]
+fn a_manifest_as_text_needs_inline_and_the_error_says_so() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/daemon-test")
+        .join(format!("{}-spawn-error", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let daemon = Daemon::start(&root);
+    daemon.ok(&["new", "s"]);
+    let said = |source: &str| {
+        let out = daemon.cli(&["eval", "s", source]);
+        format!("{}{}", text(&out.stdout), text(&out.stderr))
+    };
+    let hint = "a manifest given as text starts with inline:";
+    let manifest = r#"name = \"x\"\nversion = \"0.1.0\"\n"#;
+    let out = said(&format!("(spawn-actor \"{manifest}\")"));
+    assert!(
+        out.contains("spawn-failed") && out.contains("bad-manifest") && out.contains(hint),
+        "{out}"
+    );
+    // A path that isn't there is only that, and text with the prefix is read as a manifest.
+    let out = said("(spawn-actor \"/no/such.toml\")");
+    assert!(out.contains("No such file") && !out.contains(hint), "{out}");
+    let out = said(&format!("(spawn-actor \"inline:{manifest}\")"));
+    assert!(
+        out.contains("bad-manifest") && !out.contains("No such file") && !out.contains(hint),
+        "{out}"
+    );
+
+    said(
+        r#"(define need (lambda (doing r) (match r ((ok v) v) ((err e) (error (string-append doing ": " (error-text e)))))))"#,
+    );
+    for (source, expected) in [
+        (
+            r#"(need "starting" (spawn-actor "/no/such.toml"))"#,
+            "starting: spawn-failed: bad-manifest: failed to load manifest: ",
+        ),
+        (
+            r#"(need "keeping" (fs-append "no/such/dir" "x"))"#,
+            "keeping: not-found: no/such/dir: ",
+        ),
+        (r#"(need "asking" (call "nobody" "f"))"#, "asking: "),
+    ] {
+        let out = said(source);
+        assert!(out.contains(expected), "{source}: {out}");
+    }
+}
+
 /// 0292 (lux), and theater:simple/keys (0305): a child's keys are its own block's,
 /// never its spawner's. A child whose manifest says keys = [] can't sign with its
 /// spawner's key, whatever the manifest's package line says: with one (a path or

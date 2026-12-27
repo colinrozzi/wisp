@@ -441,7 +441,7 @@ pub(crate) fn contract_export(
         contract_text(result)
     );
     let export = format!(
-        "(export \"wisp:module/{module}.wisp-pkg--{m}--{n}\" (fn wisp-export-{m}--{n} ({params}) (result {rt} (list u8))\n  (begin\n    (wisp-start)\n    (global.set $wisp-steps wisp-budget)\n    (let (r (let (init (wisp-init--{m})) (if (failed? init) init ({target_fn} {values}))))\n      (begin\n        (global.set $wisp-used (i32.sub wisp-budget (global.get $wisp-steps)))\n        (value-case r\n          ((failure why) (err {rt} (list u8) (string-to-bytes why)))\n          (else (match ({check} r)\n            ((ok x) (ok {rt} (list u8) x))\n            ((err expected) (err {rt} (list u8) (string-to-bytes \"{blame}\")))))))))))",
+        "(export \"wisp:module/{module}.wisp-pkg--{m}--{n}\" (fn wisp-export-{m}--{n} ({params}) (result {rt} (list u8))\n  (begin\n    (wisp-start)\n    (global.set $wisp-steps wisp-budget)\n    (let (r (let (init (wisp-init--{m})) (if (failed? init) init ({target_fn} {values}))))\n      (begin\n        (global.set $wisp-used (i32.add (take-copy-steps) (i32.sub wisp-budget (global.get $wisp-steps))))\n        (value-case r\n          ((failure why) (err {rt} (list u8) (string-to-bytes why)))\n          (else (match ({check} r)\n            ((ok x) (ok {rt} (list u8) x))\n            ((err expected) (err {rt} (list u8) (string-to-bytes \"{blame}\")))))))))))",
         m = module_ident(module),
         n = module_ident(name),
         params = params.join(" "),
@@ -539,7 +539,7 @@ pub(crate) fn contract_caller(
 /// the start's failure as an err; a later call's start is then a no-op.
 pub(crate) fn start_export(module: &str) -> String {
     format!(
-        "(export \"wisp:module/{module}.wisp-pkg-start--{m}\" (fn wisp-export-start--{m} ((wisp-budget s32)) (result s32 (list u8))\n  (begin\n    (wisp-start)\n    (global.set $wisp-steps wisp-budget)\n    (let (r (wisp-init--{m}))\n      (begin\n        (global.set $wisp-used (i32.sub wisp-budget (global.get $wisp-steps)))\n        (value-case r ((failure why) (err s32 (list u8) (string-to-bytes why))) (else (ok s32 (list u8) 0))))))))\n",
+        "(export \"wisp:module/{module}.wisp-pkg-start--{m}\" (fn wisp-export-start--{m} ((wisp-budget s32)) (result s32 (list u8))\n  (begin\n    (wisp-start)\n    (global.set $wisp-steps wisp-budget)\n    (let (r (wisp-init--{m}))\n      (begin\n        (global.set $wisp-used (i32.add (take-copy-steps) (i32.sub wisp-budget (global.get $wisp-steps))))\n        (value-case r ((failure why) (err s32 (list u8) (string-to-bytes why))) (else (ok s32 (list u8) 0))))))))\n",
         m = module_ident(module)
     )
 }

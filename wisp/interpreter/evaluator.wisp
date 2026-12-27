@@ -27,8 +27,10 @@
 (global $steps s32 mut 0)
 ; The limit the running evaluation or handler call obeys, and the one (step-limit N)
 ; sets. start-steps copies one to the other, so a runaway loop cannot raise its own.
-(global $step-limit s32 mut 1000000)
-(global $next-step-limit s32 mut 1000000)
+; It is for a loop that never ends, not for one with a lot to do, so the default is the
+; most (step-limit N) takes: see apply-step-limit for what sets that.
+(global $step-limit s32 mut 20000000)
+(global $next-step-limit s32 mut 20000000)
 ; The most steps any finished evaluation or handler call took, for (memory-stats).
 (global $steps-most s32 mut 0)
 
@@ -36,6 +38,7 @@
   (begin
     (if (i32.gt_s (global.get $steps) (global.get $steps-most)) (global.set $steps-most (global.get $steps)) 0)
     (global.set $steps 0)
+    (take-copy-steps)
     (global.set $failure-placed 0)
     (global.set $step-limit (global.get $next-step-limit))
     (global.set $evaluation-connections (list-new string))
@@ -77,6 +80,12 @@
     (if (i32.lt_s at 0) (list-push env (binding name v))
       (replace-binding env 0 at (binding name v) (list-new binding)))))
 
+; Whether the steps so far, with what the builtins since the last one copied, reach the limit.
+(fn out-of-steps () s32
+  (begin
+    (global.set $steps (i32.add (global.get $steps) (take-copy-steps)))
+    (i32.ge_s (global.get $steps) (global.get $step-limit))))
+
 ; Locals are captured by value in immutable environment lists. Top-level names
 ; are looked up in the current session globals, supporting recursion/redefinition.
 (fn eval ((expr value) (env (list binding)) (depth s32) (top s32)) value
@@ -94,7 +103,7 @@
 ; 25,000 levels fit, and 4096 leaves a wide margin for heavier frames.
 (fn eval-expected ((expr value) (env (list binding)) (depth s32) (top s32) (expected string)) value
   (if (i32.ge_s depth 4096) (placed (failure "evaluation nesting limit") env)
-    (if (i32.ge_s (global.get $steps) (global.get $step-limit)) (placed (failure "evaluation step limit") env)
+    (if (out-of-steps) (placed (failure "evaluation step limit") env)
       (begin
         (global.set $steps (i32.add (global.get $steps) 1))
         (value-case expr

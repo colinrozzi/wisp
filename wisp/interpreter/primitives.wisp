@@ -169,7 +169,7 @@
 
 ; string-append joins any number of strings; with none it gives "".
 (fn append-strings ((args (list value)) (index s32) (out string)) value
-  (if (i32.ge_s index (list-len args)) (text out)
+  (if (i32.ge_s index (list-len args)) (begin (charge-bytes (string-len out)) (text out))
     (value-case (list-get args index)
       ((text s) (append-strings args (i32.add index 1) (string-append out s)))
       (else (failure "string-append expects string arguments")))))
@@ -357,7 +357,7 @@
               ((integer end)
                 (if (i32.and (i32.ge_s start 0)
                       (i32.and (i32.ge_s end start) (i32.le_s end (string-len s))))
-                  (text (substring s start end)) (failure "substring bounds out of range")))
+                  (begin (charge-bytes (i32.sub end start)) (text (substring s start end))) (failure "substring bounds out of range")))
               (else (failure "expected s32 bounds"))))
           (else (failure "expected s32 index"))))
       (else v))))

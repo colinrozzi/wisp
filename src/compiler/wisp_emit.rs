@@ -161,6 +161,7 @@ const PURE_BUILTINS: &[&str] = &[
     "list-len",
     "list-new",
     "list-push",
+    "error-text",
     "s32",
     "s64",
     "u8",
@@ -200,8 +201,17 @@ fn read_forms(path: &Path) -> Result<Vec<SExpr>, String> {
     let mut forms = Vec::new();
     let mut pos = 0;
     while pos < tokens.len() {
-        let (form, next) =
-            parse_sexpr(&tokens, pos).map_err(|e| e.format(&text, &path.display().to_string()))?;
+        let (form, next) = parse_sexpr(&tokens, pos).map_err(|e| {
+            let note = match e.message.as_str() {
+                "unclosed parenthesis" => swallowed_define(&tokens, &e.span),
+                _ => None,
+            };
+            match note {
+                Some(note) => e.with_note(note),
+                None => e,
+            }
+            .format(&text, &path.display().to_string())
+        })?;
         if next <= pos {
             return Err(format!("{}: cannot read past token {pos}", path.display()));
         }
@@ -209,6 +219,79 @@ fn read_forms(path: &Path) -> Result<Vec<SExpr>, String> {
         pos = next;
     }
     Ok(forms)
+}
+
+/// For the parenthesis at `open`, which is never closed: which form isn't. A `)` missing
+/// from one form in a module leaves the module open; the first define inside a form that
+/// can't hold one shows which form that is. The interpreter's reader says the same
+/// (reader.wisp, find-swallowed).
+fn swallowed_define(tokens: &[Token], open: &Span) -> Option<String> {
+    let kind = |i: usize| tokens.get(i).map(|t| &t.kind);
+    let is_open = |i: usize| matches!(kind(i), Some(TokenKind::LParen));
+    let word = |i: usize| match kind(i) {
+        Some(TokenKind::Symbol(s)) => s.as_str(),
+        _ => "",
+    };
+    // "define f (line 3, column 3)"
+    let words = |i: usize| {
+        let name = word(i + 2 + usize::from(is_open(i + 2)));
+        let space = if name.is_empty() { "" } else { " " };
+        let Span { line, column, .. } = tokens[i].span;
+        format!(
+            "{}{space}{name} (line {line}, column {column})",
+            word(i + 1)
+        )
+    };
+    let start = tokens
+        .iter()
+        .position(|t| (t.span.line, t.span.column) == (open.line, open.column))?;
+    let mut depth = 0;
+    // the open form that a module or a begin holds, and the depth it is at
+    let mut form: Option<(usize, usize)> = None;
+    // the depth of the outermost list that only stands for code: quoted, or a macro's
+    let mut data: Option<usize> = None;
+    for i in start..tokens.len() {
+        match tokens[i].kind {
+            TokenKind::LParen => {
+                let head = word(i + 1);
+                let is_macro = matches!(head, "define-syntax" | "defmacro");
+                let quoted = i > start
+                    && match &tokens[i - 1].kind {
+                        TokenKind::Quasiquote | TokenKind::SyntaxQuote | TokenKind::Quasisyntax => {
+                            true
+                        }
+                        TokenKind::Symbol(s) => s == "'",
+                        _ => false,
+                    };
+                if let (Some((outer, _)), None, false) = (form, data, quoted)
+                    && (is_macro || head == "define")
+                {
+                    let note = || {
+                        format!(
+                            "{} is inside {}, so a ')' is missing between them",
+                            words(i),
+                            words(outer)
+                        )
+                    };
+                    return (outer != start).then(note);
+                }
+                if data.is_none() && (is_macro || quoted || head == "quote") {
+                    data = Some(depth);
+                }
+                if form.is_none() && (quoted || !matches!(head, "module" | "begin")) {
+                    form = Some((i, depth));
+                }
+                depth += 1;
+            }
+            TokenKind::RParen => {
+                depth = depth.checked_sub(1)?;
+                form = form.filter(|(_, at)| depth > *at);
+                data = data.filter(|at| depth > *at);
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn sym(e: &SExpr) -> Option<&str> {
@@ -503,6 +586,7 @@ fn direct_builtin(name: &str) -> Option<String> {
         "cdr" => Some("rt-cdr".into()),
         "cons" => Some("rt-cons".into()),
         "error" => Some("apply-error".into()),
+        "error-text" => Some("apply-error-text".into()),
         "length" | "null?" => fixed("apply-list-query"),
         "+" | "-" | "*" | "/" | "=" | "<" | ">" | "<=" | ">=" => fixed("rt-binary"),
         "list-get" | "list-push" | "list-len" | "tuple" => fixed("apply-collection"),
@@ -1545,7 +1629,7 @@ pub(crate) fn emit_wisp_shared(
         granite_string(&runtime.display().to_string())
     );
     out.push_str(
-        "; the runtime's tables, set up once by every export before it runs (the interpreter's\n; ensure-started)\n(global $wisp-started s32 mut 0)\n(fn wisp-start () s32\n  (if (global.get $wisp-started) 0\n    (begin\n      (global.set $types (list-new named-type))\n      (global.set $instances (list-new trait-implementation))\n      (global.set $wisp-started 1)\n      0)))\n\n; the step budget: an export sets it, every compiled function entry spends one\n(global $wisp-steps s32 mut 0)\n(fn wisp-out-of-steps () s32\n  (if (i32.le_s (global.get $wisp-steps) 0) 1\n    (begin (global.set $wisp-steps (i32.sub (global.get $wisp-steps) 1)) 0)))\n\n",
+        "; the runtime's tables, set up once by every export before it runs (the interpreter's\n; ensure-started)\n(global $wisp-started s32 mut 0)\n(fn wisp-start () s32\n  (if (global.get $wisp-started) 0\n    (begin\n      (global.set $types (list-new named-type))\n      (global.set $instances (list-new trait-implementation))\n      (global.set $wisp-started 1)\n      0)))\n\n; the step budget: an export sets it, every compiled function entry spends one, and\n; what the builtins copied since the last (runtime-support.wisp's take-copy-steps)\n(global $wisp-steps s32 mut 0)\n(fn wisp-out-of-steps () s32\n  (begin\n    (global.set $wisp-steps (i32.sub (global.get $wisp-steps) (take-copy-steps)))\n    (if (i32.le_s (global.get $wisp-steps) 0) 1\n      (begin (global.set $wisp-steps (i32.sub (global.get $wisp-steps) 1)) 0))))\n\n",
     );
     out.push_str(MATCH_SUPPORT);
     // every value define, in module and source order (each module's start, wisp-init--<m>)

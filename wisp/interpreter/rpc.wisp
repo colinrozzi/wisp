@@ -818,7 +818,7 @@
     (list-push (list-new value) (str-to-bytes v))))
 ; (spawn-actor manifest-ref [wasm-bytes]) -> actor-id. Loads a NEW actor into the
 ; daemon runtime. manifest-ref is a REFERENCE the runtime resolves (a path to a
-; .toml — not inline TOML); the manifest's `package` is likewise resolved unless
+; .toml, a URL, or the TOML itself after "inline:"); the manifest's `package` is likewise resolved unless
 ; wasm-bytes are supplied inline (a byte list, e.g. from fs-read, or a string), which
 ; bypass package resolution. Relative paths aren't resolved, so use absolute ones.
 ; init-state is always none here. The actor shares this runtime, so it can message
@@ -829,13 +829,35 @@
 (fn apply-spawn-actor ((args (list value))) value
   (let (n (list-len args))
     (if (i32.or (i32.lt_s n 1) (i32.gt_s n 2)) (failure "spawn-actor expects (spawn-actor manifest-ref [wasm-bytes])")
-      (if (i32.eq (string-arg? (list-get args 0)) (i32.const 0)) (failure "spawn-actor expects a manifest reference (path to a .toml)")
+      (if (i32.eq (string-arg? (list-get args 0)) (i32.const 0)) (failure "spawn-actor expects a manifest reference (a path to a .toml, or its text after inline:)")
         (let (wasm-opt (if (i32.ge_s n 2) (opt-bytes-some (list-get args 1)) (opt-bytes-none)))
-          (unmarshal (raw-invoke "theater:simple/runtime" "spawn"
-            (marshal (sequence (list-push (list-push (list-push (list-new value)
-              (list-get args 0))
-              (opt-bytes-none))
-              wasm-opt))))))))))
+          (inline-hint (as-string (list-get args 0))
+            (unmarshal (raw-invoke "theater:simple/runtime" "spawn"
+              (marshal (sequence (list-push (list-push (list-push (list-new value)
+                (list-get args 0))
+                (opt-bytes-none))
+                wasm-opt)))))))))))
+; A manifest's text without inline: is taken for a path, and "No such file" doesn't say so.
+; Only text has a line break in it.
+(fn inline-hint ((manifest string) (result value)) value
+  (if (i32.or (string-prefix? manifest "inline:") (i32.lt_s (scan-byte manifest 10 0) 0)) result
+    (value-case result
+      ((compound ty case-name fields)
+        (if (string=? case-name "err")
+          (compound ty case-name (list-push (list-new value)
+            (add-to-error (list-get fields 0) "; a manifest given as text starts with inline:")))
+          result))
+      (else result))))
+; The error E with MORE after the text its innermost case holds.
+(fn add-to-error ((e value) (more string)) value
+  (value-case e
+    ((text s) (text (string-append s more)))
+    ((open-variant type-name case-name tag fields)
+      (if (i32.eq (list-len fields) 1)
+        (open-variant type-name case-name tag
+          (list-push (list-new value) (add-to-error (list-get fields 0) more)))
+        e))
+    (else e)))
 
 ; (sessions) -> #<list session-info ((session-info id name actor age-secs) ...)>,
 ; every interpreter actor in the runtime, in id order. Can't fail, so no (ok ...) wrapper.
@@ -1760,10 +1782,11 @@
       (else (failure "event-buffer expects an integer limit")))))
 
 ; (step-limit) is the limit the next evaluation or handler call gets; (step-limit N)
-; sets it and returns the old one. The ceiling keeps a runaway loop short enough for
-; `theater-repl stop` to reach the actor (it gives up after 15 s; a step took 0.12 to
-; 0.5 us when measured, so 20M is 2.5 to 10 s). The floor keeps enough steps to
-; evaluate another (step-limit N), so a session cannot lock itself out.
+; sets it and returns the old one. The ceiling, which is also the default, keeps a
+; runaway loop short enough for `theater-repl stop` to reach the actor (it gives up after
+; 15 s; a step took 0.12 to 0.5 us when measured, so 20M is 2.5 to 10 s). What a builtin
+; copies counts as steps too (charge-items), or a loop that grows a list would take minutes.
+; The floor keeps enough steps to evaluate another (step-limit N), so a session cannot lock itself out.
 (fn apply-step-limit ((args (list value))) value
   (if (i32.eq (list-len args) 0) (integer (global.get $next-step-limit))
     (if (i32.ne (list-len args) 1) (failure "step-limit expects (step-limit) or (step-limit N)")
@@ -1845,7 +1868,7 @@
     (text (string-append "Wisp REPL — a live session that drives and observes Theater.\nDefinitions accumulate: (define x ...) / (define (f x) ...) persist.\n\n"
       (string-append "self/rpc:  (self) (log msg) (panic reason) (start-arg key) (describe id) (exports id) (implements id iface) (call id fn arg...)\n"
         (string-append "store:     (store-new) (store-put id text) (store-get id ref) (store-label id lbl ref)\n           (store-get-by-label id lbl) (store-list-labels id) (store-exists id ref) (store-size id) (store-put-at id lbl text)\n"
-          (string-append "runtime:   (spawn-actor manifest-path [wasm-bytes]) -> actor-id   (list-actors) (actor-status id) (actor-state id) (actor-manifest id)\n           (stop-actor id) (kill-actor id) (subscribe-spawns) (unsubscribe-spawns) (shutdown-runtime)\nsessions:  (sessions) -> typed list of (session-info id name actor age-secs), one per REPL session;\n           actor is the address msg-send takes. Read one: (match (list-get (sessions) 0) ((session-info id name actor age) actor))\n           (handler-types) -> the daemon's handler types, sorted: a spawner writes a [[handler]] block for each\n"
+          (string-append "runtime:   (spawn-actor manifest [wasm-bytes]) -> actor-id, manifest a path or \"inline:\" and its text   (list-actors) (actor-status id) (actor-state id) (actor-manifest id)\n           (stop-actor id) (kill-actor id) (subscribe-spawns) (unsubscribe-spawns) (shutdown-runtime)\nsessions:  (sessions) -> typed list of (session-info id name actor age-secs), one per REPL session;\n           actor is the address msg-send takes. Read one: (match (list-get (sessions) 0) ((session-info id name actor age) actor))\n           (handler-types) -> the daemon's handler types, sorted: a spawner writes a [[handler]] block for each\n"
             (string-append "messaging: (msg-register) (msg-send id text) (msg-request id text) (msg-list-requests)\n           (msg-respond req text) (msg-cancel req) (msg-open id text) (msg-send-channel cid text) (msg-close-channel cid)\n"
               (string-append "files:     (fs-read p) -> (ok bytes)   (fs-read-text p) -> (ok \"text\")   (fs-write p text) (fs-exists p) (fs-list p) (fs-meta p) (fs-append p text) (fs-delete p) (fs-mkdir p) (fs-rmdir p)\n           durable: (fs-write-durable p text) replaces p all-or-nothing, on disk when it returns   (fs-sync p) (fs-sync-dir p) (fs-rename from to)\n"
                 (string-append "http:      (http-get url) (http-req method url [headers [body]])  headers=((name value)...) body=string|bytes\n           -> (ok (http-response status headers body)); hosts are allowed by config.toml [http] allowed_hosts\nassembler: (wat-to-wasm wat-text)\ncrypto:    (sha256 string-or-bytes) -> 64 hex chars   (verify public-key-hex sig-hex text) -> true/false\n           (key-new name) (key-public name) -> (ok public-key-hex)   (key-list) -> (ok names)   (sign name text) -> (ok sig-hex); keys stay in the daemon, config.toml [keys] dir\n           (p256-key-new name) (p256-public name) -> (ok public-key-base64url)   (vapid-header name audience subject) -> (ok \"vapid t=..., k=...\")\n           (webpush-encrypt p256dh auth payload) -> (ok bytes)   RFC 8291 aes128gcm, for (http-req \"POST\" endpoint headers bytes)\n           (x25519-key-new name) (x25519-public name) -> (ok public-key-hex)   (seal public-key-hex text) -> (ok bytes)   (open name sealed) -> (ok bytes)\n           (scrypt-hash password) -> (ok \"scrypt$N$r$p$salt$hash\")   (scrypt-check password line) -> true/false\n           (random-bytes n) -> (ok bytes), n 1-1024   (hmac-sha1 key data) (hmac-sha256 key data) -> lowercase hex\n"
@@ -1855,7 +1878,7 @@
                       (string-append "podman:    (podman-run image name [env [cmd [mounts]]])  env=((K V)...) cmd=(a b...) mounts=((src tgt [ro])...)   (podman-stop name) (podman-rm name force) (podman-list)\n"
                         (string-append "lifecycle: (monitor id) (unmonitor id) (link id) (unlink id)   watch/fate-share another actor; monitor -> on-actor-event\nchain:     (chain-watch id) record actor id's event chain (newest 256, hashes + sizes, never payloads; stops when it stops)\n           (chain-head id) -> (chain-head hash count recording)   (chain-tail id n) -> latest n (chain-event hash parent event-type data-bytes)\n           (chain-verify id) -> (chain-check ok count kept dropped breaks from-root)   (chain-unwatch id); all (ok ...)/(err ...), full actor ids\n"
                         (string-append "core:      (define x v) (define (f a b) body ...) (lambda (a b) body ...) (let (x v) body ...) (let ((x v) (y w)) body ...) (begin a ...)   a body of several forms runs them in order and gives the last value\nnumbers:   (+ a b) (- a b) (* a b) (/ a b) (= a b) (< a b) (> a b) (<= a b) (>= a b)   s32 s64 f32 f64 u64 u32 u16 u8 (unsigned ones wrap)\n           both the same type (literals too: (/ (now) 1000u64))   casts: (s32 x) (s64 x) (f32 x) (f64 x) (u8 x) (u16 x) (u32 x) (u64 x)\n           a byte from (string->bytes s) is a u8: (+ (s32 b) 1), or (+ b (u8 1)) to stay a byte\nstrings:   (string-append s ...) any number, none gives \"\"   (string-len s) (string-ref s i) (string-index s byte-or-string [from]) -> position or -1   (substring s from to) (string=? a b) (bytes->string bs) (string->bytes s)\n           code points: (utf8-length s) (utf8-offset s k) (utf8-substring s from to)   (string->s32 s) -> (some n) or (none)   (hex? s) lowercase hex\ncontrol:   (if c then else) (cond (test body ...) ... (else body ...)) (and a ...) (or a ...) (not x)\n           and/or stop early and return the deciding value; false, 0 and () are false, all else true\n"
-                        (string-append "lists:     (list a ...) (car xs) (cdr xs) (length xs) (null? xs) (cons x quoted-xs)   errors: (error msg) aborts with msg\n           (list-len xs) (list-get xs i) (list-push xs x) take (list ...) and (list-new T) lists alike;\n           list-push returns the new list (use the result; do not count on xs changing)\n"
+                        (string-append "lists:     (list a ...) (car xs) (cdr xs) (length xs) (null? xs) (cons x quoted-xs)   errors: (error msg) aborts with msg, (error-text e) an (err e) as text\n           (list-len xs) (list-get xs i) (list-push xs x) take (list ...) and (list-new T) lists alike;\n           list-push returns the new list (use the result; do not count on xs changing)\n"
                         (string-append "vectors:   (vector a ...) (make-vector n fill) (list->vector xs) (vector-ref v i) (vector-set! v i x) (vector-push! v x) (vector-pop! v) (vector-length v) (vector->list v) (vector-copy v)\nmaps:      (hash-map k v ...) (map-get m k) -> (some v)/(none) (map-has? m k) (map-set! m k v) (map-delete! m k) (map-count m) (map-keys m) (map-values m) (map->list m) (map-copy m)\n           vectors and maps change in place and are shared (! verbs); keys: integers, strings, symbols, bytes, bools, lists of these   (equal? a b) compares structure\n"
                         (string-append "triggers:  define on-tick/on-spawn/on-message/on-request/on-connection/on-data/on-close/on-actor-event; (events-after N) (event-read cursor) (event-ack cursor seq) (poll-events)   (event-buffer N) keep N (256)   see (help \"triggers\")\n"
                         (string-append "session:   (handles) open timers/listeners/connections/processes/channels as (kind id)   (memory-stats) heap bytes + table sizes   (step-limit [N]) steps per evaluation or handler call (default 1000000, at most 20000000), from the next one\n"

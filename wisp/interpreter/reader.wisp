@@ -290,9 +290,79 @@
   (value-case (read-result.item r)
     ((failure m)
       (if (i32.and (string=? m message) (i32.ge_s (read-result.next r) (string-len src)))
-        (read-result (failure (string-append m ": the one that opens here is never closed")) open)
+        (read-result (failure (string-append m (string-append ": the one that opens here is never closed"
+          (if (string=? m "unclosed parenthesis") (swallowed-words src open) "")))) open)
         r))
     (else r)))
+
+; ---- which define isn't closed ----
+; A `)` missing from one form in a module leaves the module open, and only the module: the
+; last `)` closes that form instead. A define belongs directly in a module or a begin, so
+; the first one inside any other form shows which form that is: FORM is where it starts,
+; and AT is where the define does (both -1 if there is none).
+(record swallowed (form s32) (at s32))
+
+; Look from pos on. `depth` counts the open parentheses; `form` is the open form that a
+; module or a begin holds, at depth `outer`, or -1 between them; `data` is the depth of the
+; outermost list that only stands for code (quoted, or a macro's definition), or -1.
+(fn find-swallowed ((src string) (pos s32) (depth s32) (form s32) (outer s32) (data s32)) swallowed
+  (let (at (skip-space src pos))
+    (if (i32.ge_s at (string-len src)) (swallowed -1 -1)
+      (let (c (string-ref src at))
+        (if (i32.eq c 34) (find-swallowed src (string-end src (i32.add at 1)) depth form outer data)
+          (if (i32.eq c 41)
+            (let (now (i32.sub depth 1))
+              (find-swallowed src (i32.add at 1) now (if (i32.le_s now outer) -1 form) outer
+                (if (i32.le_s now data) -1 data)))
+            (if (i32.or (i32.eq c 39) (i32.eq c 96))
+              (let (next (skip-space src (i32.add at 1)))
+                (if (if (i32.lt_s next (string-len src)) (i32.eq (string-ref src next) 40) 0)
+                  (enter-form src next depth form outer (if (i32.lt_s data 0) depth data))
+                  (find-swallowed src next depth form outer data)))
+              (if (i32.eq c 40) (enter-form src at depth form outer data)
+                (let (end (atom-end src at at 0))
+                  (find-swallowed src (if (i32.eq end at) (i32.add at 1) end) depth form outer data))))))))))
+
+; The form whose `(` is at `at`.
+(fn enter-form ((src string) (at s32) (depth s32) (form s32) (outer s32) (data s32)) swallowed
+  (let (start (skip-space src (i32.add at 1)))
+    (let (head (word-at src start))
+      (let (macro (i32.or (string=? head "define-syntax") (string=? head "defmacro")))
+        (if (i32.and (i32.and (i32.ge_s form 0) (i32.lt_s data 0)) (i32.or macro (string=? head "define")))
+          (swallowed form at)
+          (let (holds (i32.and (i32.lt_s form 0) (i32.or (string=? head "module") (string=? head "begin"))))
+            (find-swallowed src start (i32.add depth 1)
+              (if (i32.or holds (i32.ge_s form 0)) form at)
+              (if (i32.or holds (i32.ge_s form 0)) outer depth)
+              (if (i32.and (i32.lt_s data 0) (i32.or macro (string=? head "quote"))) depth data))))))))
+
+; The atom at pos, or "".
+(fn word-at ((src string) (pos s32)) string
+  (if (i32.ge_s pos (string-len src)) "" (substring src pos (atom-end src pos pos 0))))
+
+; Past the `"` that ends the string whose text pos is in.
+(fn string-end ((src string) (pos s32)) s32
+  (if (i32.ge_s pos (string-len src)) (string-len src)
+    (let (c (string-ref src pos))
+      (if (i32.eq c 34) (i32.add pos 1)
+        (string-end src (i32.add pos (if (i32.eq c 92) 2 1)))))))
+
+; "define f (line 3, column 3)": the head and the name of the form at `at`.
+(fn form-words ((src string) (at s32)) string
+  (let (start (skip-space src (i32.add at 1)))
+    (let (head (word-at src start))
+      (let (next (skip-space src (i32.add start (string-len head))))
+        (let (name (word-at src (if (if (i32.lt_s next (string-len src)) (i32.eq (string-ref src next) 40) 0) (skip-space src (i32.add next 1)) next)))
+          (string-append head (string-append (if (string-len name) " " "") (string-append name
+            (string-append " (" (string-append (source-location src at) ")"))))))))))
+
+; What to add to the error about the parenthesis at `open`, which is never closed.
+(fn swallowed-words ((src string) (open s32)) string
+  (let (found (find-swallowed src open 0 -1 -1 -1))
+    (if (i32.or (i32.lt_s (swallowed.form found) 0) (i32.eq (swallowed.form found) open)) ""
+      (string-append "; " (string-append (form-words src (swallowed.at found))
+        (string-append " is inside " (string-append (form-words src (swallowed.form found))
+          ", so a ')' is missing between them")))))))
 
 ; "line L, column C: message", plus the enclosing top-level form when the error
 ; is inside one. Lines and columns count from 1; columns count bytes.

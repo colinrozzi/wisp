@@ -316,10 +316,10 @@ impl Interpreter {
             bytes: source.len(),
             files: usize::from(!base.is_empty()),
         };
-        // Backstop only: the evaluator's own step (1M) and nesting (4096) guards
+        // Backstop only: the evaluator's own step (20M) and nesting (4096) guards
         // fire first. Must sit above the step budget's fuel cost so the graceful
-        // "step limit" error wins over a hard fuel trap; scaled with the 1M budget.
-        self.store.set_fuel(20_000_000_000)?;
+        // "step limit" error wins over a hard fuel trap; scaled with that budget.
+        self.store.set_fuel(400_000_000_000)?;
         call_for_text(
             &mut self.store,
             self.memory,
