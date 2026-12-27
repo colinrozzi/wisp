@@ -208,6 +208,7 @@ fn sort_up_to_the_step_budget() {
     ]);
     daemon.eval("(define small (mix 0 1500 (list)))");
     daemon.eval("(define large (mix 0 2000 (list)))");
+    daemon.eval("(step-limit 1000000)");
     daemon.eval("(define sorted (sort lt small))");
     daemon.check(&[
         ("(length sorted)", "1500"),
@@ -217,10 +218,10 @@ fn sort_up_to_the_step_budget() {
     ]);
     let out = daemon.eval("(sort lt large)");
     assert!(out.starts_with("error: evaluation step limit"), "{out}");
-    // A session that raises its budget can sort 10000. The limit applies from the
+    // The default budget, 20,000,000, sorts 10000. The limit applies from the
     // next evaluation.
     daemon.eval("(define huge (mix 0 10000 (list)))");
-    daemon.eval("(step-limit 10000000)");
+    daemon.eval("(step-limit 20000000)");
     daemon.eval("(define sorted-huge (sort lt huge))");
     daemon.check(&[
         ("(length sorted-huge)", "10000"),

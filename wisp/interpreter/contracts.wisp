@@ -9,8 +9,8 @@
 ; nothing. A violation is an error naming who broke the contract: the caller for
 ; an argument, the providing module for the result.
 ;
-; The contract language is the Wisp <-> Pack mapping: s32 s64 f32 f64 bool string
-; bytes, (list c), (option c), (result c e), (tuple c ...), and the declared
+; The contract language is the Wisp <-> Pack mapping: s32 s64 u16 u32 u64 f32 f64 bool
+; string bytes, (list c), (option c), (result c e), (tuple c ...), and the declared
 ; records and variants by name; refinements (and c (max-len n) (one-of v ...));
 ; and, interpreted only, (or c ...) (beck: the compiler refuses an or outside a
 ; variant). No function contracts inside an argument.
@@ -22,7 +22,8 @@
 (global $contracts (list contract-entry) mut 0)
 
 (fn contract-base? ((n string)) s32
-  (i32.or (i32.or (string=? n "s32") (string=? n "s64"))
+  (i32.or (i32.or (i32.or (string=? n "s32") (string=? n "s64"))
+            (i32.or (string=? n "u16") (i32.or (string=? n "u32") (string=? n "u64"))))
     (i32.or (i32.or (string=? n "f32") (string=? n "f64"))
       (i32.or (string=? n "bool") (i32.or (string=? n "string") (string=? n "bytes"))))))
 
@@ -167,6 +168,9 @@
 (fn contract-name-admits? ((n string) (v value)) s32
   (if (string=? n "s32") (value-case v ((integer i) 1) (else 0))
   (if (string=? n "s64") (value-case v ((wide-integer i) 1) ((integer i) 1) (else 0))
+  (if (string=? n "u32") (value-case v ((u32-value i) 1) (else 0))
+  (if (string=? n "u16") (value-case v ((u16-value i) 1) (else 0))
+  (if (string=? n "u64") (value-case v ((u64-value i) 1) (else 0))
   (if (string=? n "f64") (value-case v ((double d) 1) (else 0))
   (if (string=? n "f32") (value-case v ((single d) 1) (else 0))
   (if (string=? n "bool") (value-case v ((boolean b) 1) (else 0))
@@ -177,7 +181,7 @@
       (if (i32.lt_s index 0) 0
         (value-case v
           ((aggregate type-name id case-name fields) (i32.eq id (named-type.id (list-get (global.get $types) index))))
-          (else 0))))))))))))
+          (else 0)))))))))))))))
 (fn list-value? ((v value)) s32
   (value-case v ((sequence items) 1) ((typed-list element items) 1) ((bytes b) 1) (else 0)))
 (fn all-admit? ((c value) (items (list value)) (index s32) (depth s32)) s32

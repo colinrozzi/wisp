@@ -6,7 +6,8 @@
   (let (name (symbol-name ty))
     (if (i32.or (string=? name "s32") (string=? name "u8")) "i32.eq"
       (if (string=? name "s64") "i64.eq"
-        (if (string=? name "f32") "f32.eq" (if (string=? name "f64") "f64.eq" ""))))))
+        (if (string=? name "f32") "f32.eq" (if (string=? name "f64") "f64.eq"
+          (if (unsigned-type? name) "=" "")))))))
 (fn derive-equality-body ((record named-type) (index s32) (out value)) value
   (if (i32.ge_s index (list-len (named-type.schema record))) out
     (let (field (list-get (named-type.schema record) index))
