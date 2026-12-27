@@ -767,6 +767,42 @@ fn number_literal(e: &SExpr) -> Option<String> {
     }
 }
 
+/// The names a `match` pattern binds, in the order they are written, whatever their depth
+/// (patterns.wisp's pattern-names). An error, in the interpreter's words, if it isn't a
+/// pattern: `(case part ...)`, each part a name or a pattern.
+fn pattern_names(pattern: &SExpr, out: &mut Vec<String>) -> Result<(), String> {
+    let name = |e| sym(e).filter(|_| number_literal(e).is_none());
+    let parts = items(pattern)
+        .filter(|p| p.first().and_then(name).is_some())
+        .ok_or_else(|| format!("match expects a case pattern: {}", shown(pattern)))?;
+    for part in &parts[1..] {
+        if items(part).is_some() {
+            pattern_names(part, out)?;
+        } else if let Some(n) = name(part) {
+            out.push(n.into());
+        } else {
+            return Err(format!(
+                "match expects a name or a pattern, not {}: {}",
+                shown(part),
+                shown(pattern)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A form as source, for an error to name it.
+fn shown(e: &SExpr) -> String {
+    match e {
+        SExpr::Sym(s, _) => s.clone(),
+        SExpr::Int { value, .. } => value.to_string(),
+        SExpr::Float { value, .. } => format!("{value:?}"),
+        SExpr::Str(s, _) => granite_string(s),
+        SExpr::List(v, _) => format!("({})", v.iter().map(shown).collect::<Vec<_>>().join(" ")),
+        _ => "a quoted form".into(),
+    }
+}
+
 /// The type a number literal takes from a field declared `t`: the numeric ones but s32.
 fn literal_type(t: &SExpr) -> Option<Type> {
     Some(match sym(t)? {
@@ -1265,66 +1301,49 @@ impl Emitter {
         }
     }
 
-    /// `(match e ((case binding ...) body) ...)` over a result, option, variant or record,
-    /// as the interpreter's eval-match: the arms checked against the value's cases first,
-    /// then the first arm naming its case.
+    /// `(match e (pattern body) ...)` over a result, option, variant or record, as the
+    /// interpreter's eval-match, by the same functions (patterns.wisp): the patterns checked
+    /// against the value first, then the first arm whose pattern matches.
     fn matching(&mut self, v: &[SExpr], locals: &[Local]) -> Result<String, String> {
         if v.len() < 3 {
             return Ok("(failure \"match expects a value and arms\")".into());
         }
         let mut arms = Vec::new();
         for arm in &v[2..] {
-            let (pattern, body) = match items(arm) {
-                Some([p, b]) => (p, b),
-                _ => return Err("match arms are ((case binding ...) body)".into()),
+            let Some([pattern, body]) = items(arm) else {
+                return Err("match expects ((case bindings...) body) arms".into());
             };
-            let names = items(pattern)
-                .filter(|p| !p.is_empty())
-                .ok_or("match expects a case pattern")?
-                .iter()
-                .map(|p| sym(p).map(String::from).ok_or("match patterns are symbols"))
-                .collect::<Result<Vec<_>, _>>()?;
-            for (i, b) in names.iter().enumerate().skip(1) {
-                if names[i + 1..].contains(b) {
-                    return Err(format!("match: binding {b} twice in one pattern"));
-                }
+            let mut names = Vec::new();
+            pattern_names(pattern, &mut names)?;
+            if (1..names.len()).any(|i| names[..i].contains(&names[i])) {
+                return Err(format!("duplicate binding in match: {}", shown(pattern)));
             }
-            arms.push((names, body));
+            arms.push((Self::quote(pattern)?, names, body));
         }
         let m = self.fresh("match");
         let cases = self.fresh("cases");
+        let patterns = self.fresh("patterns");
         let problem = self.fresh("arms");
         let fields = self.fresh("fields");
-        let case = self.fresh("case");
         let scrutinee = self.expr(&v[1], locals)?;
-        let patterns: Vec<String> = arms
-            .iter()
-            .map(|(names, _)| {
-                let syms: Vec<String> = names
-                    .iter()
-                    .map(|n| format!("(symbol {})", granite_string(n)))
-                    .collect();
-                format!("(sequence {})", Self::list_of(&syms))
-            })
-            .collect();
         let mut chosen = String::from("(failure \"no matching variant case\")");
-        for (names, body) in arms.iter().rev() {
+        for (at, (_, names, body)) in arms.iter().enumerate().rev() {
             let mut inner = locals.to_vec();
-            for (i, b) in names[1..].iter().enumerate() {
+            for (i, name) in names.iter().enumerate() {
                 inner.push(Local {
-                    name: b.clone(),
+                    name: name.clone(),
                     expr: format!("(list-get {fields} {i})"),
                 });
             }
             let b = self.expr(body, &inner)?;
             chosen = format!(
-                "(if (string=? {case} {}) {b} {chosen})",
-                granite_string(&names[0])
+                "(if (pattern-matches? (list-get {patterns} {at}) {m})\n  (let ({fields} (pattern-values (list-get {patterns} {at}) {m})) {b})\n  {chosen})"
             );
         }
+        let quoted: Vec<String> = arms.into_iter().map(|(q, ..)| q).collect();
         Ok(format!(
-            "(let ({m} {scrutinee}) (if (failed? {m}) {m}\n  (let ({cases} (wisp-match-cases {m})) (if (failed? {cases}) {cases}\n    (let ({problem} (wisp-match-problem (items-of {cases}) {pats} 0)) (if (failed? {problem}) {problem}\n      (let ({case} (wisp-case-name {m})) (let ({fields} (wisp-case-fields {m}))\n        {chosen}))))))))",
-            pats = Self::list_of(&patterns)
+            "(let ({m} {scrutinee}) (if (failed? {m}) {m}\n  (let ({cases} (match-cases {m})) (if (failed? {cases}) {cases}\n    (let ({patterns} {all}) (let ({problem} (patterns-problem {patterns} 0 {m} (items-of {cases}))) (if (failed? {problem}) {problem}\n      {chosen})))))))",
+            all = Self::list_of(&quoted)
         ))
     }
 
@@ -1405,11 +1424,8 @@ impl Emitter {
                     for arm in v.iter().skip(2) {
                         if let Some([pattern, body]) = items(arm) {
                             let mark = bound.len();
-                            for b in items(pattern).unwrap_or(&[]).iter().skip(1) {
-                                if let Some(n) = sym(b) {
-                                    bound.push(n.into());
-                                }
-                            }
+                            // a pattern that isn't one is `matching`'s error
+                            let _ = pattern_names(pattern, bound);
                             Self::free(body, bound, out);
                             bound.truncate(mark);
                         }
@@ -1506,42 +1522,6 @@ impl Emitter {
         Ok(id)
     }
 }
-
-/// What compiled `match` calls: the interpreter's eval-match checks (matching.wisp, which
-/// is the evaluator's, so not in the runtime), over the value's cases.
-const MATCH_SUPPORT: &str = r#"; match (the evaluator's matching.wisp, for compiled code)
-(fn wisp-record-field-types ((schema (list value)) (index s32) (acc (list value))) (list value)
-  (if (i32.ge_s index (list-len schema)) acc
-    (wisp-record-field-types schema (i32.add index 1) (list-push acc (field-type (list-get schema index))))))
-(fn wisp-match-cases ((v value)) value
-  (value-case v
-    ((compound ty case-name fields)
-      (let (cases (compound-cases ty))
-        (if (i32.eq (list-len cases) 0) (failure "match expects an option, result, or variant") (sequence cases))))
-    ((aggregate name id case-name fields)
-      (let (ty (list-get (global.get $types) id))
-        (sequence (if (named-type.variant? ty) (named-type.schema ty)
-          (list-push (list-new value)
-            (sequence (wisp-record-field-types (named-type.schema ty) 0 (list-push (list-new value) (symbol name)))))))))
-    (else (failure "match expects an option, result, variant, or record"))))
-(fn wisp-find-case ((cases (list value)) (name string) (index s32)) (list value)
-  (if (i32.ge_s index (list-len cases)) (list-new value)
-    (let (parts (items-of (list-get cases index)))
-      (if (string=? name (symbol-name (list-get parts 0))) parts
-        (wisp-find-case cases name (i32.add index 1))))))
-(fn wisp-match-problem ((cases (list value)) (patterns (list value)) (index s32)) value
-  (if (i32.ge_s index (list-len patterns)) (nil)
-    (let (pattern (items-of (list-get patterns index)))
-      (let (case (wisp-find-case cases (symbol-name (list-get pattern 0)) 0))
-        (if (i32.eq (list-len case) 0) (failure "unknown variant case in match")
-          (if (i32.ne (list-len case) (list-len pattern)) (failure "wrong number of pattern bindings")
-            (wisp-match-problem cases patterns (i32.add index 1))))))))
-(fn wisp-case-name ((v value)) string
-  (value-case v ((compound ty case-name fields) case-name) ((aggregate name id case-name fields) case-name) (else "")))
-(fn wisp-case-fields ((v value)) (list value)
-  (value-case v ((compound ty case-name fields) fields) ((aggregate name id case-name fields) fields) (else (list-new value))))
-
-"#;
 
 /// The emitted Granite program for `entry` and the modules it requires: the runtime, a
 /// step budget, every module's functions, and the closure dispatcher. Exports are added by
@@ -1753,7 +1733,6 @@ pub(crate) fn emit_wisp_shared(
     out.push_str(
         "; the runtime's tables, set up once by every export before it runs (the interpreter's\n; ensure-started)\n(global $wisp-started s32 mut 0)\n(fn wisp-start () s32\n  (if (global.get $wisp-started) 0\n    (begin\n      (global.set $types (list-new named-type))\n      (global.set $instances (list-new trait-implementation))\n      (global.set $wisp-started 1)\n      0)))\n\n; the step budget: an export sets it, every compiled function entry spends one, and\n; what the builtins copied since the last (runtime-support.wisp's take-copy-steps)\n(global $wisp-steps s32 mut 0)\n(fn wisp-out-of-steps () s32\n  (begin\n    (global.set $wisp-steps (i32.sub (global.get $wisp-steps) (take-copy-steps)))\n    (if (i32.le_s (global.get $wisp-steps) 0) 1\n      (begin (global.set $wisp-steps (i32.sub (global.get $wisp-steps) 1)) 0))))\n\n",
     );
-    out.push_str(MATCH_SUPPORT);
     // every value define, in module and source order (each module's start, wisp-init--<m>)
     let mut value_defines: Vec<(String, String)> = Vec::new();
     for m in &modules {

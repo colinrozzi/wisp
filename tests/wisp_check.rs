@@ -123,6 +123,15 @@ fn calls_that_nest_are_warned_about_and_loops_are_not() {
         ("(if (= n 0) 0 (car '(1 (+ 1 (f 2)))))", false),
         ("(if (= n 0) 0 (car `(1 (f 2) `(f ,(f 3)))))", false),
         ("(let (f (lambda (x) x)) (+ 1 (f n)))", false),
+        // a name bound in a nested pattern hides f, as one in a flat pattern does
+        (
+            "(match (some (some (lambda (x) x))) ((some (some f)) (+ 1 (f n))) ((none) 0))",
+            false,
+        ),
+        (
+            "(begin (match (some (some n)) ((some (some m)) (if (= m 0) 0 (+ 1 (f (- m 1))))) ((none) 0)))",
+            true,
+        ),
     ] {
         for source in [
             format!("(define f (lambda (n) {body}))"),

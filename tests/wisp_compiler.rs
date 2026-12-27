@@ -1381,3 +1381,105 @@ fn unsigned_fields_and_plain_lists_cross_the_boundary() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A nested pattern compiled answers as interpreted (tests/interpreter.rs,
+/// test_interpreter_match_nested_patterns), errors too (t-43897d).
+#[test]
+fn nested_patterns_match_compiled() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let cases = [
+        (
+            "(match (ok (point 3 4)) ((ok (point a b)) (+ a b)) ((err e) 0))",
+            "7",
+        ),
+        (
+            "(match (err \"x\") ((ok (point a b)) (+ a b)) ((err e) e))",
+            "\"x\"",
+        ),
+        (
+            "(match (ok (ok (point 3 4))) ((ok (ok (point a b))) (- a b)) ((ok (err e)) 0))",
+            "-1",
+        ),
+        ("(match (ok (err 5)) ((ok (ok n)) n) ((ok (err n)) n))", "5"),
+        (
+            "(match (ok (err 2)) ((ok (ok n)) n) ((ok other) other))",
+            "(err 2)",
+        ),
+        (
+            "(match (ok (err 2)) ((ok (ok n)) n))",
+            "error: no matching variant case",
+        ),
+        (
+            "((match (ok (ok 2)) ((ok (ok n)) (lambda (x) (+ x n)))) 40)",
+            "42",
+        ),
+        // in a lambda, a nested binding hides the define it is named after
+        (
+            "((lambda (r) (match r ((ok (point c0 b)) c0))) (ok (point 8 9)))",
+            "8",
+        ),
+        (
+            "(match (ok (point 1 2)) ((err e) 1) ((ok (circle r)) 1))",
+            "error: unknown variant case in match: (circle r)",
+        ),
+        (
+            "(match (ok (point 1 2)) ((ok (point a)) 1))",
+            "error: wrong number of pattern bindings: (point a)",
+        ),
+        (
+            "(match (ok 1) ((ok (point a b)) 1))",
+            "error: match expects an option, result, variant, or record: (point a b)",
+        ),
+    ];
+    let mut defines = String::new();
+    let mut exports = String::from(
+        "(fn budget () s32 (begin (wisp-start) (global.set $wisp-steps 1000000) 0))\n",
+    );
+    for (i, (source, _)) in cases.iter().enumerate() {
+        defines += &format!("(define c{i} (lambda () {source}))\n");
+        exports += &format!("(export (fn t-{i} () string (begin (budget) (show (w--m--c{i})))))\n");
+    }
+    let module = |defines: &str| {
+        format!("(module m (provide c0) (record point (x s32) (y s32))\n{defines})")
+    };
+    let dir = module_files("nested_patterns", &[("m.wisp", &module(&defines))]);
+    let emit = || {
+        compiler::emit_wisp_module(
+            &dir.join("m.wisp"),
+            &[root.join("wisp")],
+            &root.join("wisp/interpreter/runtime.wisp"),
+        )
+    };
+    let mut pkg = Package::compile(
+        &format!("{}\n{exports}", emit().unwrap()),
+        "nested_patterns",
+    );
+    for (i, (source, want)) in cases.iter().enumerate() {
+        assert_eq!(
+            pkg.call(&format!("t-{i}"), pack::abi::Value::Tuple(vec![])),
+            pack::abi::Value::String((*want).into()),
+            "{source}"
+        );
+    }
+    // what is wrong whatever the value is refused as it compiles, in the interpreter's words
+    for (source, why) in [
+        (
+            "(match (ok 1) ((ok (ok 7)) 1))",
+            "match expects a name or a pattern, not 7: (ok 7)",
+        ),
+        (
+            "(match (ok 1) ((ok ()) 1))",
+            "match expects a case pattern: ()",
+        ),
+        (
+            "(match (ok 1) ((ok (point a a)) 1))",
+            "duplicate binding in match: (ok (point a a))",
+        ),
+    ] {
+        let text = module(&format!("(define c0 (lambda () {source}))"));
+        std::fs::write(dir.join("m.wisp"), text).unwrap();
+        let error = emit().unwrap_err();
+        assert!(error.contains(why), "{source}: {error}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

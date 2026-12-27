@@ -223,6 +223,19 @@ invalid unexecuted branches and other static checks remain parity work.
 (match (rectangle 6 7) ((circle r) r) ((rectangle w h) (i32.mul w h))) ; 42
 ```
 
+A part of a pattern can be a pattern itself, for a field that is a record, variant, option or
+result. The arm is taken if it matches there too; if not, the next is tried. A pattern the
+value's type has no case for is an error that names it, as is a wrong number of parts:
+
+```lisp
+(match (ok (point 20 22)) ((ok (point x y)) (i32.add x y)) ((err e) 0)) ; 42
+(match (ok (none)) ((ok (some n)) n) ((ok (none)) 0))                   ; 0
+(match (ok (point 20 22)) ((ok (point x)) x))
+; error: wrong number of pattern bindings: (point x)
+```
+
+Compiled Wisp has them too. Granite's own `match` binds names only.
+
 A list made with `list` goes where a `list<T>` is declared, if every item is a `T`, and is a
 `list<T>` from then on: `(team (list "x" "y"))` and `(team (list))` both make a
 `(record team (members list<string>))`.

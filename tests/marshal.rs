@@ -40,6 +40,28 @@ fn package() -> &'static PathBuf {
     })
 }
 
+/// What an ntwk node's `list` answers, in short: a page of stored events inside `ok`.
+fn node_page() -> Value {
+    let record = |name: &str, fields: Vec<(&str, Value)>| Value::Record {
+        type_name: name.into(),
+        fields: fields.into_iter().map(|(n, v)| (n.into(), v)).collect(),
+    };
+    let core = record(
+        "event-core",
+        vec![
+            ("id", Value::String("e1".into())),
+            ("author", Value::String("ann".into())),
+        ],
+    );
+    let stored = record("stored", vec![("pos", Value::U64(7)), ("core", core)]);
+    let page = record("page", vec![("first", stored), ("more", Value::Bool(true))]);
+    Value::Result {
+        ok_type: page.infer_type(),
+        err_type: ValueType::String,
+        value: Ok(Box::new(page)),
+    }
+}
+
 struct Guest {
     store: Store<()>,
     instance: Instance,
@@ -146,11 +168,7 @@ impl Guest {
             },
         );
         mock_rpc(&mut linker, "implements", Value::Bool(true));
-        mock_rpc(
-            &mut linker,
-            "call",
-            Value::String("call-not-exercised".into()),
-        );
+        mock_rpc(&mut linker, "call", node_page());
         // store.new via the raw-CGRF convention: the guest calls the raw import with
         // a marshalled empty-tuple blob and unmarshals the returned result<string,
         // string>. Mock it so the `(store-new)` verb exercises the whole raw path.
@@ -1145,4 +1163,32 @@ fn test_host_record_accessors_reach_every_module() {
         eval(&mut g, "(item.nope 1)"),
         "error: unbound symbol: item.nope"
     );
+}
+
+/// A host's record is taken apart where it is, inside `ok` or another record (t-43897d).
+#[test]
+fn test_host_records_match_inside_other_patterns() {
+    let mut g = Guest::new();
+    let mut eval = |source: &str| match g.call("evaluate", Value::String(source.into())) {
+        Value::String(s) => s,
+        other => panic!("{other:?}"),
+    };
+    let defined = eval("(define r (call \"node\" \"list\"))");
+    assert!(!defined.starts_with("error"), "{defined}");
+    for (source, expected) in [
+        (
+            "(match r ((ok (page first more)) more) ((err e) 2))",
+            "true",
+        ),
+        (
+            "(match r ((ok (page (stored pos (event-core id author)) more)) (list pos id author)) ((err e) 2))",
+            "(7u64 \"e1\" \"ann\")",
+        ),
+        (
+            "(match r ((ok (page first)) first) ((err e) 2))",
+            "error: wrong number of pattern bindings: (page first)",
+        ),
+    ] {
+        assert_eq!(eval(source), expected, "{source}");
+    }
 }

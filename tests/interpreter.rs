@@ -2300,7 +2300,7 @@ fn test_interpreter_errors_in_special_forms_name_the_function() {
         ),
         (
             "(match (some s32 1) ((some a) a) ((nope) 1))",
-            "unknown variant case in match",
+            "unknown variant case in match: (nope)",
         ),
         (
             "(match (none s32) ((some a) a))",
@@ -2743,4 +2743,101 @@ fn test_interpreter_untyped_lists_fit_typed_declarations() {
     ] {
         eval(&mut s, source, expected);
     }
+}
+
+/// A pattern's part can be a pattern: the arm is taken if it matches there too (t-43897d).
+/// Compiled, the same: tests/wisp_compiler.rs, nested_patterns_match_compiled.
+#[test]
+fn test_interpreter_match_nested_patterns() {
+    let mut s = session();
+    s.evaluate("(record point (x s32) (y s32)) (variant shape (dot point) (blank))")
+        .unwrap();
+    for (source, expected) in [
+        (
+            "(match (ok (point 3 4)) ((ok (point a b)) (+ a b)) ((err e) 0))",
+            "7",
+        ),
+        (
+            "(match (err \"x\") ((ok (point a b)) (+ a b)) ((err e) e))",
+            "\"x\"",
+        ),
+        (
+            "(match (dot (point 3 4)) ((dot (point a b)) (list a b)) ((blank) 0))",
+            "(3 4)",
+        ),
+        (
+            "(match (ok (some (point 3 4))) ((ok (some (point a b))) (- a b)) ((ok (none)) 0))",
+            "-1",
+        ),
+        // an arm that doesn't match inside passes on to the next, and a name takes anything
+        ("(match (ok (none)) ((ok (some n)) n) ((ok (none)) 5))", "5"),
+        (
+            "(match (ok (err 2)) ((ok (ok n)) n) ((ok other) other))",
+            "(err 2)",
+        ),
+        (
+            "(match (ok (none)) ((ok (some n)) n))",
+            "error: no matching variant case",
+        ),
+        // a closure keeps a nested binding
+        (
+            "((match (ok (some 2)) ((ok (some n)) (lambda (x) (+ x n)))) 40)",
+            "42",
+        ),
+        // a pattern that can't be is named
+        (
+            "(match (ok 1) ((ok 7) 1))",
+            "error: match expects a name or a pattern, not 7: (ok 7)",
+        ),
+        (
+            "(match (ok (some 1)) ((ok (some \"x\")) 1))",
+            "error: match expects a name or a pattern, not \"x\": (some \"x\")",
+        ),
+        (
+            "(match (ok 1) ((ok ()) 1))",
+            "error: match expects a case pattern: ()",
+        ),
+        (
+            "(match (ok 1) (ok 1))",
+            "error: match expects a case pattern: ok",
+        ),
+        (
+            "(match (ok (point 1 2)) ((ok (point a a)) 1))",
+            "error: duplicate binding in match: (ok (point a a))",
+        ),
+        (
+            "(match (ok (point 1 2)) ((err e) 1) ((ok (circle r)) 1))",
+            "error: unknown variant case in match: (circle r)",
+        ),
+        (
+            "(match (ok (point 1 2)) ((ok (point a)) 1))",
+            "error: wrong number of pattern bindings: (point a)",
+        ),
+        (
+            "(match (ok 1) ((ok (point a b)) 1))",
+            "error: match expects an option, result, variant, or record: (point a b)",
+        ),
+    ] {
+        eval(&mut s, source, expected);
+    }
+    // a macro's own names stay its own in a nested pattern
+    s.evaluate("(define-syntax first-of (syntax-rules () ((_ e body) (match e ((ok (point tmp y)) (+ tmp body)) ((err x) 0)))))")
+        .unwrap();
+    eval(
+        &mut s,
+        "(let (tmp 40) (first-of (ok (point 2 0)) tmp))",
+        "42",
+    );
+}
+
+/// (help) gives the step limit a session starts with (t-43897d).
+#[test]
+fn test_interpreter_help_names_the_step_limit() {
+    let mut s = session();
+    let limit = s.evaluate("(step-limit)").unwrap();
+    let help = s.evaluate("(help)").unwrap();
+    assert!(
+        help.contains(&format!("handler call (default and most {limit})")),
+        "{help}"
+    );
 }
