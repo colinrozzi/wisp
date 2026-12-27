@@ -125,6 +125,7 @@ fn test_interpreter_lexical_closures_do_not_share_call_bindings() {
 #[test]
 fn test_interpreter_recursion_conditionals_and_recovery() {
     let mut s = session();
+    eval(&mut s, "(step-limit 1000000)", "20000000");
     eval(
         &mut s,
         "(define fact (lambda (n) (if (= n 0) 1 (* n (fact (- n 1))))))",
@@ -1700,7 +1701,7 @@ fn steps_needed(s: &mut Interpreter, source: &str) -> i32 {
             high = limit;
         }
     }
-    s.evaluate("(step-limit 1000000)").unwrap();
+    s.evaluate("(step-limit 20000000)").unwrap();
     low
 }
 
@@ -1745,16 +1746,161 @@ fn test_interpreter_string_index_step_cost() {
     );
 }
 
+/// A `)` missing from one define in a module leaves the module open, so the error names
+/// the define that swallowed the next one too (t-e4fb4e).
+#[test]
+fn test_interpreter_unclosed_module_names_the_define() {
+    let mut s = session();
+    let unclosed = "unclosed parenthesis: the one that opens here is never closed";
+    for (source, expected) in [
+        (
+            "(module m\n  (provide a)\n  (define a (+ 1 2)\n  (define b 3)\n  (define c 4))",
+            "error: line 1, column 1: UNCLOSED; define b (line 4, column 3) is inside define a (line 3, column 3), so a ')' is missing between them",
+        ),
+        // Not the first define, and (define (name param ...) body) has its name too.
+        (
+            "(module m\n  (define a 1)\n  (define (f x)\n    (if x (car x) 2)\n  (define (g x) x))",
+            "error: line 1, column 1: UNCLOSED; define g (line 5, column 3) is inside define f (line 3, column 3), so a ')' is missing between them",
+        ),
+        // Any form that holds a define is the open one.
+        (
+            "(module m\n  (provide a\n  (define a 1))",
+            "error: line 1, column 1: UNCLOSED; define a (line 3, column 3) is inside provide a (line 2, column 3), so a ')' is missing between them",
+        ),
+        // Parentheses in strings and comments don't count; defines in data and in macros'
+        // templates are where they belong.
+        (
+            "(module m\n  (define s \"(define \\\" (\") ; (define (\n  (define q '(define x 1))\n  (define-syntax d (syntax-rules () ((_ n) (define n 1))))\n  (define a (list 1 2)\n  (define b 3))",
+            "error: line 1, column 1: UNCLOSED; define b (line 6, column 3) is inside define a (line 5, column 3), so a ')' is missing between them",
+        ),
+        // Only the module's own ')' is missing: there is nothing more to say.
+        (
+            "(module m\n  (define a 1)\n  (define b #'x)",
+            "error: line 1, column 1: UNCLOSED",
+        ),
+        // The error already points at the define.
+        (
+            "(define a (+ 1 2)\n(define b 3)",
+            "error: line 1, column 1: UNCLOSED",
+        ),
+    ] {
+        eval(&mut s, source, &expected.replace("UNCLOSED", unclosed));
+    }
+}
+
+/// `(error-text e)` is any error as text, so one helper can add to a string (what `call`
+/// gives) and to a variant (what the runtime and filesystem verbs give): t-b9d779.
+#[test]
+fn test_interpreter_error_text() {
+    let mut s = session();
+    s.evaluate("(variant why (gone) (refused string) (both string s32))")
+        .unwrap();
+    s.evaluate("(variant outer (failed why))").unwrap();
+    eval(
+        &mut s,
+        r#"(define need (lambda (doing r)
+             (match r ((ok v) v) ((err e) (error (string-append doing ": " (error-text e)))))))"#,
+        "#<closure>",
+    );
+    for (source, expected) in [
+        (r#"(error-text "plain")"#, r#""plain""#),
+        (r#"(error-text (gone))"#, r#""gone""#),
+        (r#"(error-text (refused "no"))"#, r#""refused: no""#),
+        (
+            r#"(error-text (failed (refused "no")))"#,
+            r#""failed: refused: no""#,
+        ),
+        (r#"(error-text (failed (gone)))"#, r#""failed: gone""#),
+        // Anything else is as it prints.
+        (r#"(error-text (both "a" 2))"#, r#""(both \"a\" 2)""#),
+        (r#"(error-text 42)"#, r#""42""#),
+        (r#"(need "adding" (ok 3))"#, "3"),
+        (
+            r#"(need "adding" (err "no"))"#,
+            "error: adding: no (in need, module main)",
+        ),
+        (
+            r#"(need "adding" (err (failed (refused "no"))))"#,
+            "error: adding: failed: refused: no (in need, module main)",
+        ),
+        ("(error-text)", "error: error-text expects one argument"),
+    ] {
+        eval(&mut s, source, expected);
+    }
+}
+
+/// A builtin that copies costs steps by how much it copies, so the step limit bounds the
+/// time a growing loop takes too (t-00265a).
+#[test]
+fn test_interpreter_copying_costs_steps() {
+    let mut s = session();
+    s.evaluate(
+        "(define spin (lambda (n) (if (= n 0) 0 (spin (- n 1)))))
+         (define fill (lambda (xs n) (if (= n 0) xs (fill (list-push xs n) (- n 1)))))
+         (define grow (lambda (t n) (if (= n 0) t (grow (string-append t t) (- n 1)))))",
+    )
+    .unwrap();
+    s.evaluate(
+        "(define long (fill (list) 6400)) (define typed (fill (list-new s32) 6400))
+         (define text (grow \"a\" 16)) (define vec (list->vector long))",
+    )
+    .unwrap();
+    let padding = steps_needed(&mut s, "(spin 1000)");
+    // The last 0 is a step, and takes the charge for what the call before it copied.
+    let mut cost =
+        |call: &str| steps_needed(&mut s, &format!("(begin (spin 1000) {call} 0)")) - padding;
+    for (small, large, charge) in [
+        ("(list-push (list) 1)", "(list-push long 1)", 100),
+        ("(list-push (list-new s32) 1)", "(list-push typed 1)", 100),
+        ("(cdr '(1))", "(cdr long)", 100),
+        ("(cons 1 '())", "(cons 1 long)", 100),
+        ("(vector->list (vector))", "(vector->list vec)", 100),
+        (
+            r#"(string-append "a" "b")"#,
+            r#"(string-append text "b")"#,
+            16,
+        ),
+        (
+            r#"(substring "abc" 0 1)"#,
+            "(substring text 0 (string-len text))",
+            16,
+        ),
+        // These copy nothing.
+        ("(length '(1))", "(length long)", 0),
+        ("(list-get '(1) 0)", "(list-get long 0)", 0),
+        (r#"(string-len "a")"#, "(string-len text)", 0),
+    ] {
+        let extra = cost(large) - cost(small);
+        assert!(
+            (extra - charge).abs() <= 4,
+            "{large}: {extra} more steps, not {charge}"
+        );
+    }
+
+    // A loop that keeps adding ends with an error, long before it has copied so much that
+    // it meets Theater's time limit, which would end the session. It gets nowhere near as
+    // far as one step a push would take it: about 160,000 items.
+    eval(&mut s, "(step-limit 1000000)", "20000000");
+    eval(&mut s, "(length (fill (list) 5000))", "5000");
+    eval(
+        &mut s,
+        "(length (fill (list) 20000))",
+        "error: evaluation step limit (in fill, module main)",
+    );
+}
+
 #[test]
 fn test_interpreter_step_limit() {
     let mut s = session();
-    eval(&mut s, "(step-limit)", "1000000");
+    // The default is the most there is: the limit is for a loop that never ends (t-00265a).
+    eval(&mut s, "(step-limit)", "20000000");
+    eval(&mut s, "(step-limit 1000000)", "20000000");
     eval(
         &mut s,
         "(define spin (lambda (n) (if (= n 0) 0 (spin (- n 1)))))",
         "#<closure>",
     );
-    // Past the default: it fails, and succeeds once the limit is raised.
+    // Past the limit: it fails, and succeeds once the limit is raised.
     eval(
         &mut s,
         "(spin 100000)",
@@ -2055,6 +2201,7 @@ fn test_interpreter_missing_verb_in_a_module_keeps_the_session() {
 #[test]
 fn test_interpreter_errors_name_the_function_and_module() {
     let mut s = session();
+    s.evaluate("(step-limit 1000000)").unwrap();
     for source in [
         "(define boom (lambda (x) (car x)))",
         "(define outer (lambda (x) (+ 1 (boom x))))",

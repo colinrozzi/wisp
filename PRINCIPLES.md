@@ -130,6 +130,24 @@ fixed in the same PR.
 
 *Decided 2026-12-25 (ticket t-67784594fb8c).*
 
+## The step limit is for loops that never end
+
+An evaluation or handler call has 20,000,000 steps by default, which is also the most that
+`(step-limit N)` gives. Steps count work: a builtin that copies charges for what it copies.
+
+**Why:** the limit is there so that a runaway loop ends as an error, which the actor
+survives, and soon enough that `theater-repl stop` can still reach it (15 s). A lower
+default only stopped honest work: at 1,000,000, a page listing 1,000 tickets. And a limit
+that didn't count copying didn't bound time: on a busy machine, a loop pushing onto a list ran
+for two minutes within the old one.
+
+**So:** code doesn't raise the limit to do its job; a session that wants a tighter one
+lowers it. A builtin that copies its input charges for it (`charge-items`, `charge-bytes`).
+Work that needs more than the limit takes seconds of an actor's time: split it over events,
+or compile it.
+
+*Decided 2026-12-27 (ticket t-00265a).*
+
 ## Working here
 
 PRs merge fast, and problems are fixed forward: CI runs the full tests on main, not on

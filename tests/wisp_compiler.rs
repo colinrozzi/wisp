@@ -145,6 +145,13 @@ const DEMO_EXPORTS: &str = r#"
 (fn step-limited ((v value)) s32
   (value-case v ((failure why) (if (string=? why "evaluation step limit") 1 2)) (else 0)))
 (export (fn t-mutual () s32 (begin (budget) (step-limited (w--demo--ping (integer 0))))))
+; 2000 calls, 2,000,000 items copied: 100 calls fit in 5000 steps, 2000 don't
+(export (fn t-copying () s32
+  (begin (global.set $wisp-steps 5000)
+    (if (i32.eq (step-limited (w--demo--fill (ints 1 2 3) (integer 100))) 0)
+      (begin (global.set $wisp-steps 5000)
+        (step-limited (w--demo--fill (ints 1 2 3) (integer 2000))))
+      3))))
 (export (fn t-spin () s32
   (begin (budget)
     (value-case (w--demo--spin (integer 1))
@@ -165,6 +172,8 @@ fn m2_compiled_wisp_module_runs_with_the_interpreters_answers() {
     assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-swapped"), 121);
     // an infinite loop ends with the step limit, as a failure, never a trap
     assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-spin"), 1);
+    // copying counts too: 2000 pushes onto a growing list are more than 2000 steps
+    assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-copying"), 1);
     // mutual recursion ends at the limit too: every compiled function entry charges
     assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-mutual"), 1);
     // an unbound name is the interpreter's error, not a builtin call
@@ -1120,6 +1129,39 @@ fn a_failing_define_fails_the_whole_package() {
             other => panic!("a broken package answered {other:?}"),
         }
     }
+}
+
+/// The interpreter's reader says the same (test_interpreter_unclosed_module_names_the_define).
+#[test]
+fn an_unclosed_define_in_a_module_is_named() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let file = std::env::temp_dir().join(format!("wisp_swallowed_{}.wisp", std::process::id()));
+    std::fs::write(
+        &file,
+        "(module m
+  (define q '(define x 1))
+  (define-syntax d (syntax-rules () ((_ n) (define n 1))))
+  (define (f x)
+    (car x)
+  (define b 3))
+",
+    )
+    .unwrap();
+    let error = compiler::emit_wisp_module(
+        &file,
+        &[root.join("wisp")],
+        &root.join("wisp/interpreter/runtime.wisp"),
+    )
+    .expect_err("an unclosed module");
+    std::fs::remove_file(&file).unwrap();
+    let error = format!("{error:#}");
+    assert!(error.contains("1 | (module m"), "{error}");
+    assert!(
+        error.contains(
+            "define b (line 6, column 3) is inside define f (line 4, column 3), so a ')' is missing between them"
+        ),
+        "{error}"
+    );
 }
 
 #[test]

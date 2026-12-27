@@ -54,19 +54,18 @@ type = \"message-server\"
 
   ; What a call gave, or an error saying what was being done
   (define need (lambda (doing r)
-    (match r ((ok v) v) ((err e) (error (string-append doing ": " e))))))
+    (match r ((ok v) v) ((err e) (error (string-append doing ": " (error-text e)))))))
 
   ; Their ends are this actor's end too (link), so whoever keeps this one up starts all three
   ; afresh. Its end isn't theirs, though: a node left running would write to the store the
   ; next one reads. So their ids are kept in the file CHILDREN, and the next start stops them.
   (define CHILDREN "children")
   (define spawn (lambda (manifest)
-    (match (spawn-actor manifest)
-      ((err e) (error e))   ; a variant, not text, so `need` couldn't add to it
-      ((ok id) (begin
+    (let (id (need "starting a child" (spawn-actor manifest)))
+      (begin
         (need "keeping a child's id" (fs-append CHILDREN (string-append id "\n")))
         (need "linking a child" (link id))
-        id)))))
+        id))))
   (define stop-left-over (lambda ()
     (begin
       (match (fs-read-text CHILDREN)

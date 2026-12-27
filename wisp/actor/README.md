@@ -601,9 +601,8 @@ number->string u64->string string->number mod index-of index-of-from index-of-su
 field-between starts-with drop after byte-space byte-cr byte-nl`. `std/result`:
 `is-some is-none opt-or is-ok is-err res-or res-or-else err-or`. `std/http`: below.
 
-The list walks are tail calls by index, so a list of 10000 is fine. One top-level
-evaluation still has a budget of 1,000,000 steps, and `sort` reaches it at about
-1800 elements. Evaluate `(step-limit 10000000)` first to sort 10000.
+The list walks are tail calls by index, so a list of 10000 is fine. `sort` of 10000
+takes 8,000,000 steps, of the 20,000,000 one evaluation has.
 
 Two libraries that provide the same name clash, and the second `require` is an error.
 Require one with a prefix, or take only the names you need:
@@ -647,7 +646,7 @@ connections and sends the replies:
   A body is a string, which holds any bytes.
 - **Limits** are 8 KiB of head (else 431) and 1 MiB of body (else 413, answered from the
   head alone), or the ones given to `http-server-with`. Parsing counts against the step
-  limit, so raise `(step-limit N)` along with a much larger `max-head`.
+  limit, so a much larger `max-head` can reach it.
 - **A handler that fails**, or runs out of steps, is answered 500 from `on-tick`, so define
   it. The module runs the timer `"http"` for this itself.
 - **One request per connection.** `Content-Length` and `Connection: close` are added to
@@ -665,6 +664,8 @@ Every verb hands results back as ordinary, inspectable Wisp values (records,
 variants, lists, options…). A `result` prints as
 `(ok <value>)` / `(err <value>)`, and an `option` as `(some <value>)` / `(none)`:
 the types are left out, in `--literal` output too.
+The runtime and filesystem verbs' errors are variants, `(err (not-found "…"))`, and the
+others' are strings; `(error-text e)` makes either one text.
 A library can return the same shapes by writing them; see
 [the interpreter README](../interpreter/README.md) for the types they carry.
 
@@ -677,7 +678,7 @@ missing here or is called differently in the two. Arguments in `[…]` are optio
 | self / rpc | `(self)` · `(log msg)` · `(describe id)` · `(exports id)` · `(implements id iface)` · `(call id fn arg…)` · `(panic reason)` (stops this actor, as a trap would) |
 | start file | `(start-arg key)` → the value of the manifest's `arg KEY VALUE` line in `initial_state`, an error if there is none · `(start-outcome)` → `""` before the start file has run (or with none), then `ready` or `failed …` |
 | store (content-addressed) | `(store-new)` · `(store-put id text)` → ref · `(store-get id ref)` · `(store-label id lbl ref)` · `(store-get-by-label id lbl)` · `(store-list-labels id)` · `(store-exists id ref)` · `(store-size id)` · `(store-put-at id lbl text)` |
-| runtime (manage actors) | `(spawn-actor manifest-path [wasm-bytes])` → actor id (use an absolute path; the bytes replace the manifest's `package`) · `(list-actors)` · `(actor-status id)` · `(actor-state id)`¹ · `(actor-manifest id)` · `(stop-actor id)` · `(kill-actor id)` · `(subscribe-spawns)` · `(unsubscribe-spawns)` · `(shutdown-runtime)` |
+| runtime (manage actors) | `(spawn-actor manifest [wasm-bytes])` → actor id (the manifest is an absolute path, or its text after `inline:`; the bytes replace the manifest's `package`) · `(list-actors)` · `(actor-status id)` · `(actor-state id)`¹ · `(actor-manifest id)` · `(stop-actor id)` · `(kill-actor id)` · `(subscribe-spawns)` · `(unsubscribe-spawns)` · `(shutdown-runtime)` |
 | sessions | `(sessions)` → a list of `session-info` records (id, name, actor, age-secs), one per session; `actor` is the address `msg-send` takes · `(handler-types)` → the daemon's handler types, sorted: a spawner writes a `[[handler]]` block for each |
 | message-server | `(msg-register)` · `(msg-send id text)` · `(msg-request id text)` · `(msg-list-requests)` · `(msg-respond req text)` · `(msg-cancel req)` · `(msg-open id text)` · `(msg-send-channel cid text)` · `(msg-close-channel cid)` |
 | filesystem² | `(fs-read p)` (bytes) · `(fs-read-text p)` (a string) · `(fs-write p text)` · `(fs-exists p)` · `(fs-list p)` · `(fs-meta p)` · `(fs-append p text)` · `(fs-delete p)` · `(fs-mkdir p)` · `(fs-rmdir p)` · `(fs-write-durable p text)` (all-or-nothing, on disk when it returns) · `(fs-sync p)` · `(fs-sync-dir p)` · `(fs-rename from to)` |
@@ -693,7 +694,7 @@ missing here or is called differently in the two. Arguments in `[…]` are optio
 | podman | `(podman-run image name [env [cmd [mounts]]])` → container id; env `((KEY VAL) …)`, cmd `(arg …)`, mounts `((SRC TGT [read-only]) …)` · `(podman-stop name)` · `(podman-rm name force)` · `(podman-list)` |
 | lifecycle⁷ | `(monitor id)` · `(unmonitor id)` · `(link id)` · `(unlink id)` |
 | chain recorder⁸ | `(chain-watch id)` · `(chain-head id)` · `(chain-tail id n)` · `(chain-verify id)` · `(chain-unwatch id)` |
-| meta | `(help)` · `(help "tcp")` · `(help "triggers")` · `(help "modules")` · `(events-after N)` · `(event-read c)` · `(event-ack c seq)` · `(event-cursors)` · `(event-cursor c)` · `(event-cursor-drop c)` · `(event-head)` · `(poll-events)` · `(event-buffer N)` · `(handles)` · `(memory-stats)` · `(step-limit [N])` → the steps an evaluation or handler call may take; N (1000 to 20000000) sets it from the next one and returns the old limit |
+| meta | `(help)` · `(help "tcp")` · `(help "triggers")` · `(help "modules")` · `(events-after N)` · `(event-read c)` · `(event-ack c seq)` · `(event-cursors)` · `(event-cursor c)` · `(event-cursor-drop c)` · `(event-head)` · `(poll-events)` · `(event-buffer N)` · `(handles)` · `(memory-stats)` · `(step-limit [N])` → the steps an evaluation or handler call may take; N (1000 to 20000000, the default) sets it from the next one and returns the old limit |
 
 ¹ Self-targeted blocking calls — `(exports (self))`, `(implements (self) …)`,
 `(call (self) …)`, `(actor-state (self))` — would deadlock (the actor can't

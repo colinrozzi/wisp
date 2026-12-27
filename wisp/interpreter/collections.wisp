@@ -96,7 +96,7 @@
           (if (string=? name "list-len") (integer (list-len items))
             (if (string=? name "list-push")
               (let (checked (list-element (list-get args 1) element))
-                (if (failed? checked) checked (typed-list element (list-push items checked))))
+                (if (failed? checked) checked (begin (charge-items (list-len items)) (typed-list element (list-push items checked)))))
               (list-index items (list-get args 1)))))
         ; Packed bytes: list-len and list-get read the buffer; list-push unpacks
         ; to a typed list first (a push copies the list either way).
@@ -104,7 +104,7 @@
           (if (string=? name "list-len") (integer (bytes-len b))
             (if (string=? name "list-push")
               (let (checked (list-element (list-get args 1) (symbol "u8")))
-                (if (failed? checked) checked (typed-list (symbol "u8") (list-push (bytes-items b) checked))))
+                (if (failed? checked) checked (begin (charge-items (bytes-len b)) (typed-list (symbol "u8") (list-push (bytes-items b) checked)))))
               (value-case (list-get args 1)
                 ((integer index)
                   (if (i32.and (i32.ge_s index 0) (i32.lt_s index (bytes-len b)))
@@ -115,7 +115,7 @@
         ((sequence items)
           (if (string=? name "list-len") (integer (list-len items))
             (if (string=? name "list-push")
-              (sequence (list-push items (list-get args 1)))
+              (begin (charge-items (list-len items)) (sequence (list-push items (list-get args 1))))
               (list-index items (list-get args 1)))))
         (else (failure "expected a list"))))))
 
