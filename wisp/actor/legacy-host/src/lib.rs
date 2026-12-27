@@ -95,6 +95,10 @@ pub struct Grants {
     /// may use is its manifest's keys block: none without one.
     pub keys: theater_handler_keys::KeysHandlerConfig,
     pub tcp: theater_handler_tcp::TcpHandlerConfig,
+    /// `[rpc]`: which actors may `call` a session, or an actor it spawns, whose manifest
+    /// doesn't say. Unset, the default: any, so an app's actors can call each other
+    /// (ticket t-175359).
+    pub rpc: theater_handler_rpc::RpcHandlerConfig,
     /// Whether actors may use podman (config.toml `[podman]`); off by default.
     pub podman: bool,
     /// The daemon's own interpreter wasm. When set, an actor that spawns a child
@@ -154,6 +158,7 @@ impl Runtime {
             http,
             keys,
             tcp,
+            rpc,
             podman,
             built_in,
         } = grants;
@@ -171,14 +176,11 @@ impl Runtime {
         handlers.register(theater_handler_random::RandomHandler::new(
             Default::default(),
         ));
-        // No actor may rpc a session, so only this host (the daemon, for the
-        // CLI) can run its evaluate. An actor a session spawns inherits the
-        // rule, so only that session can call it (theater #251, #252).
+        // Who may call an actor whose manifest doesn't say. A spawned actor
+        // inherits its spawner's rule and may only narrow it (theater #251, #252).
         handlers.register(theater_handler_rpc::RpcHandler::with_config(
             commands.clone(),
-            theater_handler_rpc::RpcHandlerConfig {
-                callers: Some(vec![]),
-            },
+            rpc,
         ));
         // Per-interface handlers the local runtime provides. Each is one line;
         // real Theater deployments enable handlers via the actor manifest.

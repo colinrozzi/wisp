@@ -55,9 +55,8 @@ Nothing is lost with the old one, a copy that was synced. A ticket keeps its old
 
 ## Work on it
 
-`theater-repl new` a session from a manifest with `package = "built-in"` and this one's handlers (a
-plain session won't do: its core couldn't call its node), with these files and the daemon's root in
-one place, and
+In a plain `theater-repl new` session, with these files and the daemon's root in one place and `ntwk-me`
+in its `[keys]`:
 
 ```lisp
 (require viewer "tickets/viewer.wisp")

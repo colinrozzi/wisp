@@ -103,32 +103,23 @@ async fn test_actor_session_imports_and_recovery() -> anyhow::Result<()> {
             matches!(ty, Value::Variant { case_name, payload, .. } if case_name == "scalar" && payload == &[Value::String("string".into())])
         );
     }
-    // Sessions take rpc calls from no actor, only the host (callers = []),
-    // so an actor's relay into a session's evaluate is refused (describe,
-    // above, is not a call). The refusal is a wasm error, which stops the
-    // relay actor, so this comes last.
-    let refused = caller
+    // Any actor may call a session by default, so the relay reaches its evaluate.
+    caller
         .handle
         .call_function(
             "test:rpc/relay.call".into(),
             Value::Tuple(vec![
                 Value::String(first.id.to_string()),
                 Value::String(EVALUATE.into()),
-                Value::String("(define pwned 1)".into()),
+                Value::String("(define relayed 1)".into()),
                 Value::Option {
                     inner_type: ValueType::String,
                     value: None,
                 },
             ]),
         )
-        .await;
-    let message = format!(
-        "{:#}",
-        refused.expect_err("an actor may not call a session")
-    );
-    assert!(message.contains("rpc refused"), "{message}");
-    assert!(message.contains("no actor (only the host)"), "{message}");
-    assert!(first.evaluate("pwned").await?.contains("unbound"));
+        .await?;
+    assert_eq!(first.evaluate("relayed").await?, "1");
     assert_eq!(first.evaluate("(triple 14)").await?, "42");
     runtime.shutdown().await?;
     Ok(())

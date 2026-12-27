@@ -443,7 +443,8 @@ fn load(actor_dir: &Option<PathBuf>, bundle: &Option<PathBuf>) -> Result<Loaded>
 
 /// theater-repl config (TOML). It grants the REPL actor's filesystem capability —
 /// a root directory it may read/write, the human's slice of the actor manifest —
-/// and the hosts its http-client may reach (`[http]`), names the directory of signing
+/// and the hosts its http-client may reach (`[http]`), says which actors may call it
+/// (`[rpc]`), names the directory of signing
 /// keys the daemon holds for it (`[keys]`), gives its TCP listeners a certificate
 /// (`[tcp.server_tls]`), and lists the services `serve` starts and keeps running (`[[service]]`, see
 /// `boot`).
@@ -454,6 +455,7 @@ struct ReplConfig {
     http: Option<HttpConfig>,
     keys: Option<KeysConfig>,
     tcp: Option<TcpConfig>,
+    rpc: Option<RpcConfig>,
     inspect: Option<InspectConfig>,
     podman: Option<PodmanConfig>,
     #[serde(rename = "service")]
@@ -495,6 +497,33 @@ struct HttpConfig {
 #[serde(deny_unknown_fields)]
 struct KeysConfig {
     dir: PathBuf,
+}
+
+/// `[rpc]`: which actors may `call` a session, and the actors it spawns, unless their
+/// manifests say: "any", "spawner", "children" or an actor id, as in a manifest's rpc
+/// block. No section: any actor. `callers = []` is no actor, only the daemon (its CLI)
+/// and an actor's own spawner.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RpcConfig {
+    callers: Vec<String>,
+}
+
+impl RpcConfig {
+    /// Theater takes any text here and lets in nobody it doesn't name, so a
+    /// misspelled caller would show only as refused calls.
+    fn validate(&self) -> Result<()> {
+        for caller in &self.callers {
+            if !matches!(caller.as_str(), "any" | "spawner" | "children")
+                && caller.parse::<theater::id::TheaterId>().is_err()
+            {
+                anyhow::bail!(
+                    "[rpc] callers: {caller:?} is not \"any\", \"spawner\", \"children\" or an actor id"
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 /// `[inspect]`: a second port, on 127.0.0.1 only, that answers just the ops
@@ -575,6 +604,10 @@ fn load_config(explicit: &Option<PathBuf>) -> Result<ReplConfig> {
     if let Some(keys) = &mut config.keys {
         keys.dir = expand_tilde(std::mem::take(&mut keys.dir));
     }
+    if let Some(rpc) = &config.rpc {
+        rpc.validate()
+            .with_context(|| format!("in config {}", path.display()))?;
+    }
     boot::validate(&config.services, config.filesystem.root.as_deref())
         .with_context(|| format!("in config {}", path.display()))?;
     boot::note_config(&path);
@@ -645,6 +678,9 @@ async fn new_runtime(loaded: &Loaded, config: &ReplConfig) -> Result<Runtime> {
                 auto_handshake: false,
             }),
             ..Default::default()
+        },
+        rpc: theater_handler_rpc::RpcHandlerConfig {
+            callers: config.rpc.as_ref().map(|rpc| rpc.callers.clone()),
         },
         podman: config.podman.is_some(),
         // a child spawned with package = "built-in" runs this daemon's interpreter

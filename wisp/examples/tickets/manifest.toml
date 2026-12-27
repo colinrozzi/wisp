@@ -20,7 +20,8 @@ type = "filesystem"
 path = "HOME"
 
 # It asks its core, and its core asks its node. Each of those says who may call it (core.wisp), but
-# a child may only narrow this actor's rule, so this one's has to be the widest. It exports nothing
+# a child may only narrow this actor's rule, so this one's has to be the widest: written out, as a
+# daemon's `[rpc]` may narrow the default. It exports nothing
 # to call but Theater's callbacks (a bundle built with --manifest has no evaluate).
 [[handler]]
 type = "rpc"
