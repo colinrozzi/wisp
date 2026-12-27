@@ -96,10 +96,12 @@ type = \"message-server\"
 
   (define here? (lambda (p) (project.here p)))
   (define to-proj (lambda (p)
-    (proj (project.id p) (project.name p) (project.members p) (project.tickets p))))
+    (proj (project.id p) (project.name p) (project.author p) (project.members p) (project.managers p)
+          (project.tickets p))))
   (define to-tick (lambda (t)
-    (tick (ticket.id t) (ticket.project t) (ticket.parent t) (ticket.title t) (ticket.body t)
-          (ticket.reporter t) (ticket.assignee t) (ticket.status t) (ticket.comments t) (ticket.links t))))
+    (tick (ticket.id t) (ticket.was t) (ticket.project t) (ticket.parent t) (ticket.title t) (ticket.body t)
+          (ticket.reporter t) (ticket.owner t) (ticket.assignee t) (ticket.status t)
+          (ticket.comments t) (ticket.links t))))
   (define to-note (lambda (c) (note (change.author c) (change.kind c) (change.text c))))
 
   ; The projects that have arrived (not one that is still being joined)
