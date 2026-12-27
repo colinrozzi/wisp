@@ -1458,3 +1458,122 @@ fn a_killed_wait_client_leaves_no_parked_wait() {
     }
     let _ = std::fs::remove_dir_all(&work);
 }
+
+/// Ticket t-175359: an app of two actors, one calling the other, in a session. SESSION spawns
+/// `store` and `front` (interpreters, with a bare rpc block, so the session's own rule), then
+/// has `front` call `store`. What `front`'s call gave, as the session prints it.
+fn sibling_call(daemon: &Daemon, session: &str) -> String {
+    let spawn = |name: &str| {
+        daemon.ok(&[
+            "eval",
+            session,
+            &format!(
+                "(define {name} (match (spawn-actor \"inline:\nname = \\\"{name}\\\"\n\
+                 version = \\\"0.1.0\\\"\npackage = \\\"built-in\\\"\n\
+                 [[handler]]\ntype = \\\"runtime\\\"\n[[handler]]\ntype = \\\"rpc\\\"\n\") \
+                 ((ok id) id) ((err e) (error e))))"
+            ),
+        ])
+    };
+    spawn("store");
+    spawn("front");
+    // the session may always call what it spawned
+    daemon.ok(&[
+        "eval",
+        session,
+        "(call store \"theater:simple/wisp.evaluate\" \"(define kept 42)\")",
+    ]);
+    daemon.ok(&[
+        "eval",
+        session,
+        "(call front \"theater:simple/wisp.evaluate\" (string-append \"(call \\\"\" store \
+         \"\\\" \\\"theater:simple/wisp.evaluate\\\" \\\"kept\\\")\"))",
+    ])
+}
+
+/// A directory of its own for a test, and in it a config.toml: `fs` under it as the sessions'
+/// filesystem root, then `more`.
+fn configured(test: &str, more: &str) -> (PathBuf, String) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/daemon-test")
+        .join(format!("{}-{test}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("fs")).unwrap();
+    let config = root.join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "[filesystem]\nroot = {:?}\n{more}",
+            root.join("fs").display().to_string()
+        ),
+    )
+    .unwrap();
+    let config = config.display().to_string();
+    (root, config)
+}
+
+#[test]
+fn actors_a_plain_session_spawns_can_call_each_other() {
+    let (root, config) = configured("siblings", "");
+    let daemon = Daemon::start_with(&root, &["--config", &config]);
+    daemon.ok(&["new", "app"]);
+    let got = sibling_call(&daemon, "app");
+    assert!(got.contains("42") && !got.contains("refused"), "{got}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// `[rpc] callers` narrows every session, and what they spawn, at once. One session can still
+/// have a rule of its own, from its manifest; with `package = "built-in"` that session is the
+/// daemon's interpreter, so it requires files from disk as a plain one does.
+#[test]
+fn rpc_callers_narrows_sessions_and_a_manifest_sets_its_own() {
+    let (root, config) = configured("callers", "[rpc]\ncallers = []\n");
+    std::fs::write(
+        root.join("fs/lib.wisp"),
+        "(module lib (provide hello) (define hello (lambda () \"from disk\")))\n",
+    )
+    .unwrap();
+    let stock =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../manifest.toml"))
+            .unwrap();
+    let open = root.join("open.toml");
+    std::fs::write(
+        &open,
+        stock
+            .replace("package = \"./actor.wasm\"", "package = \"built-in\"")
+            .replace("type = \"rpc\"", "type = \"rpc\"\ncallers = [\"any\"]"),
+    )
+    .unwrap();
+
+    let daemon = Daemon::start_with(&root, &["--config", &config]);
+    daemon.ok(&["new", "closed"]);
+    let got = sibling_call(&daemon, "closed");
+    assert!(got.contains("no actor (only the host)"), "{got}");
+    for actor in ["store", "front"] {
+        daemon.ok(&["stop", actor]);
+    }
+
+    daemon.ok(&["new", "open", "--manifest", open.to_str().unwrap()]);
+    let got = sibling_call(&daemon, "open");
+    assert!(got.contains("42") && !got.contains("refused"), "{got}");
+    assert_eq!(
+        daemon.ok(&["eval", "open", "(require lib \"lib.wisp\") (hello)"]),
+        "from disk"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A name that is no caller stops `serve`, rather than quietly letting nobody in.
+#[test]
+fn a_misspelled_rpc_caller_is_a_config_error() {
+    let (root, config) = configured("bad-callers", "[rpc]\ncallers = [\"anyone\"]\n");
+    let out = Command::new(BIN)
+        .args(["-p", "0", "--config", &config, "serve"])
+        .env("HOME", &root)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let error = text(&out.stderr);
+    assert!(error.contains("[rpc] callers: \"anyone\""), "{error}");
+    let _ = std::fs::remove_dir_all(&root);
+}

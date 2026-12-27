@@ -246,6 +246,9 @@ root = "~/srv/fs"            # sessions' filesystem; start files live under it
 [http]
 allowed_hosts = ["api.weather.gov", "gbfs.citibikenyc.com"]
 
+# [rpc]                      # optional: which actors may call a session, and what it
+# callers = []               #   spawns; without it, any actor may
+
 [keys]
 dir = "/var/lib/theater-repl/keys"
 
@@ -285,6 +288,24 @@ Theater's handler checks it. A request to any other host fails with
 the built-in list applies (example.com, api.github.com, httpbin.org,
 raw.githubusercontent.com); a section replaces it, and `[http]` with no
 `allowed_hosts` allows none. The daemon reads it at start.
+
+**Who may `(call …)` a session** is any actor in the daemon, unless something narrows it,
+so an app whose actors call each other works in a plain `theater-repl new` session. A
+session's `evaluate` is one of the things a call can reach: an actor that may call a
+session can run code in it, with all that session may do. There are three places to
+narrow it, each a list of `"any"`, `"spawner"`, `"children"` (actors the callee spawned) or
+actor ids:
+
+- **Every session at once:** `[rpc] callers` in the config, read at start. `callers = []`
+  lets in no actor. A name that is none of these stops `serve`.
+- **One session or service:** `callers` in its manifest's `[[handler]] type = "rpc"` block,
+  which replaces the config's, wider or narrower.
+- **An actor you spawn:** `callers` in its own manifest's rpc block. It may only narrow its
+  spawner's; left out, it is its spawner's. Do this for an actor that signs with a key
+  ([the ticket viewer](../examples/tickets/core.wisp) does).
+
+The daemon itself (`eval`, and the other commands) and an actor's own spawner may always
+call it.
 
 `[keys] dir` is where the daemon keeps private keys, one file per key. Theater's key
 handler, `theater:simple/keys` (theater#277), holds them: a session names a key and
@@ -516,7 +537,11 @@ wasm as the manifest's `package`, with `initial_state = "start field/node.wisp\n
 Such an actor reads only its own sources: its start file and every `require` come
 from the package, never the disk, a URL or the daemon's bundle, so a file in its
 fs root can't shadow one of its modules, and a source the package doesn't hold
-is refused (`source is not in this package: …`). Paths are as `require` resolves
+is refused (`source is not in this package: …`). That holds for a session started from a
+package too. To develop an app from files on disk under a manifest of your own, name the
+interpreter instead of a package: `package = "built-in"` in the manifest given to
+`new --manifest`. It has the manifest's handlers and requires files as a plain session
+does; bundle the files when they are done. Paths are as `require` resolves
 them, relative to the package root. A start file's `./` and `../` requires name
 files next to it, as a module's do (`(require store "./store.wisp")` in
 `field/node.wisp` is `field/store.wisp`); this holds for every start file named by

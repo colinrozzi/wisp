@@ -24,6 +24,18 @@ should be used more. Write in the REPL, then ship compiled.
 
 *Colin, 2026-12-25.*
 
+## Sessions are open until there's a need to lock them down
+
+Any actor in the daemon may call a session, and the actors it spawns, unless its manifest or
+the daemon's config says who may. Closed by default, a plain `theater-repl new` session
+couldn't host an app of two actors that call each other.
+
+**So:** be permissive by default, with a way to narrow it: `[rpc] callers` for a whole daemon,
+`callers` in a manifest for one actor. An actor that holds something worth guarding, such as
+a key it signs with, says who may call it.
+
+*Colin, 2026-12-27 (ticket t-175359).*
+
 ## The REPL and a file mean the same thing
 
 Source means the same typed at the REPL, loaded from a file or written in a module. So
