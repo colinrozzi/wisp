@@ -2,14 +2,14 @@
 ; page can be tried at the REPL with records made by hand:
 ;
 ;   (require pages "tickets/pages.wisp")
-;   (projects-page (list (proj "25c5" "demo" (list-push (list-new string) "1c07") 0)) (list))
+;   (projects-page (list (proj "25c5" "demo" (list "1c07") 0)) (list))
 ;
 ; Everything that came from a ticket passes through `escape` before it is in a page.
 (module pages
   (require list "std/list.wisp")
   (require str "std/str.wisp")
   ; With contracts, so that `theater-repl bundle --compile` can compile it (README.md)
-  (provide proj tick note proj.id tick.id tick.project
+  (provide proj tick note
     (contract-out
       (escape fn<string -> string>)
       (projects-page fn<list<proj> list<tick> -> string>)
@@ -18,7 +18,7 @@
       (message-page fn<string string -> string>)))
 
   ; Of ntwk:tickets/core's project, ticket and change, what the pages show (core.wisp fills
-  ; them in). Their counts are u32, which a record here can't hold, so these are s32.
+  ; them in).
   (record proj (id string) (name string) (members list<string>) (tickets s32))
   (record tick (id string) (project string) (parent string) (title string) (body string)
                (reporter string) (assignee string) (status string) (comments s32) (links s32))

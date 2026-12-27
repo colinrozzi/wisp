@@ -495,8 +495,10 @@ With `--manifest M` (0305), the package imports exactly the host interfaces M's
 With `--compile F` (one of the bundle's files, repeatable), the module F is **compiled**
 to a package and composed into the actor (compiled Wisp, docs/changes/WISP-COMPILER.md):
 - **F provides with contracts:** `(provide (contract-out (f fn<string s32 -> list<string>>)))`.
-  The contracts are its interface: s32, s64, bool, string, `list<c>`, `option<c>`,
-  `result<c e>` and records so far.
+  The contracts are its interface: s32, s64, u16, u32, u64, bool, string, `list<c>`,
+  `option<c>`, `result<c e>` and records so far. F's records are provided by name, and bring
+  their accessors. Anything else it provides (a value, a function with no contract) is refused
+  when the bundle is built.
 - **require binds it to the package:** interpreted code in the bundle requires F as
   usual and its calls go to the compiled code. A wrong-typed argument is refused before
   the call, blaming the caller; a result outside its contract is refused, blaming F.
@@ -611,6 +613,9 @@ Require one with a prefix, or take only the names you need:
 (require (only-in list map fold) "std/list.wisp")    ; just map and fold
 (require (prefix-in l/ (only-in list sort)))         ; l/sort
 ```
+
+Providing a record provides its accessors: after `(provide point)`, a module that requires it
+has `point.x` as well as `point`.
 
 A module can provide a `define-syntax` macro as it provides a function, and it is required
 the same way. The names it introduces are its own module's, whatever yours defines (see

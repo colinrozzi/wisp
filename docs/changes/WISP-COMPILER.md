@@ -23,9 +23,16 @@ Usage is in [wisp/actor/README.md](../../wisp/actor/README.md#bundled-packages).
   ~6,300 µs and ~6,335 steps interpreted, so ~27x faster and ~17x fewer steps. The
   package was ~700 KB after `wasm-opt`: builtins reached by name keep everything
   reachable.
-- **Contracts the compiled boundary carries:** `s32 s64 bool string`, `(list c)`,
-  `(option c)`, `(result c e)` and records. Not yet: floats, `bytes`, `(tuple c ...)`,
+- **Contracts the compiled boundary carries:** `s32 s64 u16 u32 u64 bool string`, `(list c)`,
+  `(option c)`, `(result c e)` and records. Not yet: floats, `u8`, `bytes`, `(tuple c ...)`,
   variants and refinements (`and`, `one-of`). Never: `(or c ...)` outside a variant.
+- **A provide the package can't export is refused** when the bundle is built (t-060483): a
+  function with no contract, a value (interpreted code would get a copy), a name the module
+  only requires, or an accessor without its record. Between modules compiled into one
+  package, everything provided is there, as interpreted.
+- **An unsuffixed number literal** takes a constructor field's type, `(ticket "c0ffee" 2)`
+  for a `u32`, only as the argument itself. Interpreted, it also does inside an `if`, `let` or
+  `begin`, and in `list-push`. Compiled, write the suffix there: `2u32`.
 - **Forms the emitter compiles** are listed at the top of `wisp_emit.rs`. Any other form
   is refused by name.
 - **Not built:** macros. A module that declares one, or requires one from a module that

@@ -172,8 +172,7 @@ fn it_shows_the_tickets() {
     shows_projects_tickets_and_what_happened_to_one(Viewer::start(false));
 }
 
-/// As its README builds it, with the pages compiled. Not the same thing to test: a compiled
-/// module's provides aren't bound quite as an interpreted one's are.
+/// As its README builds it, with the pages compiled: what they provide has to be the same.
 #[test]
 fn it_shows_the_tickets_with_its_pages_compiled() {
     shows_projects_tickets_and_what_happened_to_one(Viewer::start(true));

@@ -128,6 +128,45 @@ impl WispModule {
             items(v).and_then(|f| f.first()).and_then(sym) != Some("lambda") && !pure(v)
         })
     }
+
+    /// Whether the interpreted code that requires this module, compiled, can be given
+    /// everything it provides: contracted functions, and its own records with their
+    /// accessors. Anything else would be an unbound symbol there, found only when the bundle
+    /// runs, so it is refused as the bundle is built.
+    pub fn check_exports(&self) -> Result<(), String> {
+        let provided = |n: &str| self.provides.iter().any(|p| p == n);
+        for p in &self.provides {
+            let own_record = self.records.iter().any(|(r, _)| r == p);
+            if own_record || self.contracts.iter().any(|(c, _)| c == p) {
+                continue;
+            }
+            let accessor_of = self.records.iter().find_map(|(r, fields)| {
+                let field = p.strip_prefix(r.as_str())?.strip_prefix('.')?;
+                fields.iter().any(|(f, _)| f == field).then_some(r)
+            });
+            let define = self.defines.iter().find(|(n, _)| n == p).map(|(_, v)| v);
+            let why = match (accessor_of, define) {
+                (Some(r), _) if provided(r) => continue,
+                (Some(r), _) => format!("it provides {p} without its record: provide {r}"),
+                (None, Some(v))
+                    if items(v).and_then(|v| v.first()).and_then(sym) == Some("lambda") =>
+                {
+                    format!(
+                        "every function it provides needs a contract (contract-out): {p} has none"
+                    )
+                }
+                (None, Some(_)) => format!(
+                    "it provides {p}, a value: interpreted code would get a copy. Provide a function that gives it, with a contract"
+                ),
+                (None, None) => format!(
+                    "it provides {p}, which module {} only requires: require it from the module that defines it",
+                    self.name
+                ),
+            };
+            return Err(format!("module {} can't be compiled as {why}", self.name));
+        }
+        Ok(())
+    }
 }
 
 /// Builtins that return a fresh immutable value from their arguments: strings, numbers,
@@ -644,6 +683,49 @@ fn number_literal(e: &SExpr) -> Option<String> {
     }
 }
 
+/// The type a number literal takes from a field declared `t`: the numeric ones but s32.
+fn literal_type(t: &SExpr) -> Option<Type> {
+    Some(match sym(t)? {
+        "s64" => Type::S64,
+        "u8" => Type::U8,
+        "u16" => Type::U16,
+        "u32" => Type::U32,
+        "u64" => Type::U64,
+        "f32" => Type::F32,
+        "f64" => Type::F64,
+        _ => return None,
+    })
+}
+
+/// A constructor's argument: an integer literal with no suffix takes its field's type `want`,
+/// as the interpreter's operand-hint has it.
+fn typed_literal(arg: &SExpr, want: Option<Type>) -> SExpr {
+    match (arg, want) {
+        (
+            SExpr::Int {
+                value,
+                ty: Type::S32,
+                span,
+            },
+            Some(ty),
+        ) => match ty {
+            Type::F32 | Type::F64 => SExpr::Float {
+                value: *value as f64,
+                ty,
+                span: span.clone(),
+            },
+            // read-number would print a negative one as its bits
+            Type::U64 if *value < 0 => arg.clone(),
+            ty => SExpr::Int {
+                value: *value,
+                ty,
+                span: span.clone(),
+            },
+        },
+        _ => arg.clone(),
+    }
+}
+
 /// What a name at top level is.
 #[derive(Clone)]
 enum Global {
@@ -661,6 +743,8 @@ enum Global {
         name: String,
         id: String,
         types: String,
+        /// each field's type, if it is one a number literal can take
+        literals: Vec<Option<Type>>,
     },
     /// A record's field accessor `NAME.field`.
     Field {
@@ -772,6 +856,7 @@ impl Emitter {
                     name: rname.clone(),
                     id: host_record_id_fn(&rname),
                     types: Emitter::list_of(&types.ok()?),
+                    literals: fields.iter().map(|(_, t)| literal_type(t)).collect(),
                 }
             }
             Some(f) => Global::Field {
@@ -884,7 +969,9 @@ impl Emitter {
                     "(closure (list-new value) (integer {adapter}) (list-new binding) \"#compiled\")"
                 )
             }
-            Some(Global::Ctor { name, id, types }) => {
+            Some(Global::Ctor {
+                name, id, types, ..
+            }) => {
                 let n = granite_string(&name);
                 format!("(constructor {n} ({id}) {n} {types})")
             }
@@ -919,9 +1006,19 @@ impl Emitter {
                             format!("({granite} {})", names.join(" "))
                         });
                     }
-                    Global::Ctor { name, id, types } => {
+                    Global::Ctor {
+                        name,
+                        id,
+                        types,
+                        literals,
+                    } => {
                         let n = granite_string(&name);
-                        return self.with_args(&v[1..], locals, |_, names| {
+                        let args: Vec<SExpr> = v[1..]
+                            .iter()
+                            .enumerate()
+                            .map(|(i, a)| typed_literal(a, literals.get(i).cloned().flatten()))
+                            .collect();
+                        return self.with_args(&args, locals, |_, names| {
                             format!(
                                 "(apply-constructor {n} ({id}) {n} {types} {})",
                                 Self::list_of(&names)
@@ -1372,8 +1469,8 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
 /// [`emit_wisp`], with the modules in `shared` (modules the entry requires, which the bundle
 /// also loads interpreted) given exports of their own: their contracted provides, so
 /// interpreted code calls this package's one copy of them and their state (one copy per
-/// module; lux, ivo). Each must provide only functions, all contracted: a value would cross
-/// the contract as a copy, and its state would be doubled again.
+/// module; lux, ivo). Each must provide only contracted functions and its records: a value
+/// would cross the contract as a copy, and its state would be doubled again.
 pub(crate) fn emit_wisp_shared(
     entry: &Path,
     roots: &[PathBuf],
@@ -1428,6 +1525,7 @@ pub(crate) fn emit_wisp_shared(
                     name: rname.clone(),
                     id: id.clone(),
                     types: Emitter::list_of(&types?),
+                    literals: fields.iter().map(|(_, t)| literal_type(t)).collect(),
                 },
             );
             for (index, (fname, _)) in fields.iter().enumerate() {
@@ -1451,15 +1549,21 @@ pub(crate) fn emit_wisp_shared(
     // A record's name as a type is session-wide in the interpreter, not an import, so every
     // record a required module provides is in scope by its own name, whatever the import set.
     let mut type_scope: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    // what each module provides: a name of its own or one it requires, and with a record's
+    // constructor its accessors (the interpreter's provide-accessors)
+    let mut provided: BTreeMap<String, BTreeMap<String, Global>> = BTreeMap::new();
     for m in &modules {
-        let mut seen = BTreeMap::new();
+        let mut seen: BTreeMap<String, Global> = BTreeMap::new();
         let mut from: BTreeMap<String, (String, String)> = BTreeMap::new();
         let types = type_scope.entry(m.name.clone()).or_default();
         for r in &m.requires {
             let dep = read_module(&r.path, roots)?;
+            let provides = provided
+                .get(&dep.name)
+                .ok_or_else(|| format!("module dependency cycle: {}", dep.name))?;
             let names = r
                 .set
-                .names(&dep.name, &dep.provides)
+                .names(&dep.name, &provides.keys().cloned().collect::<Vec<_>>())
                 .map_err(|e| format!("{}: {e}", m.name))?;
             for (local, p) in names {
                 let provide = (dep.name.clone(), p.clone());
@@ -1471,14 +1575,32 @@ pub(crate) fn emit_wisp_shared(
                         m.name, prior.0, dep.name
                     ));
                 }
-                if let Some(x) = em.globals.get(&dep.name).and_then(|g| g.get(&p)) {
-                    seen.insert(local, x.clone());
+                seen.insert(local, provides[&p].clone());
+            }
+            for x in provides.values() {
+                if let Global::Ctor { name, id, .. } = x {
+                    types.insert(name.clone(), id.clone());
                 }
             }
-            for (n, _) in dep.records.iter().filter(|(n, _)| dep.provides.contains(n)) {
-                types.insert(n.clone(), record_id_fn(&dep.name, n));
+        }
+        let own = &em.globals[&m.name];
+        let mut out = BTreeMap::new();
+        for p in &m.provides {
+            let x = own
+                .get(p)
+                .or_else(|| seen.get(p))
+                .ok_or_else(|| format!("module {} provides undefined name {p}", m.name))?;
+            out.insert(p.clone(), x.clone());
+            if let Global::Ctor { id: record, .. } = x {
+                let fields = seen.iter().chain(own).filter(|(n, x)| {
+                    n.strip_prefix(p.as_str())
+                        .is_some_and(|f| f.starts_with('.'))
+                        && matches!(x, Global::Field { id, .. } if id == record)
+                });
+                out.extend(fields.map(|(n, x)| (n.clone(), x.clone())));
             }
         }
+        provided.insert(m.name.clone(), out);
         em.imports.insert(m.name.clone(), seen);
     }
     for m in &modules {
@@ -1724,15 +1846,7 @@ pub(crate) fn emit_wisp_shared(
         let m = modules.iter().find(|m| &m.name == name).ok_or_else(|| {
             format!("shared module {name} isn't among the modules the entry requires")
         })?;
-        if let Some(p) = m
-            .provides
-            .iter()
-            .find(|p| !m.contracts.iter().any(|(c, _)| c == *p))
-        {
-            return Err(format!(
-                "module {name} is shared with interpreted code, so every provide needs a contract (contract-out): {p} has none"
-            ));
-        }
+        m.check_exports()?;
         exported.push(m);
     }
     let mut declared_records = BTreeSet::new();
@@ -1811,7 +1925,7 @@ pub(crate) fn emit_wisp_shared(
                 granite_string(&dir.join(f).display().to_string())
             ));
         }
-        host.push_str("; a record marshal registers needs no accessors here: compiled code reads fields its own way\n(fn record-registered ((name string) (id s32) (schema (list value))) value (nil))\n\n");
+        host.push_str("; a host's record needs no accessors here: compiled code reads fields its own way\n(fn record-arrived ((id s32)) value (nil))\n\n");
         let at = out.find("\n\n").map(|k| k + 2).unwrap_or(0);
         out.insert_str(at, &host);
     }

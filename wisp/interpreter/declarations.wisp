@@ -53,10 +53,32 @@
         (field-reader name id index))
       (add-accessors at name id fields (i32.add index 1)))))
 
-; A record marshal.wisp registered from a host's answer: its accessors, published in the
-; session. (A compiled package defines this as nothing: its code reads fields its own way.)
-(fn record-registered ((name string) (id s32) (schema (list value))) value
-  (add-accessors (symbol name) name id schema 0))
+; The records hosts have answered, by type id. A type is the session's, not a module's, so
+; the accessors of these are names everywhere (host-accessor), unless something there
+; defines the name: whichever module the first one arrived in, all can read it.
+(global $host-records (list s32) mut 0)
+; marshal.wisp gave a host's record the type ID. (A compiled package defines this as
+; nothing: its code reads fields its own way.)
+(fn record-arrived ((id s32)) value
+  (begin
+    (if (host-record-at id 0) 0
+      (begin (global.set $host-records (list-push (global.get $host-records) id)) 0))
+    (nil)))
+(fn host-record-at ((id s32) (index s32)) s32
+  (if (i32.ge_s index (list-len (global.get $host-records))) 0
+    (if (i32.eq id (list-get (global.get $host-records) index)) 1 (host-record-at id (i32.add index 1)))))
+; The accessor NAME (ticket.title) of a host's record, the newest that has it, or unbound.
+(fn host-accessor ((name string) (index s32)) value
+  (if (i32.lt_s index 0) (unbound-symbol name)
+    (let (t (list-get (global.get $types) (list-get (global.get $host-records) index)))
+      (let (prefix (string-append (named-type.name t) "."))
+        (let (field (if (string-prefix? name prefix)
+                      (field-index (named-type.schema t) (substring name (string-len prefix) (string-len name)) 0) -1))
+          (if (i32.lt_s field 0) (host-accessor name (i32.sub index 1))
+            (field-reader (named-type.name t) (named-type.id t) field)))))))
+(fn field-index ((fields (list value)) (name string) (index s32)) s32
+  (if (i32.ge_s index (list-len fields)) -1
+    (if (string=? name (field-name (list-get fields index))) index (field-index fields name (i32.add index 1)))))
 
 ; (from types.wisp)
 (fn eval-record ((items (list value)) (top s32)) value

@@ -1077,3 +1077,72 @@ fn test_unmarshal_compound_typed_roundtrips() {
     };
     assert_eq!(g.call("u-remarshal", err.clone()), err);
 }
+
+/// A record a host answers is read by its fields everywhere in the session, whichever module
+/// it first arrived in (t-e91826).
+#[test]
+fn test_host_record_accessors_reach_every_module() {
+    let mut g = Guest::new();
+    let eval = |g: &mut Guest, source: &str| match g.call("evaluate", Value::String(source.into()))
+    {
+        Value::String(s) => s,
+        other => panic!("{other:?}"),
+    };
+    let arrives = |g: &mut Guest, name: &str, id: Value| {
+        let v = Value::Record {
+            type_name: name.into(),
+            fields: vec![("id".into(), id)],
+        };
+        assert_eq!(g.call("u-remarshal", v.clone()), v);
+    };
+    // it arrives at top level, and a module reads it
+    eval(&mut g, "");
+    arrives(&mut g, "item", Value::S32(1));
+    eval(
+        &mut g,
+        "(module reads (provide id-of) (define id-of (lambda (t) (item.id t))))",
+    );
+    eval(&mut g, "(require reads)");
+    assert_eq!(
+        eval(&mut g, "(id-of 1)"),
+        "error: expected record item (in id-of, module reads)"
+    );
+
+    // it arrives in a module, and another module and the top level read it
+    eval(
+        &mut g,
+        "(module asks (provide got) (define got (describe \"actor-1\")))",
+    );
+    eval(&mut g, "(require asks)");
+    eval(
+        &mut g,
+        "(module names (provide name-of) (define name-of (lambda (d) (actor-desc.name d))))",
+    );
+    eval(&mut g, "(require names)");
+    assert_eq!(eval(&mut g, "(name-of got)"), "\"counter\"");
+    assert_eq!(eval(&mut g, "(actor-desc.name got)"), "\"counter\"");
+
+    // a record a module declares is its own, until a host answers one like it
+    eval(
+        &mut g,
+        "(module own (provide mine) (record thing (id u32)) (define mine (thing 5)))",
+    );
+    eval(&mut g, "(require own)");
+    assert_eq!(
+        eval(&mut g, "(thing.id mine)"),
+        "error: unbound symbol: thing.id"
+    );
+    // and a u32 in it is the u32 it declares, whole
+    arrives(&mut g, "thing", Value::U32(4_000_000_000));
+    assert_eq!(eval(&mut g, "(thing.id mine)"), "5u32");
+
+    // a name the session gives a meaning keeps it when a record arrives
+    eval(&mut g, "(define part.id 7)");
+    arrives(&mut g, "part", Value::S32(1));
+    assert_eq!(eval(&mut g, "part.id"), "7");
+    // and a field the record doesn't have is unbound, as ever
+    assert_eq!(
+        eval(&mut g, "(item.nope 1)"),
+        "error: unbound symbol: item.nope"
+    );
+}

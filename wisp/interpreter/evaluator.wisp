@@ -44,12 +44,13 @@
 (fn lookup ((name string) (env (list binding))) value
   (let (local (lookup-local name env (i32.sub (list-len env) 1)))
     (if (failed? local) (lookup-root name (global.get $bindings)) local)))
-; NAME in a module's bindings ROOT, or the builtin of that name.
+; NAME in a module's bindings ROOT, or the builtin or the host record's accessor of that name.
 (fn lookup-root ((name string) (root (list binding))) value
   (let (found (lookup-local name root (i32.sub (list-len root) 1)))
     (if (failed? found)
       (if (if (builtin? name) 1 (if (collection-builtin? name) 1 (if (string-primitive? name) 1 (if (numeric-primitive? name) 1 (if (container-builtin? name) 1 (host-builtin? name)))))) (builtin name)
-        (if (string=? name "nil") (nil) (unbound-symbol name)))
+        (if (string=? name "nil") (nil)
+          (host-accessor name (i32.sub (list-len (global.get $host-records)) 1))))
       found)))
 
 ; Concatenate environments (syntax-rules merges match bindings with it). Lexical
@@ -419,6 +420,7 @@
       (global.set $current-imports (list-new imported))
       (global.set $current-source "")
       (global.set $types (list-new named-type))
+      (global.set $host-records (list-new s32))
       (register-mount-spec)
       (global.set $session-globals (list-new global-binding))
       (global.set $session-macros (list-new binding))

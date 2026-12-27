@@ -36,6 +36,7 @@
     ((boolean b) (symbol "bool"))
     ((u64-value n) (symbol "u64"))
     ((u32-value n) (symbol "u32"))
+    ((u16-value n) (symbol "u16"))
     ((open-variant tn cn tag fields) (symbol tn))
     ((wide-integer n) (symbol "s64"))
     ((single n) (symbol "f32"))

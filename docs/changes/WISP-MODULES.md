@@ -46,7 +46,9 @@ A library explicitly wraps itself in a module and declares its interface:
 
 - `(module NAME form ...)` — defines a module. Its forms evaluate in the module's own
   fresh environment. Definitions are **private by default**.
-- `(provide name ...)` — adds names to the module's export set.
+- `(provide name ...)` — adds names to the module's export set. A record's name brings its
+  accessors: `(provide point)` provides `point.x` and `point.y` too, unless `only-in` leaves
+  them out.
 - `(require spec ...)` — import from other modules (see the algebra below).
 
 The REPL session, and any plain top-level file, is itself a module (the implicit
@@ -229,7 +231,7 @@ untouched and make `$bindings` hold the *current* module's env, backed by a regi
     blames `c`, not whoever called the helper). `NAME: PROVIDER returned TYPE where
     C was promised` blames the providing module. Wrong argument counts blame the
     caller. An error the function itself returns passes through unchanged.
-  - **Contract language.** `s32 s64 f32 f64 bool string bytes`, `(list c)`,
+  - **Contract language.** `s32 s64 u16 u32 u64 f32 f64 bool string bytes`, `(list c)`,
     `(option c)`, `(result c e)`, `(tuple c ...)`, records and variants by name
     (by nominal type id, so a record of the same shape from elsewhere is refused),
     `(and c (max-len n) (one-of v ...))`, and `(or c ...)` (interpreted only: beck,
