@@ -211,11 +211,14 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                 }
             }
             '"' => {
-                // String literal
+                // String literal. Its span is where it opens, to the end of that line if it
+                // goes on to others: `column` then says nothing about its length.
+                let start_line = line;
                 let start_col = column;
                 chars.next(); // consume opening quote
                 column += 1;
                 let mut content = String::new();
+                let mut first_line_length = None;
                 while let Some(&c) = chars.peek() {
                     chars.next();
                     column += 1;
@@ -263,15 +266,18 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                         }
                     } else if c == '\n' {
                         content.push(c);
+                        // up to the newline, which `column` is already past
+                        first_line_length.get_or_insert_with(|| column - 1 - start_col);
                         line += 1;
                         column = 1;
                     } else {
                         content.push(c);
                     }
                 }
+                let length = first_line_length.unwrap_or_else(|| column - start_col);
                 tokens.push(Token {
                     kind: TokenKind::String(content),
-                    span: Span::new(line, start_col, column - start_col),
+                    span: Span::new(start_line, start_col, length),
                 });
             }
             '\n' => {

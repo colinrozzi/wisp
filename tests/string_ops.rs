@@ -98,6 +98,18 @@ fn test_empty_string_len() {
     assert_eq!(compile_and_run(source), 0);
 }
 
+/// Its closing quote is left of its opening one, which used to panic the tokenizer in a
+/// debug build (ticket t-4a59dc).
+#[test]
+fn test_multi_line_string_closing_left_of_its_opening() {
+    let source = r#"
+(export (fn test-func () s32
+                    (string-len "a
+")))
+"#;
+    assert_eq!(compile_and_run(source), 2);
+}
+
 // === String-ref tests ===
 
 #[test]

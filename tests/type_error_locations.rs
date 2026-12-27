@@ -168,6 +168,33 @@ fn an_error_in_an_included_file_names_that_file() {
     assert!(err.contains("main.wisp:3:11"), "{err}");
 }
 
+/// Its place is where it opens, wherever it closes (ticket t-4a59dc).
+#[test]
+fn a_multi_line_string_is_blamed_where_it_opens() {
+    for (name, indent) in [
+        ("closes-left", ""),
+        ("closes-right", "                    "),
+    ] {
+        let marked = format!("(export (fn main () s32\n  (i32.add 1 «\"ab\ncd\n{indent}\"»)))");
+        assert_blames(name, &marked, "argument type mismatch in 'i32.add'");
+
+        // underlined to the end of the line it opens on
+        let source = marked.replace(['«', '»'], "");
+        let err = compile_error(name, &[("main.wisp", &source)]);
+        assert!(err.contains(&format!("| {}^^^\n", " ".repeat(13))), "{err}");
+    }
+}
+
+/// The lines after it are still counted from the top of the file.
+#[test]
+fn what_follows_a_multi_line_string_is_blamed_on_its_own_line() {
+    assert_blames(
+        "after-string",
+        "(export (fn main () s32\n  (i32.add (string-len \"ab\ncd\n\")\n    «2.0»)))",
+        "argument type mismatch in 'i32.add'",
+    );
+}
+
 #[test]
 fn a_generic_function_is_blamed_where_it_is_written() {
     assert_blames(
