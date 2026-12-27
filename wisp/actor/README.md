@@ -648,7 +648,8 @@ connections and sends the replies:
 - **One request per connection.** `Content-Length` and `Connection: close` are added to
   every reply. A chunked request body is refused (411).
 
-`wisp/examples/notes.wisp` is a small service built on it.
+`wisp/examples/notes.wisp` is a small service built on it, and `wisp/examples/tickets/` a larger one:
+a viewer of ntwk-tickets, bundled and run as a service.
 
 `require` reads the filesystem first and falls back to the bundle, so a file at
 `std/list.wisp` under the filesystem root shadows the built-in one.
