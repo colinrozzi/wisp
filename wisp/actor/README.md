@@ -24,6 +24,67 @@ or macOS on Apple silicon or Intel) — it carries its own actor + Theater runti
 curl -fsSL https://raw.githubusercontent.com/colinrozzi/wisp/main/install.sh | sh
 ```
 
+Then make a folder a project, once, and evaluate in it:
+
+```sh
+cd my-project
+touch .theater-repl.toml             # an empty one is enough
+theater-repl eval - <<'LISP'
+(define double (lambda (x) (* x 2)))
+(double 21)
+LISP
+# => 42
+theater-repl eval '(double 4)'       # => 8  (the same live session)
+theater-repl eval '(help)'           # catalog of Theater host verbs
+theater-repl down                    # stop the project's daemon, and its sessions
+```
+
+There is nothing to start, and nothing to remember between commands: no port, no session
+id, no variables. The form goes on **stdin**, which the shell leaves untouched, or in one
+quoted argument.
+
+### Projects
+
+A command looks for `.theater-repl.toml` in the current folder, then in each one above it,
+as git and cargo do. The nearest one is the project, and says:
+
+```toml
+# every line is optional
+port = 7801                  # the project's daemon; left out, one is worked out from the
+                             #   folder's path, so two checkouts of a repo don't share it
+session = "main"             # the session a command uses when it names none
+
+[filesystem]
+root = "."                   # what sessions read and write; the project folder by default
+```
+
+- **The daemon starts itself** on the first command in the project (any but `down`), and
+  runs until `theater-repl down`. It outlives the shell that started it, and logs to
+  `~/.local/state/theater-repl/PORT.log` (`$XDG_STATE_HOME`). `theater-repl serve` runs it
+  in the foreground instead.
+- **The project's session** is made when a command needs it and it isn't there, which the
+  command says on stderr: whatever an earlier one had defined is gone. `eval`, `read`,
+  `follow`, `wait`, `cursors` and `chain-tail` use it when no session is named.
+- **Other sessions by name:** `theater-repl new scratch`, then
+  `theater-repl eval scratch '(+ 1 2)'`. In a project `new NAME` is safe to repeat: if the
+  session is there, it only prints its id. A name nobody made is an error, so a typo
+  doesn't start a session. With one argument, `eval` takes `-`, or text that starts with
+  `(`, a quote or `#` or has a space in it, as the form, and anything else as a session's
+  name.
+- **It is the daemon's config too,** with every section
+  [the config file](#services-a-boot-list-restarted-when-they-die) has (`[http]`, `[rpc]`,
+  `[keys]`, `[[service]]`, …), used instead of `~/.config/theater-repl/config.toml`.
+  Relative paths in it start at the project folder (a service's `start`, at the filesystem
+  root). It is read when the daemon starts, so after a change, `theater-repl down`
+  (before changing `port`: the old daemon stays on the old one).
+- **Never another project's daemon.** The daemon knows its folder, and a command checks it
+  first. If something else is on the project's port, the command says what, and does
+  nothing.
+- **`-p PORT` or `$THEATER_REPL_PORT` names a daemon outright,** and then the project file
+  isn't used at all: everything is as in the next section.
+
+### Without a project
+
 `theater-repl serve` runs a **daemon**: a long-running Theater runtime that holds
 **sessions**. Each session is a persistent live image — bindings, closures, types,
 macros, and any actors you spawn survive between commands, because the daemon keeps
@@ -51,10 +112,13 @@ LISP
 
 ### The command surface
 
+In a project, `<s>` may be left out of `eval`, `read`, `follow`, `wait`, `cursors` and
+`chain-tail`.
+
 | Command | Does |
 | --- | --- |
 | `serve` | run the daemon (default when no subcommand is given) |
-| `new [name] [--manifest M]` | spawn an interpreter actor named `name`, print its id; with `--manifest`, it runs the actor `M` names |
+| `new [name] [--manifest M]` | spawn an interpreter actor named `name`, print its id (in a project, a session that already has the name is left as it is); with `--manifest`, it runs the actor `M` names |
 | `set-default <M>` / `set-default --reset` | change the actor later `new` sessions start from (checked first; running sessions keep theirs) |
 | `list` | list every interpreter actor in the runtime, however it was spawned |
 | `eval [-l] <s> [form]` | evaluate a form (omit `form` or pass `-` to read stdin); exits non-zero on an `error:` result. A string result prints raw (its text); `--literal`/`-l` prints it as a Wisp literal |
@@ -116,7 +180,8 @@ with `(spawn-actor …)`. The daemon asks the runtime each time and keeps no ses
 table, so `<s>` can be a full actor id, an id prefix (what `list` and `new` print),
 or the actor's name (the name `new` gave it, or for `spawn-actor` the manifest's
 `name`). A name or prefix that matches several sessions is an error that lists them,
-and `new` refuses a name another session already has. `spawn-actor` cannot be
+and `new` refuses a name another session already has (in a project, it prints that
+session's id). `spawn-actor` cannot be
 told a name: the runtime names the actor after its manifest, so every spawn of the
 stock `manifest.toml` is called `wisp-interpreter`. To reach a spawned interpreter
 by name, give its manifest its own `name`; otherwise use its id. `list` shows AGE
@@ -211,10 +276,9 @@ same one-JSON-line protocol, and answers only `inspect`, `chain-tail`,
 port = 7778
 ```
 
-Every command takes **`-p PORT`** to pick a daemon (default `7777`, or
-`$THEATER_REPL_PORT`). Run `theater-repl serve -p 3333` for a second, isolated
-runtime and pass `-p 3333` to the others — nothing is remembered between commands,
-so the port (or the default) is how a command finds its daemon.
+Every command takes **`-p PORT`** to pick a daemon (else `$THEATER_REPL_PORT`, else the
+[project's](#projects), else `7777`). Outside a project, run `theater-repl serve -p 3333`
+for a second, isolated runtime and pass `-p 3333` to the others.
 
 ### Running new Wisp without a restart
 
@@ -235,7 +299,8 @@ Changes to the host itself (this crate) still need a daemon restart.
 
 ### Services: a boot list, restarted when they die
 
-The config file (`--config PATH`, else `~/.config/theater-repl/config.toml`)
+The config file (`--config PATH`, else the [project's](#projects) `.theater-repl.toml`,
+else `~/.config/theater-repl/config.toml`)
 grants the sessions' filesystem root and the hosts they may reach over HTTP, names
 the directory of private keys the daemon holds for them, and can list **services**: sessions that `serve` creates at start and keeps running.
 

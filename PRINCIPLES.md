@@ -36,6 +36,28 @@ a key it signs with, says who may call it.
 
 *Colin, 2026-12-27 (ticket t-175359).*
 
+## The folder says which REPL
+
+An agent's shell forgets everything between calls, so a port, a session id and a config
+held in variables are set again on every call, and a typo talks to the wrong daemon. The
+project folder carries them, the way it does for git and cargo.
+
+**So:** in a folder with a `.theater-repl.toml`, a command needs no variables, flags or
+setup: `theater-repl eval -` is enough. Without the file, nothing changes.
+
+*Colin, 2026-12-27 (ticket t-50cd6a).*
+
+These parts were decided in building it (ticket t-50cd6a):
+
+- **A command checks whose daemon it reached,** and does nothing if it is another
+  project's: two folders can be given one port.
+- **An unset port comes from the folder's path,** so that each checkout or worktree of a repo
+  that has the file in git gets a daemon of its own.
+- **`-p` and `$THEATER_REPL_PORT` skip the project file altogether,** as `GIT_DIR` does for
+  git, so scripts that name a daemon work the same in any folder.
+- **Only the project's own session is made on demand.** Another name nobody made is an
+  error, so a typo isn't a new, empty session.
+
 ## The REPL and a file mean the same thing
 
 Source means the same typed at the REPL, loaded from a file or written in a module. So

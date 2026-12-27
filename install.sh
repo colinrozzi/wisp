@@ -8,8 +8,8 @@
 #
 # Downloads a prebuilt, self-contained `theater-repl` into ~/.local/bin (or
 # $THEATER_REPL_BIN), for Linux x86_64 or macOS (Apple silicon or Intel). The binary
-# carries its own actor + Theater runtime, so nothing else is needed: run
-# `theater-repl` and it serves a live REPL on 127.0.0.1:7777.
+# carries its own actor + Theater runtime, so nothing else is needed: in a folder with a
+# `.theater-repl.toml` (it may be empty), `theater-repl eval '(+ 1 2)'` starts its daemon.
 #
 # Releases are kept side by side as theater-repl-vX.Y.Z, and `theater-repl` is a symlink
 # to the one in use, swapped in one rename. Rolling back is installing an older version:
@@ -170,12 +170,17 @@ cat <<EOF
 
 done. usage:
 
-  $BIN serve &                     # start the daemon (holds sessions) on :7777
-  id=\$($BIN new)                   # create a session, capture its id
-  $BIN eval \$id '(i32.add (i32.const 40) (i32.const 2))'   # => 42
-  $BIN eval \$id -  <<'LISP'        # or pipe a form on stdin (no quoting)
-  (define greet (lambda (who) (string-append "hi " who)))
-  LISP
-  $BIN list                        # sessions on the daemon
-  $BIN eval \$id '(help)'           # catalog of Theater host verbs
+  cd my-project
+  touch .theater-repl.toml                 # makes the folder a project; empty is enough
+
+  $BIN eval - <<'LISP'             # starts the project's daemon if it isn't running
+(define greet (lambda (who) (string-append "hi " who)))
+(greet "theater")
+LISP
+  $BIN eval '(greet "again")'      # the same live session
+  $BIN eval '(help)'               # catalog of Theater host verbs
+  $BIN down                        # stop the project's daemon
+
+without a project: $BIN serve, then new and eval ID, on 127.0.0.1:7777.
+more: https://github.com/$REPO/blob/main/wisp/actor/README.md
 EOF

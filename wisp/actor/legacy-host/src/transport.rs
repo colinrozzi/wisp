@@ -51,6 +51,11 @@ pub async fn request(port: u16, req: Value) -> Result<(bool, String)> {
             "no theater-repl daemon on 127.0.0.1:{port} ({error})\nstart one with: theater-repl serve{hint}"
         )
     })?;
+    exchange(stream, req).await
+}
+
+/// Send one request on `stream` and read its response.
+pub async fn exchange(stream: TcpStream, req: Value) -> Result<(bool, String)> {
     let (read_half, mut write_half) = stream.into_split();
     let mut line = serde_json::to_string(&req)?;
     line.push('\n');
