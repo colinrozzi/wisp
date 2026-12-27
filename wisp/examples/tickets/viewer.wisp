@@ -2,7 +2,8 @@
 ;
 ;   GET /                       the projects
 ;   GET /p/<project id>         its tickets; ?status=open for only those
-;   GET /t/<ticket id>          a ticket, its parts, comments and links; t-<its start> will do
+;   GET /t/<ticket id>          a ticket, its parts, comments and links; t-<its start> will do, and so will
+;                               the id it had before ntwk-tickets moved it to its new format
 (module viewer
   (require pages "./pages.wisp")
   (require core "./core.wisp")
@@ -15,21 +16,22 @@
   (define missing (lambda (what) (html 404 (message-page "Not found" what))))
   (define begins (lambda (s start) (= (string-index s start) 0)))
 
-  ; The one x of xs whose id starts with `id`, as ntwk-tickets finds one: a list of it, or of
-  ; none or several
-  (define named (lambda (id-of id xs) (filter (lambda (x) (begins (id-of x) id)) xs)))
+  ; The one x of xs that has an id starting with `id`, as ntwk-tickets finds one: a list of it, or
+  ; of none or several. ids-of gives the ids x goes by.
+  (define named (lambda (ids-of id xs)
+    (filter (lambda (x) (not (null? (filter (lambda (i) (begins i id)) (ids-of x))))) xs)))
   ; At least the 6 characters a ticket goes by, so /t/ and /p/ alone are nothing's name
   (define id? (lambda (s) (and (>= (string-len s) 6) (hex? s))))
 
   (define show-project (lambda (id query ps ts)
-    (let (found (if (id? id) (named (lambda (p) (proj.id p)) id ps) (list)))
+    (let (found (if (id? id) (named (lambda (p) (list (proj.id p))) id ps) (list)))
       (if (= (length found) 1)
         (html 200 (project-page (car found) ts (after query "status=")))
         (missing "There is no such project here.")))))
 
   ; A ticket whose project hasn't arrived isn't shown yet
   (define show-ticket (lambda (id ps ts notes-of)
-    (let (found (if (id? id) (named (lambda (t) (tick.id t)) id ts) (list)))
+    (let (found (if (id? id) (named (lambda (t) (list (tick.id t) (tick.was t))) id ts) (list)))
       (if (= (length found) 1)
         (let (t (car found))
           (let (of (filter (lambda (p) (string=? (proj.id p) (tick.project t))) ps))

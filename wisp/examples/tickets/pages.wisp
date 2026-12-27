@@ -2,14 +2,14 @@
 ; page can be tried at the REPL with records made by hand:
 ;
 ;   (require pages "tickets/pages.wisp")
-;   (projects-page (list (proj "25c5" "demo" (list-push (list-new string) "1c07") 0)) (list))
+;   (projects-page (list (proj "25c5" "demo" "1c07" (list-push (list-new string) "1c07") (list-new string) 0)) (list))
 ;
 ; Everything that came from a ticket passes through `escape` before it is in a page.
 (module pages
   (require list "std/list.wisp")
   (require str "std/str.wisp")
   ; With contracts, so that `theater-repl bundle --compile` can compile it (README.md)
-  (provide proj tick note proj.id tick.id tick.project
+  (provide proj tick note proj.id tick.id tick.was tick.project
     (contract-out
       (escape fn<string -> string>)
       (projects-page fn<list<proj> list<tick> -> string>)
@@ -19,9 +19,13 @@
 
   ; Of ntwk:tickets/core's project, ticket and change, what the pages show (core.wisp fills
   ; them in). Their counts are u32, which a record here can't hold, so these are s32.
-  (record proj (id string) (name string) (members list<string>) (tickets s32))
-  (record tick (id string) (project string) (parent string) (title string) (body string)
-               (reporter string) (assignee string) (status string) (comments s32) (links s32))
+  ; managers: the members its author, the creator, named so
+  (record proj (id string) (name string) (author string) (members list<string>) (managers list<string>)
+               (tickets s32))
+  ; was: the id it had before ntwk-tickets moved it to its new format, or "". owner: whose runner
+  ; opened it, or "" if a runner didn't
+  (record tick (id string) (was string) (project string) (parent string) (title string) (body string)
+               (reporter string) (owner string) (assignee string) (status string) (comments s32) (links s32))
   ; kind: status, assign, comment or link
   (record note (author string) (kind string) (text string))
 
@@ -121,6 +125,12 @@ nav a[aria-current] { color: inherit; font-weight: 600; text-decoration: none; }
                      (string=? status s)))
               statuses)
         "</nav>"))))
+  (define member-item (lambda (p k)
+    (string-append "<li>" (who k)
+      (cond ((string=? k (proj.author p)) ", its creator")
+            ((member k (proj.managers p) string=?) ", a manager")
+            (else ""))
+      "</li>")))
   ; A project and its tickets (those of others are left out): the ones with `status`, or all of
   ; them if it isn't a status.
   (define project-page (lambda (p all asked)
@@ -131,7 +141,7 @@ nav a[aria-current] { color: inherit; font-weight: 600; text-decoration: none; }
             (tabs p ts status)
             (if (null? shown) "<p class=\"dim\">No tickets.</p>" (ticket-list shown))
             "\n<h2>Members</h2>\n<ul>\n"
-            (each (lambda (k) (string-append "<li>" (who k) "</li>")) (proj.members p))
+            (each (lambda (k) (member-item p k)) (proj.members p))
             "\n</ul>"))))))
 
   ; ── a ticket ──────────────────────────────────────────────────────────
@@ -165,7 +175,11 @@ nav a[aria-current] { color: inherit; font-weight: 600; text-decoration: none; }
       (page (tick.title t)
         (string-append "<p><a href=\"/\">Projects</a> / " (project-link p) "</p>\n<h1>" (escape (tick.title t)) "</h1>\n"
           "<p>" (status-of (tick.status t)) " <span class=\"meta\"><span class=\"key\">" (escape (ticket-name (tick.id t)))
-          "</span> · by " (who (tick.reporter t)) " · for " (who (tick.assignee t)) "</span></p>"
+          "</span> · by " (who (tick.reporter t))
+          (if (string=? (tick.owner t) "") "" (string-append ", a runner of " (who (tick.owner t))))
+          " · for " (who (tick.assignee t)) "</span></p>"
+          (if (string=? (tick.was t) "") "" (string-append "\n<p class=\"meta\"><span class=\"key\">"
+            (escape (ticket-name (tick.was t))) "</span> before it was moved</p>"))
           (if (string=? up "") ""
             (let (found (filter (lambda (x) (string=? (tick.id x) up)) all))
               (string-append "\n<p class=\"meta\">Part of "

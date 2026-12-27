@@ -96,11 +96,11 @@ type = \"message-server\"
   ; the order is ntwk-tickets' core/core.pact's.
   (define ask (lambda (f r) (match r ((ok xs) (ok (map f xs))) ((err e) (err e)))))
 
-  (define here? (lambda (p) (match p ((project id name author members tickets here) here))))
-  (define to-proj (lambda (p) (match p ((project id name author members tickets here)
-    (proj id name members (s32 tickets))))))
-  (define to-tick (lambda (t) (match t ((ticket id project parent title body reporter assignee status comments links)
-    (tick id project parent title body reporter assignee status (s32 comments) (s32 links))))))
+  (define here? (lambda (p) (match p ((project id name author members managers tickets here) here))))
+  (define to-proj (lambda (p) (match p ((project id name author members managers tickets here)
+    (proj id name author members managers (s32 tickets))))))
+  (define to-tick (lambda (t) (match t ((ticket id was project parent title body reporter owner assignee status comments links)
+    (tick id was project parent title body reporter owner assignee status (s32 comments) (s32 links))))))
   (define to-note (lambda (c) (match c ((change id author kind said parents depth) (note author kind said)))))
 
   ; The projects that have arrived (not one that is still being joined)
