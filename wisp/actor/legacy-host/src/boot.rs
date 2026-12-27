@@ -422,6 +422,25 @@ impl Services {
         self.table().is_empty()
     }
 
+    /// Wait out a start of the service `name` that is under way, so its session is
+    /// there to be found. An error if the service is down: its name is not for a plain
+    /// session to take. Nothing to do when no service has the name.
+    pub async fn settled(&self, name: &str) -> Result<()> {
+        while let Some(state) = self.with(name, |service| service.state) {
+            match state {
+                State::Running => break,
+                State::Starting | State::Restarting => {
+                    tokio::time::sleep(Duration::from_millis(50)).await
+                }
+                State::Stopped | State::Exited | State::GaveUp => anyhow::bail!(
+                    "service {name} is {}; start it with: theater-repl start {name}",
+                    state.name()
+                ),
+            }
+        }
+        Ok(())
+    }
+
     pub fn close(&self) {
         self.closing.store(true, Ordering::SeqCst);
     }

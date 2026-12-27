@@ -47,6 +47,8 @@ tokio = { version = "1", features = ["full"] }
 pack = { package = "packr", version = "=0.25.3" }
 wasmparser = "0.219"
 sha2 = "0.10"
+# setsid for the daemon a project starts (src/project.rs); tests/daemon.rs uses prlimit
+libc = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [profile.dev]
@@ -65,7 +67,6 @@ wasmparser = "0.219"
 
 # tests/support builds a tiny RPC relay guest by hand (Pack metadata + WAT).
 [dev-dependencies]
-libc = "0.2"   # prlimit on the daemon, for tests/daemon.rs's out-of-descriptors test (0289)
 rcgen = "0.13"   # a test CA and server certificate for tests/tls_client_ca.rs (field 0268)
 # key files in the formats the daemon has always written, for tests/crypto.rs (0305)
 base64 = "0.21"
