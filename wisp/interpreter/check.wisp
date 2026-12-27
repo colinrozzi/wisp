@@ -130,7 +130,7 @@
     (walk-arms h items starts (i32.add index 1) tail
       (let (arm (items-of (list-get items index)))
         (if (i32.eq (list-len arm) 0) out
-          (if (binds? (items-of (list-get arm 0)) 1 (hunt.name h)) out
+          (if (binds? (pattern-names (list-get arm 0)) 0 (hunt.name h)) out
             (walk-body h arm (part-starts (hunt.src h) (list-get starts index) arm) 1 tail out)))))))
 ; (let (name value) body ...) or (let ((name value) ...) body ...)
 (fn walk-let ((h hunt) (items (list value)) (starts (list s32)) (tail s32) (out (list string))) (list string)

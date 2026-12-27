@@ -12,3 +12,4 @@
 (include "types.wisp")
 (include "call-types.wisp")
 (include "runtime-support.wisp")
+(include "patterns.wisp")
