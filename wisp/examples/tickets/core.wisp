@@ -91,17 +91,17 @@ type = \"message-server\"
   (define core-sync (lambda (core) (need "syncing" (call core "ntwk:tickets/peers.tick"))))
 
   ; ── what it knows ─────────────────────────────────────────────────────
-  ; Each of these is (ok list), of pages.wisp's records, or (err why). The core's own records
-  ; are taken apart by position, as a module has no names for the fields of a host's record:
-  ; the order is ntwk-tickets' core/core.pact's.
+  ; Each of these is (ok list), of pages.wisp's records, or (err why). The core's own records,
+  ; project, ticket and change, are in ntwk-tickets' core/core.pact.
   (define ask (lambda (f r) (match r ((ok xs) (ok (map f xs))) ((err e) (err e)))))
 
-  (define here? (lambda (p) (match p ((project id name author members tickets here) here))))
-  (define to-proj (lambda (p) (match p ((project id name author members tickets here)
-    (proj id name members (s32 tickets))))))
-  (define to-tick (lambda (t) (match t ((ticket id project parent title body reporter assignee status comments links)
-    (tick id project parent title body reporter assignee status (s32 comments) (s32 links))))))
-  (define to-note (lambda (c) (match c ((change id author kind said parents depth) (note author kind said)))))
+  (define here? (lambda (p) (project.here p)))
+  (define to-proj (lambda (p)
+    (proj (project.id p) (project.name p) (project.members p) (project.tickets p))))
+  (define to-tick (lambda (t)
+    (tick (ticket.id t) (ticket.project t) (ticket.parent t) (ticket.title t) (ticket.body t)
+          (ticket.reporter t) (ticket.assignee t) (ticket.status t) (ticket.comments t) (ticket.links t))))
+  (define to-note (lambda (c) (note (change.author c) (change.kind c) (change.text c))))
 
   ; The projects that have arrived (not one that is still being joined)
   (define core-projects (lambda (core)

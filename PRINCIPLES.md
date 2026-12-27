@@ -57,6 +57,17 @@ written down.
 
 *Decided 2026-12-25 (ticket t-d3a40d).*
 
+## A module provides the same thing interpreted and compiled
+
+The REPL interprets and what ships is compiled, so a difference in what a requirer sees shows
+up only once the bundle runs. The ticket viewer, wisp #241, met two such differences.
+
+**So:** providing a record provides its accessors in both. When a compiled module provides
+something its package can't export, such as a value or a function with no contract,
+`bundle --compile` refuses it; it is never left out silently.
+
+*Ticket t-060483, which suggested it, and its PR.*
+
 ## The self-hosted compiler is frozen
 
 The Granite compiler written in Granite is a demonstration that bootstrapping works. It is

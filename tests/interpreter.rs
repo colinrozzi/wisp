@@ -2445,3 +2445,155 @@ fn test_interpreter_provide_refuses_macros_it_cannot_export() {
         "(12 10)",
     );
 }
+
+/// Providing a record provides its accessors, as a compiled module's requirer sees them
+/// (t-060483): whatever the order of provide and record, under a prefix, and through a
+/// module that provides a record it required.
+#[test]
+fn test_interpreter_a_provided_record_brings_its_accessors() {
+    let mut s = session();
+    eval(
+        &mut s,
+        "(module shapes (provide point origin) (record point (x s32) (y s32)) (record hidden (z s32)) (define origin (point 0 7)))",
+        "()",
+    );
+    eval(&mut s, "(require shapes)", "()");
+    eval(&mut s, "(+ (point.x (point 3 4)) (point.y origin))", "10");
+    // a record that isn't provided stays the module's own
+    eval(&mut s, "(hidden.z 1)", "error: unbound symbol: hidden.z");
+    eval(&mut s, "(require (prefix-in s/ shapes))", "()");
+    eval(&mut s, "(s/point.y (s/point 3 4))", "4");
+    // only-in still takes just the names it is given
+    eval(
+        &mut s,
+        "(module picks (provide y-of) (require (only-in shapes point.y)) (define y-of (lambda (p) (point.y p))))",
+        "()",
+    );
+    eval(&mut s, "(require picks)", "()");
+    eval(&mut s, "(y-of origin)", "7");
+    eval(
+        &mut s,
+        "(module again (provide a/point) (require (prefix-in a/ shapes)))",
+        "()",
+    );
+    eval(&mut s, "(require again)", "()");
+    eval(&mut s, "(a/point.x (a/point 5 6))", "5");
+}
+
+/// Every type a host's record can have is one a Wisp record can have too, with a literal for
+/// each unsigned type (t-a445ff).
+#[test]
+fn test_interpreter_unsigned_fields_and_literals() {
+    let mut s = session();
+    s.evaluate("(record counts (a u32) (b u16) (c u64) (d u8))")
+        .unwrap();
+    for (source, expected) in [
+        ("0u32", "0u32"),
+        ("4294967295u32", "4294967295u32"),
+        ("65535u16", "65535u16"),
+        ("255u8", "#<u8 255>"),
+        ("(quote (1u32 2u16))", "(1u32 2u16)"),
+        ("(+ 1u32 2u32)", "3u32"),
+        ("(if 0u32 1 2)", "2"),
+        ("(if 0u16 1 2)", "2"),
+        (
+            "(counts 1u32 2u16 3u64 4u8)",
+            "(counts 1u32 2u16 3u64 #<u8 4>)",
+        ),
+        // a literal takes the field's type
+        ("(counts.a (counts 1 2 3 4))", "1u32"),
+        ("(counts.b (counts 1 2 3 4))", "2u16"),
+        ("(counts \"x\" 2 3 4)", "error: expected u32"),
+        ("(counts -1 2 3 4)", "error: integer out of u32 range"),
+        ("(list-push (list-new u32) 7)", "#<list u32 (7u32)>"),
+        ("(let (n : u16 7) n)", "7u16"),
+        ("(some u16 7)", "(some 7u16)"),
+    ] {
+        eval(&mut s, source, expected);
+    }
+    for (source, expected) in [
+        ("4294967296u32", "integer out of u32 range"),
+        ("65536u16", "integer out of u16 range"),
+        ("256u8", "integer out of u8 range"),
+        ("-1u32", "integer out of u32 range"),
+        ("5u33", "unsupported number literal"),
+    ] {
+        let got = s.evaluate(source).unwrap();
+        assert!(got.contains(expected), "{source}: {got}");
+    }
+    s.evaluate("(trait (Eq T) (fn = ((a T) (b T)) s32))")
+        .unwrap();
+    s.evaluate("(derive Eq counts)").unwrap();
+    eval(&mut s, "(= (counts 1 2 3 4) (counts 1 2 3 4))", "1");
+    eval(&mut s, "(= (counts 1 2 3 4) (counts 1 2 4 4))", "0");
+    // a global of one too
+    s.evaluate("(global $n u32 mut 5)").unwrap();
+    eval(&mut s, "(global.get $n)", "5u32");
+}
+
+/// A declaration that can't stand says which field and which type (t-a445ff).
+#[test]
+fn test_interpreter_declaration_errors_name_the_field() {
+    let mut s = session();
+    for (source, expected) in [
+        (
+            "(record a (n s32) (m list<nosuch>))",
+            "error: m: unsupported type list<nosuch>",
+        ),
+        ("(record a (x u33))", "error: x: unsupported type u33"),
+        ("(record a (5 s32))", "error: expected a name in (5 s32)"),
+    ] {
+        eval(&mut s, source, expected);
+    }
+}
+
+/// A list made with `list` goes where a typed one is declared, if its items fit, and is one
+/// from there on (t-c5cc8b).
+#[test]
+fn test_interpreter_untyped_lists_fit_typed_declarations() {
+    let mut s = session();
+    s.evaluate("(record team (members list<string>) (rows list<list<s32>>))")
+        .unwrap();
+    s.evaluate("(fn names ((xs list<string>)) list<string> (list \"z\"))")
+        .unwrap();
+    for (source, expected) in [
+        (
+            "(team.members (team (list \"x\" \"y\") (list)))",
+            "#<list string (\"x\" \"y\")>",
+        ),
+        ("(team.members (team (list) (list)))", "#<list string ()>"),
+        (
+            "(team.rows (team (list) (list (list 1 2) (list))))",
+            "#<list (list s32) (#<list s32 (1 2)> #<list s32 ()>)>",
+        ),
+        ("(names (list))", "#<list string (\"z\")>"),
+        (
+            "(let (b : list<u8> (list 1 255)) b)",
+            "#<list u8 (#<u8 1> #<u8 255>)>",
+        ),
+        (
+            "(list-push (list-new list<string>) (list \"a\"))",
+            "#<list (list string) (#<list string (\"a\")>)>",
+        ),
+        // the same value as one built up from list-new
+        (
+            "(equal? (team (list \"x\") (list)) (team (list-push (list-new string) \"x\") (list-new list<s32>)))",
+            "1",
+        ),
+        (
+            "(team (list \"x\" 1) (list))",
+            "error: expected list<string>",
+        ),
+        ("(team \"x\" (list))", "error: expected list<string>"),
+        (
+            "(let (b : list<u8> (list 256)) b)",
+            "error: expected list<u8>",
+        ),
+        (
+            "(let (r : result<list<string> s32> 1) r)",
+            "error: expected result<list<string> s32>",
+        ),
+    ] {
+        eval(&mut s, source, expected);
+    }
+}

@@ -128,6 +128,8 @@
     ((double n) (f64.ne n 0.0))
     ((boolean b) b)
     ((u64-value n) (i64.ne n 0))
+    ((u32-value n) (i32.ne n 0))
+    ((u16-value n) (i32.ne n 0))
     ((sequence items) (i32.ne (list-len items) 0))
     (else 1)))
 
@@ -254,6 +256,23 @@
 
 ; (from reader.wisp)
 (fn read-integer-token ((s string)) value
+  (let (narrow (narrow-suffix s))
+    (if (i32.eq (string-len narrow) 0) (read-wide-token s)
+      (let (base (substring s 0 (i32.sub (string-len s) (string-len narrow))))
+        (let (v (read-signed-integer base))
+          (value-case v ((integer-literal n) (resolve-integer n narrow)) (else v)))))))
+; The u32, u16 or u8 that S, a number, ends with, or "".
+(fn narrow-suffix ((s string)) string
+  (let (size (string-len s))
+    (let (three (if (i32.gt_s size 3) (substring s (i32.sub size 3) size) ""))
+      (if (i32.or (string=? three "u32") (string=? three "u16")) three
+        (if (i32.gt_s size 2) (if (string=? (substring s (i32.sub size 2) size) "u8") "u8" "") "")))))
+(fn read-signed-integer ((s string)) value
+  (let (negative (i32.eq (string-ref s 0) 45))
+    (let (start (if (i32.or negative (i32.eq (string-ref s 0) 43)) 1 0))
+      (if (i32.eq start (string-len s)) (failure "unsupported number literal")
+        (read-integer s start 0s64 negative)))))
+(fn read-wide-token ((s string)) value
   (let (size (string-len s))
     (let (suffix (if (i32.gt_s size 3) (substring s (i32.sub size 3) size) ""))
       (let (wide (string=? suffix "s64"))

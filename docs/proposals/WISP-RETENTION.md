@@ -80,11 +80,12 @@ This affects every size below:
 
 | Global (file) | Holds | Grows by | Shrinks today? |
 |---|---|---|---|
-| `$bindings` (evaluator) | Env of the **current** module: `(binding name value)`, newest last | every `define`, `fn`, `record`/`variant` (constructor and each accessor `T.f`), `trait` (one per method), each name a `require` imports, accessors that `unmarshal` registers for new host record shapes | **No.** Redefinition appends; the old binding stays. Only `(reload M)` removes, and only the names it rebinds (`drop-binding`) |
+| `$bindings` (evaluator) | Env of the **current** module: `(binding name value)`, newest last | every `define`, `fn`, `record`/`variant` (constructor and each accessor `T.f`), `trait` (one per method), each name a `require` imports | **No.** Redefinition appends; the old binding stays. Only `(reload M)` removes, and only the names it rebinds (`drop-binding`) |
 | `$modules` (modules) | Suspended modules: name, env, exports, imports, source | one entry for each new module name | Replaced on switch and reload; **one entry for each name**, never removed |
 | `$current-exports`, `$current-imports` (modules) | Current module's `provide` names and `(name . source-module)` imports | each `provide`, each imported name | No. `provide` of the same name appends a duplicate |
 | `$current-module`, `$current-source` (modules) | Two strings | — | Replaced |
 | `$types` (types) | Every named type: `(named-type name id variant? schema)`, **session-wide, not per module** | `record`, `variant`, host record shapes registered by `unmarshal` (`register-record`, one for each name and shape) | **Never, by design.** A value carries its type id as an index into this list |
+| `$host-records` (declarations) | The type ids of host records that have arrived, by which every module reads their fields | one for each host record shape | Never. Bounded by `$types` |
 | `$traits`, `$instances` (traits) | Trait signatures; instance method tables (closures) | `trait`, `instance`, `derive` | Never. Redeclaration is refused, so they are bounded by distinct names |
 | `$session-globals` (globals) | `(global $g ...)` cells: name, type, one value | each new global | Bounded by distinct names. `global.set` replaces the value |
 | `$session-macros` (macros) | `defmacro` / `define-syntax` definitions | each macro definition | **No.** Redefinition appends, like `$bindings` |
