@@ -15,6 +15,8 @@
           (else (let (big (> n 100)) (if (and big (< n 1000)) "big" "small"))))))
   ; never ends: the step budget must stop it
   (define spin (lambda (n) (spin n)))
+  ; each push copies the list, and costs steps by its length
+  (define fill (lambda (xs n) (if (= n 0) xs (fill (list-push xs n) (- n 1)))))
   ; mutual recursion that never ends: every function entry charges a step (lux)
   (define ping (lambda (n) (pong (+ n 1))))
   (define pong (lambda (n) (ping (+ n 1))))

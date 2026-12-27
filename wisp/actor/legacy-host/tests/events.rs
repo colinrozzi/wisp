@@ -355,6 +355,7 @@ async fn test_firings_report_their_seq_to_the_daemon() -> anyhow::Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_step_limit_applies_to_handler_firings() -> anyhow::Result<()> {
     let (runtime, session) = ticking().await?;
+    session.evaluate("(step-limit 1000000)").await?;
     session
         .evaluate(
             r#"(define spin (lambda (n) (if (= n 0) 0 (spin (- n 1)))))

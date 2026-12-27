@@ -12,7 +12,7 @@
 (fn known-type? ((ty value) (self string)) s32
   (if (symbol? ty)
     (let (name (symbol-name ty))
-      (i32.or (i32.or (numeric-type? name) (i32.or (string=? name "string") (i32.or (string=? name "u8") (i32.or (string=? name "bool") (i32.or (string=? name "u64") (string=? name "unit"))))))
+      (i32.or (i32.or (cast-type? name) (i32.or (string=? name "string") (i32.or (string=? name "bool") (string=? name "unit"))))
         (i32.or (string=? name self) (i32.ge_s (type-index name) 0))))
     (value-case ty ((sequence parts) (known-compound-type? parts self)) (else 0))))
 
@@ -25,6 +25,8 @@
         ((boolean b) (string=? name "bool"))
         ((u64-value n) (string=? name "u64"))
         ((u32-value n) (string=? name "u32"))
+        ((u16-value n) (string=? name "u16"))
+        ((sequence items) (if (string=? (form-head ty) "list") (items-fit? items (list-get (items-of ty) 1) 0) 0))
         ((wide-integer n) (string=? name "s64"))
         ((single n) (string=? name "f32"))
         ((double n) (string=? name "f64"))
@@ -38,10 +40,41 @@
               (i32.eq id (named-type.id (list-get (global.get $types) index))))))
         (else 0)))))
 
+; An untyped list, from (list ...) or a quote, has the type list<T> if each item has type T.
+; checked-argument then makes it one. A byte list takes an s32 in range, as list-push does.
+(fn items-fit? ((items (list value)) (element value) (index s32)) s32
+  (if (i32.ge_s index (list-len items)) 1
+    (if (item-fits? (list-get items index) element) (items-fit? items element (i32.add index 1)) 0)))
+(fn item-fits? ((v value) (element value)) s32
+  (if (value-has-type? v element) 1
+    (if (string=? (symbol-name element) "u8")
+      (value-case v ((integer n) (i32.and (i32.ge_s n 0) (i32.le_s n 255))) (else 0)) 0)))
+(fn typed-items ((items (list value)) (element value) (index s32) (out (list value))) (list value)
+  (if (i32.ge_s index (list-len items)) out
+    (typed-items items element (i32.add index 1) (list-push out (typed-item (list-get items index) element)))))
+(fn typed-item ((v value) (element value)) value
+  (if (string=? (symbol-name element) "u8") (value-case v ((integer n) (byte-value n)) (else v))
+    (checked-argument v element)))
+
 (fn require-type ((v value) (ty value)) value
   (if (failed? v) v
     (if (value-has-type? v ty) (checked-argument v ty)
-      (failure (string-append "expected " (show ty))))))
+      (failure (string-append "expected " (show-type ty))))))
+
+; A type as it is written: list<string>, fn<s32 -> s32>.
+(fn show-type ((ty value)) string
+  (let (parts (items-of ty))
+    (if (i32.eq (list-len parts) 0) (show ty)
+      (if (function-type? ty) (string-append "fn<" (show-function-type parts 1 ""))
+        (string-append (show (list-get parts 0)) (string-append "<" (show-types parts 1 "")))))))
+(fn show-types ((parts (list value)) (index s32) (out string)) string
+  (if (i32.ge_s index (list-len parts)) (string-append out ">")
+    (show-types parts (i32.add index 1)
+      (string-append out (string-append (if (i32.eq index 1) "" " ") (show-type (list-get parts index)))))))
+(fn show-function-type ((parts (list value)) (index s32) (out string)) string
+  (if (i32.eq index (i32.sub (list-len parts) 1))
+    (string-append out (string-append "-> " (string-append (show-type (list-get parts index)) ">")))
+    (show-function-type parts (i32.add index 1) (string-append out (string-append (show-type (list-get parts index)) " ")))))
 
 ; Both (name type) and (name : type) declarations normalize to (name type).
 (fn normalize-field ((field value) (self string)) value
@@ -50,9 +83,9 @@
           (if (i32.eq (list-len parts) 3) (string=? (symbol-name (list-get parts 1)) ":") 0))
       (let (name (list-get parts 0))
         (let (ty (list-get parts (i32.sub (list-len parts) 1)))
-          (if (i32.and (symbol? name) (known-type? ty self))
-            (sequence (list-push (list-push (list-new value) name) ty))
-            (failure "invalid name or unsupported type in declaration"))))
+          (if (i32.eq (symbol? name) 0) (failure (string-append "expected a name in " (show (quote-value field))))
+            (if (known-type? ty self) (sequence (list-push (list-push (list-new value) name) ty))
+              (failure (string-append (symbol-name name) (string-append ": unsupported type " (show-type (quote-value ty)))))))))
       (failure "expected (name type) or (name : type)"))))
 
 (fn field-name ((field value)) string (symbol-name (list-get (items-of field) 0)))

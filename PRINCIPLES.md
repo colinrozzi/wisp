@@ -69,6 +69,17 @@ written down.
 
 *Decided 2026-12-25 (ticket t-d3a40d).*
 
+## A module provides the same thing interpreted and compiled
+
+The REPL interprets and what ships is compiled, so a difference in what a requirer sees shows
+up only once the bundle runs. The ticket viewer, wisp #241, met two such differences.
+
+**So:** providing a record provides its accessors in both. When a compiled module provides
+something its package can't export, such as a value or a function with no contract,
+`bundle --compile` refuses it; it is never left out silently.
+
+*Ticket t-060483, which suggested it, and its PR.*
+
 ## The self-hosted compiler is frozen
 
 The Granite compiler written in Granite is a demonstration that bootstrapping works. It is
@@ -130,6 +141,24 @@ ntwk. `Cargo.lock` pins the commit, so a build is still repeatable.
 fixed in the same PR.
 
 *Decided 2026-12-25 (ticket t-67784594fb8c).*
+
+## The step limit is for loops that never end
+
+An evaluation or handler call has 20,000,000 steps by default, which is also the most that
+`(step-limit N)` gives. Steps count work: a builtin that copies charges for what it copies.
+
+**Why:** the limit is there so that a runaway loop ends as an error, which the actor
+survives, and soon enough that `theater-repl stop` can still reach it (15 s). A lower
+default only stopped honest work: at 1,000,000, a page listing 1,000 tickets. And a limit
+that didn't count copying didn't bound time: on a busy machine, a loop pushing onto a list ran
+for two minutes within the old one.
+
+**So:** code doesn't raise the limit to do its job; a session that wants a tighter one
+lowers it. A builtin that copies its input charges for it (`charge-items`, `charge-bytes`).
+Work that needs more than the limit takes seconds of an actor's time: split it over events,
+or compile it.
+
+*Decided 2026-12-27 (ticket t-00265a).*
 
 ## Working here
 

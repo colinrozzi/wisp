@@ -70,9 +70,6 @@
             (sort-range less? xs mid hi) (- hi mid)
             0 0 (list)))))))
   ; (sort less? xs): a new list in order of (less? a b); stable.
-  ; Limit: one top-level evaluation has 1,000,000 steps. With (lambda (a b) (< a b))
-  ; on shuffled numbers, 1800 elements fit and 2000 do not (measured 2026-11-01);
-  ; a dearer less? fits fewer. For more, raise the session's budget first:
-  ; (step-limit 10000000) covers 10000. The other functions here handle 10000 at
-  ; the default.
+  ; On shuffled numbers with (lambda (a b) (< a b)), 10000 elements take 8,000,000 steps of
+  ; the 20,000,000 an evaluation has (measured 2026-12-27); a dearer less? takes more.
   (define sort (lambda (less? xs) (sort-range less? xs 0 (length xs)))))

@@ -635,7 +635,7 @@ async fn engine_session() {
     );
     assert_eq!(
         evaluate(&mut first, "(require broken \"lib/broken.wisp\")").await,
-        "error: cannot load module broken: lib/broken.wisp: line 1, column 1: unclosed parenthesis: the one that opens here is never closed"
+        "error: cannot load module broken: lib/broken.wisp: line 1, column 1: unclosed parenthesis: the one that opens here is never closed; define y (line 3, column 3) is inside define x (line 2, column 3), so a ')' is missing between them"
     );
     failed_require_session(&mut first, &files, &calls).await;
     read_text_session(&mut first, &files).await;

@@ -15,7 +15,7 @@
 //! that doesn't fit its contract is refused, blaming the module, as interpreted
 //! contract-out does.
 //!
-//! The contract language here is the part with a Pack type: s32 s64 bool string, (list c),
+//! The contract language here is the part with a Pack type: s32 s64 u16 u32 u64 bool string, (list c),
 //! (option c), (result c e), and the module's own records, which cross as a Granite record
 //! `wr--<module>--<name>` declared the same on both sides (records_decl), so the interface
 //! hashes agree. A record value is the runtime's aggregate on either side, with that side's
@@ -95,7 +95,7 @@ impl<'a> Boundary<'a> {
     fn contract_type(&self, c: &SExpr) -> Result<String, String> {
         match c {
             SExpr::Sym(s, _) => match s.as_str() {
-                "s32" | "s64" | "bool" => Ok(s.clone()),
+                "s32" | "s64" | "u16" | "u32" | "u64" | "bool" => Ok(s.clone()),
                 // a Wisp string is bytes, not UTF-8 text (bytes->string of a blob, a "\xff"
                 // literal), and a CGRF string must be UTF-8 (pack-abi refuses one that isn't),
                 // so it crosses as a packed list<u8>: any bytes, as the interpreter keeps them
@@ -169,6 +169,8 @@ impl<'a> Boundary<'a> {
             SExpr::Sym(s, _) => match s.as_str() {
                 "s32" => format!("(integer {expr})"),
                 "s64" => format!("(wide-integer {expr})"),
+                "u16" | "u32" => format!("({s}-value (s32 {expr}))"),
+                "u64" => format!("(u64-value (s64 {expr}))"),
                 "bool" => format!("(boolean (s32 {expr}))"),
                 "string" => format!("(text (string-from-bytes {expr}))"),
                 name => {
@@ -239,6 +241,9 @@ impl<'a> Boundary<'a> {
                 "s32" => format!("(value-case v ((integer x) (ok s32 string x)) (else {refuse}))"),
                 "s64" => format!(
                     "(value-case v ((wide-integer x) (ok s64 string x)) ((integer x) (ok s64 string (i64.extend_i32_s x))) (else {refuse}))"
+                ),
+                "u16" | "u32" | "u64" => format!(
+                    "(value-case v (({s}-value x) (ok {s} string ({s} x))) (else {refuse}))"
                 ),
                 "bool" => format!(
                     "(value-case v ((boolean x) (ok bool string (bool (i32.ne x 0)))) (else {refuse}))"
@@ -441,7 +446,7 @@ pub(crate) fn contract_export(
         contract_text(result)
     );
     let export = format!(
-        "(export \"wisp:module/{module}.wisp-pkg--{m}--{n}\" (fn wisp-export-{m}--{n} ({params}) (result {rt} (list u8))\n  (begin\n    (wisp-start)\n    (global.set $wisp-steps wisp-budget)\n    (let (r (let (init (wisp-init--{m})) (if (failed? init) init ({target_fn} {values}))))\n      (begin\n        (global.set $wisp-used (i32.sub wisp-budget (global.get $wisp-steps)))\n        (value-case r\n          ((failure why) (err {rt} (list u8) (string-to-bytes why)))\n          (else (match ({check} r)\n            ((ok x) (ok {rt} (list u8) x))\n            ((err expected) (err {rt} (list u8) (string-to-bytes \"{blame}\")))))))))))",
+        "(export \"wisp:module/{module}.wisp-pkg--{m}--{n}\" (fn wisp-export-{m}--{n} ({params}) (result {rt} (list u8))\n  (begin\n    (wisp-start)\n    (global.set $wisp-steps wisp-budget)\n    (let (r (let (init (wisp-init--{m})) (if (failed? init) init ({target_fn} {values}))))\n      (begin\n        (global.set $wisp-used (i32.add (take-copy-steps) (i32.sub wisp-budget (global.get $wisp-steps))))\n        (value-case r\n          ((failure why) (err {rt} (list u8) (string-to-bytes why)))\n          (else (match ({check} r)\n            ((ok x) (ok {rt} (list u8) x))\n            ((err expected) (err {rt} (list u8) (string-to-bytes \"{blame}\")))))))))))",
         m = module_ident(module),
         n = module_ident(name),
         params = params.join(" "),
@@ -539,7 +544,7 @@ pub(crate) fn contract_caller(
 /// the start's failure as an err; a later call's start is then a no-op.
 pub(crate) fn start_export(module: &str) -> String {
     format!(
-        "(export \"wisp:module/{module}.wisp-pkg-start--{m}\" (fn wisp-export-start--{m} ((wisp-budget s32)) (result s32 (list u8))\n  (begin\n    (wisp-start)\n    (global.set $wisp-steps wisp-budget)\n    (let (r (wisp-init--{m}))\n      (begin\n        (global.set $wisp-used (i32.sub wisp-budget (global.get $wisp-steps)))\n        (value-case r ((failure why) (err s32 (list u8) (string-to-bytes why))) (else (ok s32 (list u8) 0))))))))\n",
+        "(export \"wisp:module/{module}.wisp-pkg-start--{m}\" (fn wisp-export-start--{m} ((wisp-budget s32)) (result s32 (list u8))\n  (begin\n    (wisp-start)\n    (global.set $wisp-steps wisp-budget)\n    (let (r (wisp-init--{m}))\n      (begin\n        (global.set $wisp-used (i32.add (take-copy-steps) (i32.sub wisp-budget (global.get $wisp-steps))))\n        (value-case r ((failure why) (err s32 (list u8) (string-to-bytes why))) (else (ok s32 (list u8) 0))))))))\n",
         m = module_ident(module)
     )
 }

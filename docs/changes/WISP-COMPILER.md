@@ -23,9 +23,16 @@ Usage is in [wisp/actor/README.md](../../wisp/actor/README.md#bundled-packages).
   ~6,300 µs and ~6,335 steps interpreted, so ~27x faster and ~17x fewer steps. The
   package was ~700 KB after `wasm-opt`: builtins reached by name keep everything
   reachable.
-- **Contracts the compiled boundary carries:** `s32 s64 bool string`, `(list c)`,
-  `(option c)`, `(result c e)` and records. Not yet: floats, `bytes`, `(tuple c ...)`,
+- **Contracts the compiled boundary carries:** `s32 s64 u16 u32 u64 bool string`, `(list c)`,
+  `(option c)`, `(result c e)` and records. Not yet: floats, `u8`, `bytes`, `(tuple c ...)`,
   variants and refinements (`and`, `one-of`). Never: `(or c ...)` outside a variant.
+- **A provide the package can't export is refused** when the bundle is built (t-060483): a
+  function with no contract, a value (interpreted code would get a copy), a name the module
+  only requires, or an accessor without its record. Between modules compiled into one
+  package, everything provided is there, as interpreted.
+- **An unsuffixed number literal** takes a constructor field's type, `(ticket "c0ffee" 2)`
+  for a `u32`, only as the argument itself. Interpreted, it also does inside an `if`, `let` or
+  `begin`, and in `list-push`. Compiled, write the suffix there: `2u32`.
 - **Forms the emitter compiles** are listed at the top of `wisp_emit.rs`. Any other form
   is refused by name.
 - **Not built:** macros. A module that declares one, or requires one from a module that
@@ -78,7 +85,7 @@ A module with a contract-out compiles to a Pack package:
 
 The step limit bounds a package as it bounds the interpreter: compiled code charges **one step per function call and per loop iteration** (each `return_call` back to itself), from the same budget. A call into an imported package passes the caller's remaining steps and gets back what it used, so `(step-limit N)` still bounds everything an evaluation does, compiled or not. A package that runs out returns an error the caller sees as `evaluation step limit`.
 
-**Compiled code never runs unmetered** (the step limit is each call's DoS bound; lux, tova 12-06). Wisp has no loop construct but recursion, so every loop is a function calling itself, and every function entry charges a step: the emitter has no way to produce a loop that doesn't. Non-tail recursion is bounded by the nesting guard, as in the interpreter (4096). A builtin's internal loop (`string-index`, `list-push` over a list) is bounded by the size of its input, as it is today; a builtin whose cost isn't (none now) must charge per iteration. A test for each milestone: a compiled infinite loop ends with `evaluation step limit`, within its budget.
+**Compiled code never runs unmetered** (the step limit is each call's DoS bound; lux, tova 12-06). Wisp has no loop construct but recursion, so every loop is a function calling itself, and every function entry charges a step: the emitter has no way to produce a loop that doesn't. Non-tail recursion is bounded by the nesting guard, as in the interpreter (4096). A builtin's internal loop is bounded by the size of its input. One that copies (`list-push`, `cdr`, `string-append`, ...) also charges for what it copies, a step for 64 items or 4096 bytes, compiled or interpreted: otherwise a loop that grows a list takes time by its square on few steps. A scan (`string-index`) is one step at any length. A builtin whose cost isn't bounded by its input (none now) must charge per iteration. A test for each milestone: a compiled infinite loop ends with `evaluation step limit`, within its budget.
 
 Compiled code does more per step than interpreted code (one step per call, not per form), so a module that ran out interpreted (12-06: a 64-event pull page in eventmodel) fits easily compiled, with the limit still meaningful.
 
