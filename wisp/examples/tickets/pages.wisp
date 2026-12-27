@@ -63,7 +63,8 @@ nav a[aria-current] { color: inherit; font-weight: 600; text-decoration: none; }
 .status { font-size: .8rem; border: 1px solid; border-radius: 1rem; padding: .05rem .5rem; white-space: nowrap; }
 .open { color: light-dark(#1d4ed8, #93b4ff); } .in-progress { color: light-dark(#92400e, #fbbf24); }
 .done { color: light-dark(#166534, #6ee7a0); } .closed { color: var(--dim); }
-.text { white-space: pre-wrap; overflow-wrap: anywhere; margin: .25rem 0; }")
+.text { white-space: pre-wrap; overflow-wrap: anywhere; margin: .25rem 0; }
+")
   ; title is text; body is HTML
   (define page (lambda (title body)
     (string-append
