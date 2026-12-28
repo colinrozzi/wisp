@@ -673,8 +673,7 @@ shorthand is not supported.
 
 `wisp/examples/reload-on-save.wisp` is a small Wisp program that reloads modules as you save
 them. It runs in a session of its own, watches the files of the modules another session has
-loaded, and
-calls `(reload …)` there when one changes. In a [project](#projects):
+loaded, and calls `(reload …)` there when one changes. In a [project](#projects):
 
 ```sh
 theater-repl new reloader

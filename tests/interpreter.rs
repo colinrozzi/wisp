@@ -1070,11 +1070,7 @@ fn test_interpreter_modules_lists_what_is_loaded() {
     // the same asked from inside a module, which is then the current one
     eval(&mut s, "(require m)", "()");
     eval(&mut s, "(ask)", r#"(("m" ""))"#);
-    eval(
-        &mut s,
-        "(modules 1)",
-        "error: modules expects no arguments",
-    );
+    eval(&mut s, "(modules 1)", "error: modules expects no arguments");
 }
 
 #[test]
