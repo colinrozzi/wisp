@@ -669,6 +669,32 @@ $id '…'`), so you grow an environment as you go:
 Note: use `(define name (lambda (args) body))` — the `(define (f args) …)`
 shorthand is not supported.
 
+### Reload on save
+
+`wisp/examples/reload-on-save.wisp` is a small Wisp program that reloads modules as you save
+them. It runs in a session of its own, watches the files of the modules another session has
+loaded, and
+calls `(reload …)` there when one changes. In a [project](#projects):
+
+```sh
+theater-repl new reloader
+theater-repl eval reloader - <<'LISP'
+(require reload-on-save "https://raw.githubusercontent.com/colinrozzi/wisp/main/wisp/examples/reload-on-save.wisp")
+(reload-on-save "main")
+LISP
+
+# …save greet.wisp, then:
+theater-repl wait reloader       # on-tick: reloaded greet
+                                 # or     on-tick: greet: error: … (the old version stays)
+```
+
+The URL needs `raw.githubusercontent.com` in `[http] allowed_hosts`, where it is by default;
+or copy the file into the project and give its path. `wait` keeps its place, so a save made
+before it is called isn't missed. It looks once a second, at what the files say, and an edit
+made before it started isn't noticed. Files that changed together are reloaded with the ones
+they require first; a module that only requires a changed one isn't reloaded, as with
+`(reload …)`. It uses the `reloader` session's `on-tick` and leaves yours alone.
+
 ## The standard library
 
 Built into every daemon, whatever its filesystem root (sources in `wisp/std/`):
@@ -784,7 +810,7 @@ missing here or is called differently in the two. Arguments in `[…]` are optio
 | podman | `(podman-run image name [env [cmd [mounts]]])` → container id; env `((KEY VAL) …)`, cmd `(arg …)`, mounts `((SRC TGT [read-only]) …)` · `(podman-stop name)` · `(podman-rm name force)` · `(podman-list)` |
 | lifecycle⁷ | `(monitor id)` · `(unmonitor id)` · `(link id)` · `(unlink id)` |
 | chain recorder⁸ | `(chain-watch id)` · `(chain-head id)` · `(chain-tail id n)` · `(chain-verify id)` · `(chain-unwatch id)` |
-| meta | `(help)` · `(help "tcp")` · `(help "triggers")` · `(help "modules")` · `(events-after N)` · `(event-read c)` · `(event-ack c seq)` · `(event-cursors)` · `(event-cursor c)` · `(event-cursor-drop c)` · `(event-head)` · `(poll-events)` · `(event-buffer N)` · `(handles)` · `(memory-stats)` · `(step-limit [N])` → the steps an evaluation or handler call may take; N (1000 to 20000000, the default) sets it from the next one and returns the old limit |
+| meta | `(help)` · `(help "tcp")` · `(help "triggers")` · `(help "modules")` · `(events-after N)` · `(event-read c)` · `(event-ack c seq)` · `(event-cursors)` · `(event-cursor c)` · `(event-cursor-drop c)` · `(event-head)` · `(poll-events)` · `(event-buffer N)` · `(event-skip)` · `(handles)` · `(modules)` → `((name source) …)`, the modules loaded and what `reload` reads each from (`""` if defined in the session) · `(memory-stats)` · `(step-limit [N])` → the steps an evaluation or handler call may take; N (1000 to 20000000, the default) sets it from the next one and returns the old limit |
 
 ¹ Self-targeted blocking calls — `(exports (self))`, `(implements (self) …)`,
 `(call (self) …)`, `(actor-state (self))` — would deadlock (the actor can't
@@ -963,6 +989,10 @@ and every reader whose cursor is before it is told: `(poll-events)` puts the
 count first, `(N firing …)`, and the text forms start with a `(N earlier firings
 dropped)` line. `(event-buffer N)` sets the limit (0 = keep nothing; handlers
 still run, and readers see each firing as dropped) and returns the old one.
+
+A handler that calls `(event-skip)` and doesn't fail isn't recorded at all: no firing, no
+seq. Use it in a timer that polls, so that finding nothing doesn't wake `theater-repl wait`
+or push real news out of the buffer.
 
 `(handles)` lists the timers, listeners, connections, processes and channels the
 session holds open, as `(kind id)`; the open and close verbs and the

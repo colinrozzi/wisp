@@ -1058,6 +1058,26 @@ fn test_interpreter_reload_edge_cases() {
 }
 
 #[test]
+fn test_interpreter_modules_lists_what_is_loaded() {
+    let mut s = session();
+    eval(&mut s, "(modules)", "()");
+    eval(
+        &mut s,
+        "(module m (provide ask) (define ask (lambda () (modules))))",
+        "()",
+    );
+    eval(&mut s, "(modules)", r#"(("m" ""))"#);
+    // the same asked from inside a module, which is then the current one
+    eval(&mut s, "(require m)", "()");
+    eval(&mut s, "(ask)", r#"(("m" ""))"#);
+    eval(
+        &mut s,
+        "(modules 1)",
+        "error: modules expects no arguments",
+    );
+}
+
+#[test]
 fn test_interpreter_help_documents_reload() {
     let mut s = session();
     let out = s.evaluate("(help)").unwrap();
