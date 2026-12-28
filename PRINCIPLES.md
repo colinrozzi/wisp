@@ -182,6 +182,21 @@ or compile it.
 
 *Decided 2026-12-27 (ticket t-00265a).*
 
+## Tools for developing are programs on the system
+
+Reload on save is a small Wisp program that runs in a session of its own
+(`wisp/examples/reload-on-save.wisp`), not a builtin or a `theater-repl` command: "an early
+example of tools built from the system". It asks the session it watches through the same
+`evaluate` that `theater-repl eval` uses, and its news is its own firings.
+
+**So:** when such a tool needs something that Wisp can't say, add the small general verb, not
+the tool. This one needed `(modules)`, what a session has loaded, and `(event-skip)`, for a
+timer that found nothing.
+
+*Not a builtin: Colin, 2026-12-27 (ticket t-bf6554). The session of its own, so that it
+leaves the watched one's `on-tick` alone, and the two verbs: decided in building, ticket
+t-bf6554.*
+
 ## Working here
 
 PRs merge fast, and problems are fixed forward: CI runs the full tests on main, not on

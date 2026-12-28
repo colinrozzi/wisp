@@ -142,7 +142,8 @@ URL, fetched once per session.
 ### Reloading an edited module: `(reload NAME)`
 
 Load-once means editing a library does not change a session that already loaded it.
-Rather than modification-time checks, the session picks up an edit **explicitly**:
+Rather than modification-time checks, the session picks up an edit **explicitly**
+(`wisp/examples/reload-on-save.wisp` is a program that does it on every save):
 
 ```lisp
 (require counter "lib/counter.wisp")   ; first load; the module remembers its SOURCE
