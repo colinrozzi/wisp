@@ -128,7 +128,7 @@
         (begin (redeclare-macro form) (eval-forms forms (i32.add index 1) depth named last))
         (let (expanded (expand-top-form form))
           (let (v (if (failed? expanded) expanded (eval expanded (list-new binding) depth 1)))
-            (if (failed? v) (if named (failure-in form v) v)
+            (if (failed? v) (begin (global.set $failure-form index) (if named (failure-in form v) v))
               (eval-forms forms (i32.add index 1) depth named v))))))))
 (fn failure-in ((form value) (v value)) value
   (failure (string-append "in " (string-append (form-summary form) (string-append ": " (failure-message v))))))

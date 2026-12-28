@@ -122,6 +122,7 @@
           doCheck = false;
           postInstall = ''
             mv $out/bin/theater-repl $out/bin/theater-repl-linux-x86_64
+            mv $out/bin/theater-repl-mcp $out/bin/theater-repl-mcp-linux-x86_64
           '';
           meta.mainProgram = "theater-repl-linux-x86_64";
         };

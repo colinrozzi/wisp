@@ -2,6 +2,8 @@
 name = "wisp-interpreter-actor"
 version = "0.1.0"
 edition = "2024"
+# `cargo run` means the daemon and its CLI, not the MCP server.
+default-run = "theater-repl"
 
 # Keep the current actor independent of the legacy integration workspace.
 [workspace]
@@ -11,6 +13,11 @@ edition = "2024"
 [[bin]]
 name = "theater-repl"
 path = "src/main.rs"
+
+# A program on top of the daemon: it speaks the daemon's protocol, as the CLI does.
+[[bin]]
+name = "theater-repl-mcp"
+path = "src/bin/theater-repl-mcp.rs"
 
 # The host embeds the actor.wasm build.rs generates and runs it under a local Theater runtime.
 # It also embeds the shared Rust interpreter (`wisp`) so a session can evaluate

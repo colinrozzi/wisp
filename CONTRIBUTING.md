@@ -23,11 +23,11 @@ Tags are `v0.1.N`, and N rises by one with each release
 GitHub's latest release, and `theater-repl version` prints the tag the binary was
 built from (a local build prints `git describe`).
 
-Each release has three binaries, each with its `.sha256`: `theater-repl-linux-x86_64`
-(static musl), `theater-repl-darwin-aarch64` and `theater-repl-darwin-x86_64` (macOS 11
-and later), each built and run (the x86_64 one under Rosetta). The release is made only when all
-three built. `gh workflow run release.yml --ref <branch>` is a dry run: it builds and
-checks the three as that run's artifacts and publishes nothing.
+Each release has `theater-repl` and `theater-repl-mcp` for three platforms, each file with
+its `.sha256`: `-linux-x86_64` (static musl), `-darwin-aarch64` and `-darwin-x86_64` (macOS
+11 and later), each built and run (the x86_64 ones under Rosetta). The release is made only
+when all three platforms built. `gh workflow run release.yml --ref <branch>` is a dry run: it builds and
+checks them as that run's artifacts and publishes nothing.
 
 A commit doesn't release if:
 

@@ -5,6 +5,8 @@
 #   ... | sh -s -- v0.1.50                  # a named release instead of the latest
 #   ... | sh -s -- v0.1.50 SHA256 [SIZE]    # and check it against this sha256 (and size)
 #   ... | sh -s -- --check v0.1.50 SHA256   # only say whether it's the one installed
+#   ... | sh -s -- --mcp                    # theater-repl-mcp, the MCP server for agents,
+#                                           # in place of theater-repl (with any of these)
 #
 # Downloads a prebuilt, self-contained `theater-repl` into ~/.local/bin (or
 # $THEATER_REPL_BIN), for Linux x86_64 or macOS (Apple silicon or Intel). The binary
@@ -37,6 +39,7 @@ runas=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) check=1; shift ;;
+    --mcp) BIN="theater-repl-mcp"; shift ;;
     --run-as) [ $# -ge 2 ] || die "--run-as needs a user"; runas="$2"; shift 2 ;;
     --) shift; break ;;
     -*) die "unknown option $1" ;;
@@ -59,11 +62,11 @@ case "$SIZE" in *[!0-9]*) die "size: a number of bytes, not '$SIZE'" ;; esac
 os="$(uname -s)"
 arch="$(uname -m)"
 case "$os-$arch" in
-  Linux-x86_64 | Linux-amd64) asset="theater-repl-linux-x86_64" ;;
-  Darwin-arm64 | Darwin-aarch64) asset="theater-repl-darwin-aarch64" ;;
-  Darwin-x86_64) asset="theater-repl-darwin-x86_64" ;;
+  Linux-x86_64 | Linux-amd64) asset="$BIN-linux-x86_64" ;;
+  Darwin-arm64 | Darwin-aarch64) asset="$BIN-darwin-aarch64" ;;
+  Darwin-x86_64) asset="$BIN-darwin-x86_64" ;;
   *)
-    echo "no prebuilt theater-repl for $os-$arch." >&2
+    echo "no prebuilt $BIN for $os-$arch." >&2
     echo "build from source: https://github.com/$REPO (wisp/actor)" >&2
     exit 1
     ;;
@@ -165,6 +168,20 @@ case ":$PATH:" in
   *":$DEST:"*) ;;
   *) echo "note: $DEST is not on your PATH — add it:  export PATH=\"$DEST:\$PATH\"" ;;
 esac
+
+if [ "$BIN" = theater-repl-mcp ]; then
+  [ -x "$DEST/theater-repl" ] || command -v theater-repl >/dev/null 2>&1 ||
+    echo "note: it needs theater-repl too: run this again without --mcp"
+  cat <<EOF
+
+done. to add it to Claude Code, in a project (a folder with a .theater-repl.toml):
+
+  claude mcp add theater-repl -- theater-repl-mcp
+
+more: https://github.com/$REPO/blob/main/wisp/actor/README.md
+EOF
+  exit 0
+fi
 
 cat <<EOF
 

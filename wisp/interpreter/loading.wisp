@@ -10,7 +10,11 @@
       (included? path (i32.add index 1)))))
 (fn source-failure ((v value) (path string)) value
   (value-case v
-    ((failure message) (failure (string-append path (string-append ": " message))))
+    ((failure message)
+      (begin
+        ; the innermost file names itself first
+        (if (string-len (global.get $failure-file)) 0 (begin (global.set $failure-file path) 0))
+        (failure (string-append path (string-append ": " message)))))
     (else v)))
 (fn expand-file ((path string) (depth s32)) value
   (if (included? path 0) (sequence (list-new value))

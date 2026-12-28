@@ -9,8 +9,8 @@ use theater::messages::TheaterCommand;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
 use wisp_interpreter_actor::{
-    MANIFEST, Runtime, SessionEnded, resolve, sessions::Note, short_id, source::SourceBundle,
-    transport,
+    Evaluation, MANIFEST, Runtime, SessionEnded, resolve, sessions::Note, short_id,
+    source::SourceBundle, transport,
 };
 
 mod boot;
@@ -158,6 +158,11 @@ enum Command {
     /// many firings it is behind, and how many `wait`s (or follows) are parked on
     /// it now. A running wake-on-message monitor shows as WAITING 1 on `wait`.
     Cursors { id: Option<String> },
+    /// Print, as JSON, the daemon and session a command here means: the project's folder,
+    /// its port and its default session ("dir" and "session" are null when a port was
+    /// given outright or there is no project). For a program that speaks the daemon's
+    /// protocol itself. Starts the project's daemon if it isn't running, as any command.
+    Project,
     /// Show a session (with id) or the daemon (without).
     Status { id: Option<String> },
     /// What a session runs and how it is doing: start file and the sha256 of
@@ -978,6 +983,7 @@ async fn handle(
     };
     let request: Value = serde_json::from_str(&line).unwrap_or_else(|_| json!({}));
     let op = request.get("op").and_then(Value::as_str).unwrap_or("");
+    let mut data = None;
     let (ok, text) = if read_only && !READ_ONLY_OPS.contains(&op) {
         (
             false,
@@ -993,12 +999,19 @@ async fn handle(
             answer = dispatch(&request, daemon) => answer,
             _ = reader.read(&mut probe) => return Ok(()),
         }
+    } else if request.get("data").and_then(Value::as_bool) == Some(true) {
+        let (ok, text, found) = dispatch_data(&request, daemon).await;
+        data = found;
+        (ok, text)
     } else {
         dispatch(&request, daemon).await
     };
     let mut stream = reader.into_inner();
-    let response = json!({ "ok": ok, "text": text }).to_string();
-    stream.write_all(response.as_bytes()).await?;
+    let mut response = json!({ "ok": ok, "text": text });
+    if let Some(data) = data {
+        response["data"] = data;
+    }
+    stream.write_all(response.to_string().as_bytes()).await?;
     stream.write_all(b"\n").await?;
     Ok(())
 }
@@ -1027,6 +1040,66 @@ async fn probe(runtime: &Runtime, actor: &ActorSource) -> Result<()> {
         output if output == "3" => Ok(()),
         output => anyhow::bail!("(+ 1 2) gave {output:?}, expected 3"),
     }
+}
+
+/// [`dispatch`] for a client that is a program: the text, and for the ops that have it the
+/// result as data. A failure that isn't the code's own (no such session) has only text.
+async fn dispatch_data(request: &Value, daemon: &Arc<Daemon>) -> (bool, String, Option<Value>) {
+    let (ok, text) = match field(request, "op") {
+        "eval" => {
+            let session = match daemon.runtime.find(field(request, "id")).await {
+                Ok(session) => session,
+                Err(error) => return (false, error.to_string(), None),
+            };
+            match session.evaluate_data(field(request, "form")).await {
+                Ok(found) => {
+                    let data = evaluation_data(&found);
+                    return (!found.failed, found.text, Some(data));
+                }
+                Err(error) => (false, format!("error: {error}")),
+            }
+        }
+        "list" => {
+            let (ok, text) = dispatch(request, daemon).await;
+            match daemon.runtime.sessions.list().await {
+                Ok(sessions) if ok => {
+                    let data = sessions
+                        .iter()
+                        .map(|session| {
+                            let note = daemon.runtime.sessions.noted(&session.id);
+                            json!({
+                                "id": short_id(&sessions, &session.id),
+                                "name": session.name,
+                                "actor": session.id.to_string(),
+                                "age_seconds": note.as_ref().map(|n| n.since.elapsed().as_secs()),
+                                "source": note.as_ref().map(|n| &n.source),
+                            })
+                        })
+                        .collect();
+                    return (true, text, Some(Value::Array(data)));
+                }
+                _ => (ok, text),
+            }
+        }
+        _ => dispatch(request, daemon).await,
+    };
+    (ok, text, None)
+}
+
+/// {"value","type"}, a string's value being its text, or {"error": {"message", ...}} with
+/// what is known of its place.
+fn evaluation_data(found: &Evaluation) -> Value {
+    if found.failed {
+        let mut error = json!(found.place);
+        let message = found.text.strip_prefix("error:").unwrap_or(&found.text);
+        error["message"] = json!(message.trim_start());
+        return json!({ "error": error });
+    }
+    let value = match found.ty.as_deref() {
+        Some("string") => unquote(&found.text),
+        _ => None,
+    };
+    json!({ "value": value.as_ref().unwrap_or(&found.text), "type": found.ty })
 }
 
 async fn dispatch(request: &Value, daemon: &Arc<Daemon>) -> (bool, String) {
@@ -1550,6 +1623,15 @@ async fn run_client(command: Command, port: u16, project: Option<Project>) -> Re
             .await
         }
         Command::List => send(port, json!({ "op": "list" })).await,
+        Command::Project => {
+            let here = json!({
+                "dir": project.as_ref().map(Project::name),
+                "port": port,
+                "session": project.as_ref().map(|p| &p.session),
+            });
+            println!("{here}");
+            Ok(())
+        }
         Command::Eval { id, form, literal } => {
             let (id, form) = match (id, form) {
                 (Some(form), None) if project.is_some() && project::is_form(&form) => {

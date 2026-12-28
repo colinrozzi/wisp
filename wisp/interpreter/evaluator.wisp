@@ -21,6 +21,7 @@
 (include "deriving.wisp")
 (include "marshal.wisp")
 (include "rpc.wisp")
+(include "signatures.wisp")
 
 (global $started s32 mut 0)
 (global $bindings (list binding) mut 0)
@@ -39,7 +40,7 @@
     (if (i32.gt_s (global.get $steps) (global.get $steps-most)) (global.set $steps-most (global.get $steps)) 0)
     (global.set $steps 0)
     (take-copy-steps)
-    (global.set $failure-placed 0)
+    (clear-failure-place)
     (global.set $step-limit (global.get $next-step-limit))
     (global.set $evaluation-connections (list-new string))
     0))
@@ -453,6 +454,35 @@
 (export (fn evaluate-from ((source string) (base string)) string
   (evaluate-with source base (list-new string))))
 
+; An evaluation as data, for a program (the daemon, asked for "data"): TEXT is what
+; evaluate answers. When it worked, TYPE is the value's type. When it failed, FAILED is
+; true and the rest is where, "" or 0 for what isn't known: LINE and COLUMN (from 1) in
+; FILE, or in the source given when FILE is "", and the FUNCTION and MODULE it was in.
+(record evaluation (text string) (failed bool) (type string)
+  (file string) (line s32) (column s32) (function string) (module string))
+(fn evaluate-data ((source string)) evaluation
+  (let (v (evaluate-value source "" (list-new string)))
+    (if (failed? v)
+      (begin
+        (place-failed-form source)
+        (evaluation (utf8-safe (show v)) (bool 1) "" (utf8-safe (global.get $failure-file))
+          (global.get $failure-line) (global.get $failure-column)
+          (utf8-safe (global.get $failure-function)) (utf8-safe (global.get $failure-module))))
+      (evaluation (utf8-safe (show v)) (bool 0) (utf8-safe (value-type-name v)) "" 0 0 "" ""))))
+; An error the reader didn't place is in the top-level form that was being evaluated.
+(fn place-failed-form ((source string)) s32
+  (if (i32.or (i32.or (global.get $failure-line) (string-len (global.get $failure-file))) (i32.lt_s (global.get $failure-form) 0)) 0
+    (let (at (form-start source 0 (global.get $failure-form)))
+      (if (i32.lt_s at 0) 0 (place-in-text source at)))))
+; Where the form after COUNT others starts, or -1 when an include before it means the forms
+; evaluated weren't the ones in SOURCE.
+(fn form-start ((source string) (pos s32) (count s32)) s32
+  (let (start (skip-space source pos))
+    (if (i32.ge_s start (string-len source)) -1
+      (let (one (read-one source start 0))
+        (if (i32.or (failed? (read-result.item one)) (string=? (form-head (read-result.item one)) "include")) -1
+          (if (i32.eq count 0) start (form-start source (read-result.next one) (i32.sub count 1))))))))
+
 ; A start file named by a manifest's initial_state (0290): base is on the source
 ; stack, so its "./" and "../" requires name files next to it, as a module's do
 ; (#157), in a bundled package as on disk.
@@ -460,6 +490,8 @@
   (evaluate-with source base (list-push (list-new string) base)))
 
 (fn evaluate-with ((source string) (base string) (stack (list string))) string
+  (utf8-safe (show (evaluate-value source base stack))))
+(fn evaluate-value ((source string) (base string) (stack (list string))) value
   (begin
     (ensure-started)
     (start-steps)
@@ -467,9 +499,8 @@
     (global.set $loading (list-new string))
     (global.set $source-stack stack)
     (if (string-len base) (begin (global.set $include-seen (list-push (global.get $include-seen) base)) 0) 0)
-    (if (i32.gt_s (string-len source) (if (string-len base) 65536 4096)) "error: source exceeds input limit"
+    (if (i32.gt_s (string-len source) (if (string-len base) 65536 4096)) (failure "source exceeds input limit")
       (let (forms (expand-source source base 0))
-        (utf8-safe
-          (value-case forms
-            ((sequence items) (show (finish-evaluation (eval-program items 0 0))))
-            (else (show (finish-evaluation forms)))))))))
+        (value-case forms
+          ((sequence items) (finish-evaluation (eval-program items 0 0)))
+          (else (finish-evaluation forms)))))))

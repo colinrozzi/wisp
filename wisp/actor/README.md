@@ -83,6 +83,52 @@ root = "."                   # what sessions read and write; the project folder 
 - **`-p PORT` or `$THEATER_REPL_PORT` names a daemon outright,** and then the project file
   isn't used at all: everything is as in the next section.
 
+### For an agent: the MCP server
+
+`theater-repl-mcp` gives an agent the REPL as tools, with no shell, quoting or ports. It is a
+separate program on top of the daemon, as the CLI is, and uses the project above: started in
+the project's folder or below it, it finds `.theater-repl.toml`, starts the daemon if it
+isn't running, and evaluates in the project's session. Install it beside `theater-repl`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/colinrozzi/wisp/main/install.sh | sh -s -- --mcp
+```
+
+(run it again to upgrade: `theater-repl upgrade` replaces only `theater-repl`)
+
+and add it to Claude Code, once per project, in the project's folder:
+
+```sh
+claude mcp add theater-repl -- theater-repl-mcp                   # for you, in this project
+claude mcp add --scope project theater-repl -- theater-repl-mcp   # in .mcp.json, for everyone
+```
+
+Any other MCP client runs the command `theater-repl-mcp`, with no arguments, in the
+project's folder.
+
+| Tool | Arguments | Answer |
+| --- | --- | --- |
+| `eval` | `code`, `session?` | `value` (a string as its text, anything else as printed) and `type`, or an `error` |
+| `help` | `name?`, `module?`, `session?` | one name: its `signature`, `arguments` with their types, what it `returns` and the `module` that provides it. No name: every host verb and builtin, or one module's |
+| `sessions` | | the daemon's sessions, the project's folder and its `default` session |
+| `inspect` | `session?` | the text of `theater-repl inspect`, also while the session is busy |
+| `reload` | `module`, `session?` | `(reload module)`: the names it no longer provides |
+
+An `error` has a `message` and, as far as they are known, `line` and `column` (in `file` if
+it has one, else in `code`; for an error in running the code, they are where the top-level
+form that failed starts), and the `function` and `module` it happened in:
+
+```json
+{ "error": { "message": "unbound symbol: totl", "line": 3, "column": 1, "module": "main" },
+  "session": "main" }
+```
+
+- **`new_session: true`** in an answer means the project's session was made for that call, so
+  nothing from before is defined. Another session has to exist already
+  (`theater-repl new NAME`).
+- **Calls to one session take turns,** in the order they came; the rest don't wait for them.
+- **Outside a project,** `$THEATER_REPL_PORT` names a daemon, and each call its session.
+
 ### Without a project
 
 `theater-repl serve` runs a **daemon**: a long-running Theater runtime that holds
@@ -135,6 +181,7 @@ In a project, `<s>` may be left out of `eval`, `read`, `follow`, `wait`, `cursor
 | `repl` | interactive stdin/stdout prompt against a private session (for a human) |
 | `check <path>...` | check Wisp files, or every `*.wisp` under a directory, without running them (below); needs no daemon |
 | `version` | print the installed version (also `--version`) |
+| `project` | print, as JSON, the folder, port and default session a command here uses (for programs that speak the daemon's protocol) |
 | `upgrade` | download the latest release and replace this binary in place |
 
 **When a session ends by itself.** An `error:` answer is only an answer, and the session
@@ -809,7 +856,7 @@ missing here or is called differently in the two. Arguments in `[…]` are optio
 | podman | `(podman-run image name [env [cmd [mounts]]])` → container id; env `((KEY VAL) …)`, cmd `(arg …)`, mounts `((SRC TGT [read-only]) …)` · `(podman-stop name)` · `(podman-rm name force)` · `(podman-list)` |
 | lifecycle⁷ | `(monitor id)` · `(unmonitor id)` · `(link id)` · `(unlink id)` |
 | chain recorder⁸ | `(chain-watch id)` · `(chain-head id)` · `(chain-tail id n)` · `(chain-verify id)` · `(chain-unwatch id)` |
-| meta | `(help)` · `(help "tcp")` · `(help "triggers")` · `(help "modules")` · `(events-after N)` · `(event-read c)` · `(event-ack c seq)` · `(event-cursors)` · `(event-cursor c)` · `(event-cursor-drop c)` · `(event-head)` · `(poll-events)` · `(event-buffer N)` · `(event-skip)` · `(handles)` · `(modules)` → `((name source) …)`, the modules loaded and what `reload` reads each from (`""` if defined in the session) · `(memory-stats)` · `(step-limit [N])` → the steps an evaluation or handler call may take; N (1000 to 20000000, the default) sets it from the next one and returns the old limit |
+| meta | `(help)` · `(help "tcp")` · `(help "triggers")` · `(help "modules")` · `(help "fs-read")` → any name's argument and result types, and its module · `(help "signatures")` → all of them · `(events-after N)` · `(event-read c)` · `(event-ack c seq)` · `(event-cursors)` · `(event-cursor c)` · `(event-cursor-drop c)` · `(event-head)` · `(poll-events)` · `(event-buffer N)` · `(event-skip)` · `(handles)` · `(modules)` → `((name source) …)`, the modules loaded and what `reload` reads each from (`""` if defined in the session) · `(memory-stats)` · `(step-limit [N])` → the steps an evaluation or handler call may take; N (1000 to 20000000, the default) sets it from the next one and returns the old limit |
 
 ¹ Self-targeted blocking calls — `(exports (self))`, `(implements (self) …)`,
 `(call (self) …)`, `(actor-state (self))` — would deadlock (the actor can't
@@ -1064,6 +1111,9 @@ give `(err "unmarshal: …")`. See `decode-cgrf` in `interpreter/marshal.wisp` a
   lifecycle entry; a fresh module is an empty session, so init is not a reset.
 - `theater:simple/wisp.evaluate(source: string) -> string` — source in, printed
   value (or an `error:` diagnostic) out.
+- `theater:simple/wisp.evaluate-data(source: string) -> evaluation` — the same, as a record:
+  `text`, `failed`, the value's `type`, and an error's `file`, `line`, `column`, `function`
+  and `module` (`""` or 0 for what isn't known).
 - inbound callbacks: `theater:simple/timer.handle-tick`,
   `runtime-handlers.handle-actor-spawn`, `message-server-client.handle-send`.
 
