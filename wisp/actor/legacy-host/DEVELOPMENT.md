@@ -98,6 +98,9 @@ with socket.create_connection(("127.0.0.1", 7777)) as connection:
   instance is an empty session. Calling init again does not reset definitions.
 - `theater:simple/wisp.evaluate(source: string) -> string` returns a printed Wisp
   value or `error: ...`. Transport/trap failures remain Theater errors.
+- `theater:simple/wisp.evaluate-data(source: string) -> evaluation` is the same with the
+  value's type, or the error's place, as fields. The daemon uses it for a request with
+  `"data": true`, and `evaluate` when a session's interpreter doesn't export it.
 - `rpc.describe` discovers the namespaced export and its string parameter/result.
   Call it via `rpc.call(actor-id, "theater:simple/wisp.evaluate", source, options)`.
   Retain the actor ID across calls; spawn a new actor for a new session.

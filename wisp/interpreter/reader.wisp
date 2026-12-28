@@ -366,13 +366,28 @@
 
 ; "line L, column C: message", plus the enclosing top-level form when the error
 ; is inside one. Lines and columns count from 1; columns count bytes.
+; The position of the last failure located, as data (see $failure-placed, places.wisp).
+(global $failure-line s32 mut 0)
+(global $failure-column s32 mut 0)
+(fn place-in-text ((src string) (pos s32)) s32 (place-from src pos 0 1 0))
+(fn place-from ((src string) (pos s32) (index s32) (line s32) (line-start s32)) s32
+  (if (i32.ge_s index pos)
+    (begin
+      (global.set $failure-line line)
+      (global.set $failure-column (i32.add (i32.sub pos line-start) 1))
+      0)
+    (if (i32.eq (string-ref src index) 10)
+      (place-from src pos (i32.add index 1) (i32.add line 1) (i32.add index 1))
+      (place-from src pos (i32.add index 1) line line-start))))
 (fn located-failure ((src string) (form-start s32) (r read-result)) value
   (let (at (read-result.next r))
     (value-case (read-result.item r)
       ((failure m)
-        (failure (string-append (source-location src at) (string-append ": " (string-append m
-          (if (i32.eq at form-start) ""
-            (string-append " (in the form at " (string-append (source-location src form-start) ")"))))))))
+        (begin
+          (place-in-text src at)
+          (failure (string-append (source-location src at) (string-append ": " (string-append m
+            (if (i32.eq at form-start) ""
+              (string-append " (in the form at " (string-append (source-location src form-start) ")")))))))))
       (else (read-result.item r)))))
 
 (fn source-location ((src string) (pos s32)) string

@@ -54,6 +54,10 @@ pub fn top_file(
             out,
             "(export \"theater:simple/wisp.evaluate\" (fn actor-evaluate ((source string)) string (evaluate source)))"
         )?;
+        writeln!(
+            out,
+            "(export \"theater:simple/wisp.evaluate-data\" (fn actor-evaluate-data ((source string)) evaluation (evaluate-data source)))"
+        )?;
     }
     Ok(out)
 }

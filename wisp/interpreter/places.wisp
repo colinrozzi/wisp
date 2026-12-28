@@ -7,6 +7,29 @@
 
 ; Whether the failure now on its way out has been placed. start-steps clears it.
 (global $failure-placed s32 mut 0)
+; The same place as data, for evaluate-data (evaluator.wisp): the function and module it
+; was made in, and the position the reader gave, which is in $failure-file ("": the input).
+; $failure-form is the index of the input's form that failed, or -1.
+(global $failure-function string mut 0)
+(global $failure-module string mut 0)
+(global $failure-file string mut 0)
+(global $failure-form s32 mut -1)
+(fn clear-failure-place () s32
+  (begin
+    (global.set $failure-placed 0)
+    (global.set $failure-function "")
+    (global.set $failure-module "")
+    (global.set $failure-file "")
+    (global.set $failure-form -1)
+    (global.set $failure-line 0)
+    (global.set $failure-column 0)
+    0))
+(fn note-place ((at value)) s32
+  (begin
+    (value-case at
+      ((identifier name key home) (begin (global.set $failure-function name) (global.set $failure-module home) 0))
+      (else (begin (global.set $failure-module (global.get $current-module)) 0)))
+    0))
 
 (fn place-key () string " in")
 ; A function's place: its name, "" for a lambda not (yet) defined as one, and its module.
@@ -51,6 +74,7 @@
       (if (global.get $failure-placed) v
         (begin
           (global.set $failure-placed 1)
+          (note-place (find-place env))
           (failure (string-append message (place-suffix (find-place env)))))))
     (else v)))
 (fn place-suffix ((at value)) string

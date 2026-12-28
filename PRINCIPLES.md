@@ -58,6 +58,25 @@ These parts were decided in building it (ticket t-50cd6a):
 - **Only the project's own session is made on demand.** Another name nobody made is an
   error, so a typo isn't a new, empty session.
 
+## An agent uses the REPL through MCP, on top of the daemon
+
+`theater-repl-mcp` is a separate program that speaks the daemon's protocol, as the CLI does,
+and is no part of the daemon. It is set up once per project, so an agent has no shell, quoting
+or ports to get wrong.
+
+**So:** what an agent needs to know is given as data: a value with its type, an error with its
+place, a function's argument types and the module that provides it.
+
+*Colin, 2026-12-27 (ticket t-9f6d6928f362).*
+
+These parts were decided in building it (ticket t-9f6d6928f362):
+
+- **The interpreter says it, and the programs on top pass it on.** Types, places and
+  signatures come from the session, so `(help "NAME")` answers the same at the REPL, and no
+  client has to parse printed values.
+- **The project's rules stay in `theater-repl`.** The server asks `theater-repl project` before
+  each call which daemon and session it means, so there is one reader of the project file.
+
 ## The REPL and a file mean the same thing
 
 Source means the same typed at the REPL, loaded from a file or written in a module. So
