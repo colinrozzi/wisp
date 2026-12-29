@@ -105,6 +105,9 @@ struct Liveness {
     /// Names live at the start of: a function body, a `let` body, an `if` branch,
     /// a `match` arm body, a `with-cap` body. A scope's own names are included.
     live_in: HashMap<*const Expr, HashSet<String>>,
+    /// The same, as the names stand outside the scope: one it binds itself is here only if
+    /// the outer binding of that name is read later.
+    live_outside: HashMap<*const Expr, HashSet<String>>,
     /// Names live after each `match` (for analysing arms synthesized from `_`).
     match_after: HashMap<*const Expr, HashSet<String>>,
 }
@@ -172,6 +175,7 @@ impl Liveness {
                 live.insert(n.clone());
             }
         }
+        self.live_outside.insert(body as *const Expr, live.clone());
         live
     }
 }
@@ -266,6 +270,19 @@ pub(crate) fn rc_live_in(body: &Expr) -> HashSet<String> {
             .iter()
             .rev()
             .find_map(|l| l.live_in.get(&(body as *const Expr)).cloned())
+    })
+    .flatten()
+    .unwrap_or_default()
+}
+
+/// The outer names live at the start of `body`, an `if` branch or a `match` arm: not the
+/// ones it binds, though an outer binding one of those hides is here if it is read later.
+pub(crate) fn rc_live_outside(body: &Expr) -> HashSet<String> {
+    with_rc(|s| {
+        s.liveness
+            .iter()
+            .rev()
+            .find_map(|l| l.live_outside.get(&(body as *const Expr)).cloned())
     })
     .flatten()
     .unwrap_or_default()

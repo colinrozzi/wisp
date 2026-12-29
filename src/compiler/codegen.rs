@@ -199,7 +199,7 @@ pub(crate) fn gen_expr(
                 panic!("if condition must be s32 or bool");
             }
             let result_ty = expr_type(then_branch, env, signatures, globals, records, variants);
-            let branch_drops = rc_branch_drops(&[then_branch, else_branch], &[&[], &[]]);
+            let branch_drops = rc_branch_drops(&[then_branch, else_branch]);
             out.push_str(&format!("{}(if {}\n", pad, emit_wat_result(&result_ty)));
             out.push_str(&format!("{}  (then\n", pad));
             emit_drop_names(out, &format!("{pad}    "), env, &branch_drops[0]);
@@ -651,8 +651,7 @@ pub(crate) fn gen_expr(
             let cases = &effective;
             // RC: per arm, the outer bindings that die at its start.
             let arm_bodies: Vec<&Expr> = cases.iter().map(|a| &a.body).collect();
-            let arm_names: Vec<&[String]> = cases.iter().map(|a| a.bindings.as_slice()).collect();
-            let arm_drops = rc_branch_drops(&arm_bodies, &arm_names);
+            let arm_drops = rc_branch_drops(&arm_bodies);
 
             // Handle Option, Result, and Variant types
             match &expr_ty {
@@ -2463,24 +2462,13 @@ impl CodegenEnv {
     }
 }
 
-/// RC: for each of the alternative bodies of an `if` or a `match` (with the names
-/// each one binds), the bindings live before the branch point that die at the
-/// start of that body, sorted.
-fn rc_branch_drops(bodies: &[&Expr], binds: &[&[String]]) -> Vec<Vec<String>> {
+/// RC: for each of the alternative bodies of an `if` or a `match`, the bindings live
+/// before the branch point that die at the start of that body, sorted.
+fn rc_branch_drops(bodies: &[&Expr]) -> Vec<Vec<String>> {
     if !rc_on() {
         return vec![Vec::new(); bodies.len()];
     }
-    let outer: Vec<HashSet<String>> = bodies
-        .iter()
-        .zip(binds)
-        .map(|(b, names)| {
-            let mut live = rc_live_in(b);
-            for n in *names {
-                live.remove(n);
-            }
-            live
-        })
-        .collect();
+    let outer: Vec<HashSet<String>> = bodies.iter().map(|b| rc_live_outside(b)).collect();
     let all: HashSet<String> = outer.iter().flatten().cloned().collect();
     outer
         .iter()
