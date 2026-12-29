@@ -358,12 +358,12 @@ pub(crate) fn linear_uses(
                     match m {
                         Multiplicity::Lin if c != 1 => bail!(
                             "match binding '{}' is linear and must be used exactly once (used {} time(s))",
-                            b,
+                            written(b),
                             c
                         ),
                         Multiplicity::Aff if c > 1 => bail!(
                             "match binding '{}' is affine and must be used at most once (used {} time(s))",
-                            b,
+                            written(b),
                             c
                         ),
                         _ => {}

@@ -1440,7 +1440,9 @@ impl<'a> Lowering<'a> {
         for (i, part) in parts.iter().enumerate() {
             let ty = types.get(i).cloned().flatten();
             if let SExpr::Sym(n, _) = part {
-                *env = bind_type(env, n, ty);
+                if n != "_" {
+                    *env = bind_type(env, n, ty);
+                }
                 out.push(part.clone());
             } else {
                 out.push(self.walk_pattern(part, ty.as_deref(), env));

@@ -22,6 +22,7 @@
 //! A record is the runtime's own `aggregate`, its type entered in the package's `$types` on
 //! first use, so constructors, accessors, type checks and `match` are the runtime's.
 
+use super::wisp_read::read_forms;
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -214,7 +215,11 @@ const PURE_BUILTINS: &[&str] = &[
 /// A define's value made only of literals, names and pure builtins and forms over those.
 fn pure(e: &SExpr) -> bool {
     match e {
-        SExpr::Int { .. } | SExpr::Float { .. } | SExpr::Str(..) | SExpr::Sym(..) => true,
+        SExpr::Int { .. }
+        | SExpr::Float { .. }
+        | SExpr::Str(..)
+        | SExpr::Bytes(..)
+        | SExpr::Sym(..) => true,
         SExpr::List(v, _) => match v.first().and_then(sym) {
             Some("quote") => true,
             Some("if" | "begin" | "and" | "or" | "cond") => v[1..].iter().all(|x| match x {
@@ -231,106 +236,6 @@ fn pure(e: &SExpr) -> bool {
         },
         _ => false,
     }
-}
-
-/// Read a Wisp source file into its top-level forms.
-fn read_forms(path: &Path) -> Result<Vec<SExpr>, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let tokens = tokenize(&text);
-    let mut forms = Vec::new();
-    let mut pos = 0;
-    while pos < tokens.len() {
-        let (form, next) = parse_sexpr(&tokens, pos).map_err(|e| {
-            let note = match e.message.as_str() {
-                "unclosed parenthesis" => swallowed_define(&tokens, &e.span),
-                _ => None,
-            };
-            match note {
-                Some(note) => e.with_note(note),
-                None => e,
-            }
-            .format(&text, &path.display().to_string())
-        })?;
-        if next <= pos {
-            return Err(format!("{}: cannot read past token {pos}", path.display()));
-        }
-        forms.push(form);
-        pos = next;
-    }
-    Ok(forms)
-}
-
-/// For the parenthesis at `open`, which is never closed: which form isn't. A `)` missing
-/// from one form in a module leaves the module open; the first define inside a form that
-/// can't hold one shows which form that is. The interpreter's reader says the same
-/// (reader.wisp, find-swallowed).
-fn swallowed_define(tokens: &[Token], open: &Span) -> Option<String> {
-    let kind = |i: usize| tokens.get(i).map(|t| &t.kind);
-    let is_open = |i: usize| matches!(kind(i), Some(TokenKind::LParen));
-    let word = |i: usize| match kind(i) {
-        Some(TokenKind::Symbol(s)) => s.as_str(),
-        _ => "",
-    };
-    // "define f (line 3, column 3)"
-    let words = |i: usize| {
-        let name = word(i + 2 + usize::from(is_open(i + 2)));
-        let space = if name.is_empty() { "" } else { " " };
-        let Span { line, column, .. } = tokens[i].span;
-        format!(
-            "{}{space}{name} (line {line}, column {column})",
-            word(i + 1)
-        )
-    };
-    let start = tokens
-        .iter()
-        .position(|t| (t.span.line, t.span.column) == (open.line, open.column))?;
-    let mut depth = 0;
-    // the open form that a module or a begin holds, and the depth it is at
-    let mut form: Option<(usize, usize)> = None;
-    // the depth of the outermost list that only stands for code: quoted, or a macro's
-    let mut data: Option<usize> = None;
-    for i in start..tokens.len() {
-        match tokens[i].kind {
-            TokenKind::LParen => {
-                let head = word(i + 1);
-                let is_macro = matches!(head, "define-syntax" | "defmacro");
-                let quoted = i > start
-                    && match &tokens[i - 1].kind {
-                        TokenKind::Quasiquote | TokenKind::SyntaxQuote | TokenKind::Quasisyntax => {
-                            true
-                        }
-                        TokenKind::Symbol(s) => s == "'",
-                        _ => false,
-                    };
-                if let (Some((outer, _)), None, false) = (form, data, quoted)
-                    && (is_macro || head == "define")
-                {
-                    let note = || {
-                        format!(
-                            "{} is inside {}, so a ')' is missing between them",
-                            words(i),
-                            words(outer)
-                        )
-                    };
-                    return (outer != start).then(note);
-                }
-                if data.is_none() && (is_macro || quoted || head == "quote") {
-                    data = Some(depth);
-                }
-                if form.is_none() && (quoted || !matches!(head, "module" | "begin")) {
-                    form = Some((i, depth));
-                }
-                depth += 1;
-            }
-            TokenKind::RParen => {
-                depth = depth.checked_sub(1)?;
-                form = form.filter(|(_, at)| depth > *at);
-                data = data.filter(|at| depth > *at);
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 fn sym(e: &SExpr) -> Option<&str> {
@@ -359,9 +264,14 @@ fn let_bindings(e: &SExpr) -> Option<Vec<&[SExpr]>> {
     }
 }
 
-/// Parse a module file: exactly one `(module NAME form ...)`.
-pub(crate) fn read_module(path: &Path, roots: &[PathBuf]) -> Result<WispModule, String> {
-    let forms = read_forms(path)?;
+/// Parse a module file: exactly one `(module NAME form ...)`. `runtime` is runtime.wisp,
+/// which has the reader beside it.
+pub(crate) fn read_module(
+    path: &Path,
+    roots: &[PathBuf],
+    runtime: &Path,
+) -> Result<WispModule, String> {
+    let forms = read_forms(path, runtime)?;
     let [module] = forms.as_slice() else {
         return Err(format!(
             "{}: a compiled file holds one (module ...)",
@@ -498,6 +408,7 @@ pub(crate) type VisibleRecord = (String, String, Fields);
 pub(crate) fn visible_records(
     entry: &WispModule,
     roots: &[PathBuf],
+    runtime: &Path,
 ) -> Result<Vec<VisibleRecord>, String> {
     let mut out: Vec<VisibleRecord> = entry
         .records
@@ -505,7 +416,7 @@ pub(crate) fn visible_records(
         .map(|(n, f)| (entry.name.clone(), n.clone(), f.clone()))
         .collect();
     for r in &entry.requires {
-        let dep = read_module(&r.path, roots)?;
+        let dep = read_module(&r.path, roots, runtime)?;
         for (n, f) in dep.records.iter().filter(|(n, _)| dep.provides.contains(n)) {
             if !out.iter().any(|(_, m, _)| m == n) {
                 out.push((dep.name.clone(), n.clone(), f.clone()));
@@ -532,10 +443,15 @@ fn resolve(from: &Path, rel: &str, roots: &[PathBuf]) -> Result<PathBuf, String>
 }
 
 /// A module and everything it requires, dependencies first, each once.
-pub(crate) fn load_modules(entry: &Path, roots: &[PathBuf]) -> Result<Vec<WispModule>, String> {
+pub(crate) fn load_modules(
+    entry: &Path,
+    roots: &[PathBuf],
+    runtime: &Path,
+) -> Result<Vec<WispModule>, String> {
     fn visit(
         p: &Path,
         roots: &[PathBuf],
+        runtime: &Path,
         seen: &mut BTreeSet<PathBuf>,
         out: &mut Vec<WispModule>,
     ) -> Result<(), String> {
@@ -543,15 +459,15 @@ pub(crate) fn load_modules(entry: &Path, roots: &[PathBuf]) -> Result<Vec<WispMo
         if !seen.insert(key) {
             return Ok(());
         }
-        let m = read_module(p, roots)?;
+        let m = read_module(p, roots, runtime)?;
         for r in m.requires.clone() {
-            visit(&r.path, roots, seen, out)?;
+            visit(&r.path, roots, runtime, seen, out)?;
         }
         out.push(m);
         Ok(())
     }
     let mut out = Vec::new();
-    visit(entry, roots, &mut BTreeSet::new(), &mut out)?;
+    visit(entry, roots, runtime, &mut BTreeSet::new(), &mut out)?;
     Ok(out)
 }
 
@@ -603,6 +519,25 @@ fn granite_string(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// Granite source for a string of any bytes. A Granite literal holds only UTF-8, so each
+/// byte that isn't is added on its own.
+fn granite_bytes(bytes: &[u8]) -> String {
+    let mut parts = Vec::new();
+    for chunk in bytes.utf8_chunks() {
+        parts.push(granite_string(chunk.valid()));
+        parts.extend(
+            chunk
+                .invalid()
+                .iter()
+                .map(|b| format!("(byte->string {b})")),
+        );
+    }
+    parts
+        .into_iter()
+        .reduce(|all, part| format!("(string-append {all} {part})"))
+        .unwrap_or_else(|| "\"\"".into())
 }
 
 /// The runtime function a builtin has of its own (runtime.wisp), when it has one, as the
@@ -682,6 +617,13 @@ const HOST_FILES: [&str; 5] = [
     "host-timer.wisp",
 ];
 
+/// A Granite source file's top-level forms.
+fn read_granite(path: &Path) -> Result<Vec<SExpr>, String> {
+    let name = path.display().to_string();
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{name}: {e}"))?;
+    parse_forms(&tokenize(&text), &CompileContext::new(text, name)).map_err(|e| e.to_string())
+}
+
 /// The records the host files declare (dir-entry, file-metadata): what their verbs answer.
 /// Read from the files themselves, so a package knows them exactly as marshal registers them.
 fn host_records(dir: &Path) -> Result<BTreeMap<String, (&'static str, Fields)>, String> {
@@ -691,7 +633,7 @@ fn host_records(dir: &Path) -> Result<BTreeMap<String, (&'static str, Fields)>, 
         if !path.exists() {
             continue;
         }
-        for form in read_forms(&path)? {
+        for form in read_granite(&path)? {
             let Some(f) = items(&form) else { continue };
             if f.first().and_then(sym) != Some("record") {
                 continue;
@@ -717,23 +659,6 @@ type Fields = Vec<(String, SExpr)>;
 /// name, or entered on first use (marshal then finds it the same way).
 fn host_record_id_fn(name: &str) -> String {
     format!("wisp-host-rec--{}", mangle(name))
-}
-
-/// Whether the Wisp reader reads `s` as a number (the runtime's numeric-token?): a digit or
-/// a dot after an optional sign, or inf, infinity or nan with an f32/f64 suffix. Granite's
-/// tokenizer reads fewer: one like `inff64`, or an unsigned literal out of its type's
-/// range, reaches the emitter as a symbol.
-fn numeric_token(s: &str) -> bool {
-    let rest = s.strip_prefix(['+', '-']).unwrap_or(s);
-    match rest.chars().next() {
-        Some(c) if c.is_ascii_digit() || c == '.' => true,
-        Some(_) => ["f32", "f64"].iter().any(|suffix| {
-            rest.strip_suffix(suffix).is_some_and(|base| {
-                ["inf", "infinity", "nan"].contains(&base.to_ascii_lowercase().as_str())
-            })
-        }),
-        None => false,
-    }
 }
 
 /// A number literal as the runtime value the Wisp reader gives for it: a plain s32 directly,
@@ -770,26 +695,24 @@ fn number_literal(e: &SExpr) -> Option<String> {
             };
             Some(format!("(read-number \"{text}{suffix}\")"))
         }
-        SExpr::Sym(s, _) if numeric_token(s) => {
-            Some(format!("(read-number {})", granite_string(s)))
-        }
         _ => None,
     }
 }
 
 /// The names a `match` pattern binds, in the order they are written, whatever their depth
 /// (patterns.wisp's pattern-names). An error, in the interpreter's words, if it isn't a
-/// pattern: `(case part ...)`, each part a name or a pattern.
+/// pattern: `(case part ...)`, each part a name, `_`, which binds nothing, or a pattern.
 fn pattern_names(pattern: &SExpr, out: &mut Vec<String>) -> Result<(), String> {
-    let name = |e| sym(e).filter(|_| number_literal(e).is_none());
     let parts = items(pattern)
-        .filter(|p| p.first().and_then(name).is_some())
+        .filter(|p| p.first().and_then(sym).is_some())
         .ok_or_else(|| format!("match expects a case pattern: {}", shown(pattern)))?;
     for part in &parts[1..] {
         if items(part).is_some() {
             pattern_names(part, out)?;
-        } else if let Some(n) = name(part) {
-            out.push(n.into());
+        } else if let Some(n) = sym(part) {
+            if n != "_" {
+                out.push(n.into());
+            }
         } else {
             return Err(format!(
                 "match expects a name or a pattern, not {}: {}",
@@ -808,6 +731,7 @@ fn shown(e: &SExpr) -> String {
         SExpr::Int { value, .. } => value.to_string(),
         SExpr::Float { value, .. } => format!("{value:?}"),
         SExpr::Str(s, _) => granite_string(s),
+        SExpr::Bytes(b, _) => granite_string(&String::from_utf8_lossy(b)),
         SExpr::List(v, _) => format!("({})", v.iter().map(shown).collect::<Vec<_>>().join(" ")),
         _ => "a quoted form".into(),
     }
@@ -894,6 +818,17 @@ struct Local {
 const SPECIAL: &[&str] = &[
     "quote", "if", "define", "lambda", "let", "begin", "and", "or", "cond", "match", "ok", "err",
     "list-new",
+];
+
+/// What the reader gives for `x ,x ,@x #'x #`x #,x and #,@x.
+const TEMPLATES: &[&str] = &[
+    "quasiquote",
+    "unquote",
+    "unquote-splice",
+    "syntax",
+    "quasisyntax",
+    "unsyntax",
+    "unsyntax-splice",
 ];
 
 /// The types a record field or `(list-new T)` may name: the interpreter's known-type?,
@@ -1058,6 +993,7 @@ impl Emitter {
             },
             SExpr::Int { value, .. } => format!("(integer {value})"),
             SExpr::Str(s, _) => format!("(text {})", granite_string(s)),
+            SExpr::Bytes(b, _) => format!("(text {})", granite_bytes(b)),
             SExpr::List(v, _) => {
                 let parts: Result<Vec<_>, _> = v.iter().map(Self::quote).collect();
                 format!("(sequence {})", Self::list_of(&parts?))
@@ -1072,6 +1008,7 @@ impl Emitter {
         }
         match e {
             SExpr::Str(s, _) => Ok(format!("(text {})", granite_string(s))),
+            SExpr::Bytes(b, _) => Ok(format!("(text {})", granite_bytes(b))),
             SExpr::Sym(s, _) => self.var(s, locals),
             SExpr::List(v, _) if v.is_empty() => Err("() can't be evaluated".into()),
             SExpr::List(v, _) => self.form(v, locals),
@@ -1163,6 +1100,8 @@ impl Emitter {
                     }
                     Global::Value { .. } => {}
                 }
+            } else if TEMPLATES.contains(&h) {
+                return Err(format!("{h} isn't in the compiled subset"));
             } else {
                 // not a local, not a define: a builtin. One with its own runtime function
                 // is called directly (the interpreter routes its name there too, so the
@@ -1551,7 +1490,7 @@ pub(crate) fn emit_wisp_shared(
     runtime: &Path,
     shared: &[String],
 ) -> Result<String, String> {
-    let modules = load_modules(entry, roots)?;
+    let modules = load_modules(entry, roots, runtime)?;
     let mut em = Emitter {
         globals: BTreeMap::new(),
         imports: BTreeMap::new(),
@@ -1631,7 +1570,7 @@ pub(crate) fn emit_wisp_shared(
         let mut from: BTreeMap<String, (String, String)> = BTreeMap::new();
         let types = type_scope.entry(m.name.clone()).or_default();
         for r in &m.requires {
-            let dep = read_module(&r.path, roots)?;
+            let dep = read_module(&r.path, roots, runtime)?;
             let provides = provided
                 .get(&dep.name)
                 .ok_or_else(|| format!("module dependency cycle: {}", dep.name))?;
@@ -1931,7 +1870,7 @@ pub(crate) fn emit_wisp_shared(
             super::wisp_contract::steps_export_shared(&entry_module.name)
         });
         out.push_str(&super::wisp_contract::start_export(&entry_module.name));
-        let visible = visible_records(entry_module, roots)?;
+        let visible = visible_records(entry_module, roots, runtime)?;
         for line in super::wisp_contract::records_decl(
             &entry_module.name,
             &visible,

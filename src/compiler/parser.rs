@@ -1009,10 +1009,20 @@ pub(crate) fn is_type_symbol(sym: &str) -> bool {
     )
 }
 
-/// Parse a `match` pattern: a name, added to `vars`, or `(case-name part ...)`, each part a
-/// pattern.
-fn parse_pattern(e: &SExpr, vars: &mut Vec<Binding>, ctx: &CompileContext) -> Result<MatchPattern> {
+/// Parse a `match` pattern: a name, added to `vars`, `_`, or `(case-name part ...)`, each
+/// part a pattern. `unnamed` counts the `_`s: each is kept under a name no program can
+/// write, so that a linear value there is still found to be dropped.
+fn parse_pattern(
+    e: &SExpr,
+    vars: &mut Vec<Binding>,
+    unnamed: &mut usize,
+    ctx: &CompileContext,
+) -> Result<MatchPattern> {
     match e {
+        SExpr::Sym(s, _) if s == "_" => {
+            *unnamed += 1;
+            Ok(MatchPattern::Name(format!("_ {unnamed}")))
+        }
         SExpr::Sym(s, span) => {
             let binding = Binding::new(s.clone(), span.scopes.clone());
             let name = binding.mangled_name();
@@ -1025,7 +1035,7 @@ fn parse_pattern(e: &SExpr, vars: &mut Vec<Binding>, ctx: &CompileContext) -> Re
                 name: name.clone(),
                 parts: parts
                     .iter()
-                    .map(|p| parse_pattern(p, vars, ctx))
+                    .map(|p| parse_pattern(p, vars, unnamed, ctx))
                     .collect::<Result<_>>()?,
             }),
             Some((other, _)) => Err(ctx.error("case name must be a symbol", other.span())),
@@ -1071,6 +1081,7 @@ fn parse_bare_expr(
             ty: ty.clone(),
         }),
         SExpr::Str(s, _) => Ok(Expr::StringLiteral(s.clone())),
+        SExpr::Bytes(_, span) => Err(ctx.error("a string literal must be UTF-8", span)),
         SExpr::Sym(s, span) => {
             // Hygienic variable resolution: find bindings with matching name
             // where the binding's scopes are a subset of the reference's scopes
@@ -1480,7 +1491,7 @@ fn parse_bare_expr(
 
                         // Parse pattern: (case-name part ...), each part a name or a pattern
                         let mut next_vars = vars.to_vec();
-                        let pattern = parse_pattern(&case_parts[0], &mut next_vars, ctx)?;
+                        let pattern = parse_pattern(&case_parts[0], &mut next_vars, &mut 0, ctx)?;
                         let MatchPattern::Case {
                             name: case_name,
                             parts,
@@ -1602,15 +1613,8 @@ fn parse_bare_expr(
                         value: Box::new(value),
                     })
                 }
-                // Tuple constructor: (tuple expr1 expr2 ...)
+                // Tuple constructor: (tuple expr ...); (tuple) is the value of `unit`
                 SExpr::Sym(sym, _sym_span) if sym == "tuple" => {
-                    if items.len() < 2 {
-                        return Err(ctx.error_with_note(
-                            "invalid 'tuple' expression",
-                            list_span,
-                            "expected: (tuple value1 value2 ...)",
-                        ));
-                    }
                     let values: Vec<Expr> = items[1..]
                         .iter()
                         .map(|item| parse_expr(item, vars, functions, records, variants, ctx))

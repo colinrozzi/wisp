@@ -122,6 +122,8 @@ embedded in the module to convert arguments and results.
   `check_fn_linearity()`/`linear_uses()` (the substructural checker).
 - `contracts.rs` — `requires`/`ensures`: their operators (`ContractOp`), parsing, typing and
   the purity check. (`wisp_contract.rs` is something else: Wisp's contract-out.)
+- `wisp_read.rs` — reads compiled Wisp by running Wisp's own `reader.wisp`, compiled to wasm
+  (`read-module.wisp`); `wisp_emit.rs` turns those forms into Granite source.
 - `contract_checks.rs` — writes contracts into the typed `Program` as ordinary code, before
   either back-end (`contract_int.wisp`: their integers beyond 64 bits).
 - `codegen.rs` — `generate_wat_pack()` (the one code generator), `generate_pact()`, CGRF/Pack encode+decode glue.
@@ -155,7 +157,7 @@ Generics: `(fn name<T U> (params) ret body)` is a template, monomorphized per co
 Higher-order functions: a parameter typed `fn<arg... -> ret>` takes a function *name*, resolved at compile time — `(map f xs)` specializes to `map--f--T` with `f` inlined (defunctionalization; no runtime closures).
 Imports/Exports: `(import module func ((param type) ...) return-type)`; `(export name)` or `(export (fn ...))`.
 **Variants/records:** `(variant name (case payload...) ...)`, `(record name (field type) ...)`; both may be generic (`(variant Name<T ...> ...)`), monomorphized by name in lowering.
-**Match:** `(match e ((case part...) body) ...)` — exhaustive; a part is a name or a pattern, `((ok (point x y)) body)`; a record is matched as a one-case variant. The first arm that matches is taken, the wildcard `(_)` only when no other does.
+**Match:** `(match e ((case part...) body) ...)` — exhaustive; a part is a name, `_` (binds nothing) or a pattern, `((ok (point x y)) body)`; a record is matched as a one-case variant. The first arm that matches is taken, the wildcard `(_)` only when no other does.
 **Traits/instances:** `(trait Name<T ...> (fn method (params) : ret) ...)` + `(instance Name<Type ...> (fn method ... body) ...)`; resolve at compile time, expected type disambiguates return-typed methods.
 **Deriving:** `(derive Trait Type)` generates an instance at compile time (`Eq` on records and variants).
 **Substructural:** `lin<T>` = used exactly once, `aff<T>` = at most once; checker-only (erases to `T`). A variant case payload may be `lin<T>`/`aff<T>` — type-state (a linear value whose structural type narrows on `match`).
@@ -166,8 +168,8 @@ Imports/Exports: `(import module func ((param type) ...) return-type)`; `(export
 **WASM ops (explicit, exact-type):** arithmetic `(i32.add a b)`; comparisons `(i32.lt_s a b)` (→ s32 0/1); constants `(i32.const 42)`; conversions `(i64.extend_i32_s x)`; memory `(i32.load addr)`, `(memory.grow pages)`.
 Conditionals: `(if cond then else)` — cond must be s32 or bool. Let: `(let (name value) body)`.
 Casts: `(s32 expr)`, `(f64 expr)`, … Includes: `(include "path.wisp")` (relative to the including file; e.g. `(include "std/num.wisp")`). Comments: `; to end of line`.
-Strings: `"..."` with escapes `\n \t \r \e \0 \" \\` and `\xHH`. The compiler keeps literals as UTF-8 text, so `\x80`–`\xFF` become the two-byte UTF-8 encoding of U+0080–U+00FF, not one raw byte (the Wisp reader gives one raw byte).
-Raw strings: `#"..."#` is everything up to the first `"#`, exactly, with no escapes; `##"..."##` (any number of `#`, the same at both ends) for text that contains `"#`. Compiled Wisp is read by Granite's tokenizer, so both languages have them (`raw_string` in `tokenizer.rs`, `raw-hashes` in Wisp's `reader.wisp`).
+Strings: `"..."` with escapes `\n \t \r \e \0 \" \\` and `\xHH`. The compiler keeps literals as UTF-8 text, so `\x80`–`\xFF` become the two-byte UTF-8 encoding of U+0080–U+00FF, not one raw byte (the Wisp reader gives one raw byte). Any other escape, and an unclosed string, is an error.
+Raw strings: `#"..."#` is everything up to the first `"#`, exactly, with no escapes; `##"..."##` (any number of `#`, the same at both ends) for text that contains `"#`. Both languages have them (`raw_string` in `tokenizer.rs`, `raw-hashes` in Wisp's `reader.wisp`).
 
 ### Type system notes
 - Numeric literal defaults: integers `s32`, floats `f64`. Suffixes: `42s64`, `3.14f32`, `5u8`/`5u16`/`5u32`/`5u64` (range-checked). `true`/`false` are `bool`.
@@ -180,6 +182,7 @@ Raw strings: `#"..."#` is everything up to the first `"#`, exactly, with no esca
 `wisp/interpreter/` is a small dynamic Lisp written in Granite (closures + macros +
 runtime eval over a tagged value type; not a full Scheme — see the overview):
 - `reader.wisp` parses S-expressions from a string **at runtime** (what makes it dynamic),
+  and is the one definition of Wisp's syntax: the compiler reads Wisp with it too,
 - `values.wisp` defines the dynamic `(variant value …)` with `closure`/`symbol`/`builtin`/…,
 - `evaluator.wisp` is an environment-based tree-walking `eval`/`apply` with closures.
 

@@ -1,10 +1,14 @@
 //! `theater-repl-mcp`: theater-repl for an agent, as an MCP server on stdin and stdout.
 //!
 //! It is a program on top of the daemon, as the `theater-repl` command is: it speaks the
-//! daemon's protocol ([`transport`]) and holds nothing of its own. Which daemon and which
-//! session come from `theater-repl project`, asked before every call: that command finds
-//! the `.theater-repl.toml` above the current folder and starts the daemon if it isn't
-//! running, so those rules live in one place, and a daemon that went down comes back.
+//! daemon's protocol ([`transport`]). Which project and which session come from
+//! `theater-repl project`, asked before every call: that command finds the
+//! `.theater-repl.toml` above the current folder, so those rules live in one place.
+//!
+//! In a project the daemon is this program's own child ([`Daemon`]), started at the first
+//! call that needs it, and again, with empty sessions, if it has gone down since. It ends
+//! when this program does, which is when the client does, and is shared with no other
+//! server. Where `$THEATER_REPL_PORT` names a daemon, that one is used and none is started.
 //!
 //! MCP over stdio is JSON-RPC 2.0, one message a line. Each request is a task of its own on
 //! one thread, so a long evaluation holds up nothing but the evaluations behind it in the
@@ -15,10 +19,14 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::Mutex;
+use tokio::time::timeout;
 use wisp_interpreter_actor::transport;
 
 const VERSION: &str = env!("THEATER_REPL_VERSION");
@@ -35,12 +43,19 @@ empty). For Claude Code, in the project's folder:
 
   claude mcp add theater-repl -- theater-repl-mcp
 
+It starts the project's daemon (theater-repl serve) as its own child, at the first call, and
+the daemon and its sessions end when it does. Two clients in one folder each have their own:
+the first gets the project's port, where the theater-repl command looks, and the next a free
+one, which the sessions tool gives.
+
 Tools: eval, help, sessions, inspect, reload.
 Options: version, help";
 
 const INSTRUCTIONS: &str = "\
 A live Wisp session (a small Lisp) that runs as a Theater actor and drives the Theater \
-runtime. What eval defines stays for the next eval. Files are read from the project's \
+runtime. What eval defines stays for the next eval, until this server ends: the sessions are \
+its own and end with it, and the next one starts empty, so keep what matters in files. It is \
+a workspace, not a host: anything that has to stay up has to run outside it. Files are read from the project's \
 folder: (require NAME \"path.wisp\") loads a module, and reload re-reads it after an edit. \
 Wisp isn't Scheme: ask help for a name's signature before guessing.";
 
@@ -79,7 +94,7 @@ fn tools() -> Value {
         },
         {
             "name": "sessions",
-            "description": "The sessions running in the project's daemon, and which is the project's own.",
+            "description": "The sessions running in the project's daemon, which is this server's own, and which is the project's own session. Also the daemon's port, for the theater-repl command (theater-repl -p PORT eval SESSION FORM), and its log.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
             "annotations": { "readOnlyHint": true },
         },
@@ -144,8 +159,13 @@ async fn main() -> Result<()> {
                 });
                 while running.try_join_next().is_some() {}
             }
-            // The client is done asking: answer what it asked, then end.
-            while running.join_next().await.is_some() {}
+            // The client is done asking: answer what it asked, then end, or at once if
+            // nobody is left to read the answers.
+            let answered = async { while running.join_next().await.is_some() {} };
+            tokio::select! {
+                _ = answered => {}
+                _ = client_gone() => {}
+            }
             Ok(())
         })
         .await
@@ -157,11 +177,114 @@ fn reply(message: &Value) {
     let _ = writeln!(stdout, "{message}").and_then(|()| stdout.flush());
 }
 
-/// The daemon and session a call means, from `theater-repl project`.
+/// Return once nothing reads our stdout: the client crashed, or was killed.
+async fn client_gone() {
+    loop {
+        let mut stdout = libc::pollfd {
+            fd: libc::STDOUT_FILENO,
+            // Also asked for because macOS reports a hangup only along with an event.
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        // SAFETY: one pollfd, which outlives the call; it returns at once.
+        let ready = unsafe { libc::poll(&mut stdout, 1, 0) };
+        if ready > 0 && stdout.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// How long a daemon may take to start, and to say that it is there.
+const ANSWER_LIMIT: Duration = Duration::from_secs(60);
+
+/// How long a daemon may take to go down before it is killed.
+const DOWN_LIMIT: Duration = Duration::from_secs(10);
+
+/// The project's daemon, our child.
+struct Daemon {
+    child: Child,
+    /// Nothing is written here. The daemon ends when this closes, which the system does
+    /// however this program ends.
+    life: ChildStdin,
+    dir: String,
+    port: u16,
+    log: String,
+}
+
+impl Daemon {
+    async fn start(dir: &str) -> Result<Self> {
+        let program = theater_repl();
+        let mut child = Command::new(&program)
+            .args(["serve", "--owned"])
+            .current_dir(dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("running {}", program.display()))?;
+        // If this returns early, `life` closes and the daemon goes down.
+        let life = child.stdin.take().context("the daemon has no stdin")?;
+        let stdout = child.stdout.take().context("the daemon has no stdout")?;
+        let line = timeout(ANSWER_LIMIT, BufReader::new(stdout).lines().next_line())
+            .await
+            .context("the project's daemon did not start in time")??;
+        let Some(line) = line else {
+            let status = child.wait().await?;
+            bail!(
+                "the project's daemon did not start ({status}): is {} as new as theater-repl-mcp \
+                 ({VERSION})?",
+                program.display()
+            );
+        };
+        let said: Value = serde_json::from_str(&line)
+            .with_context(|| format!("the daemon gave no JSON: {line}"))?;
+        if let Some(error) = said["error"].as_str() {
+            bail!("the project's daemon did not start: {error}");
+        }
+        Ok(Self {
+            child,
+            life,
+            dir: dir.to_string(),
+            port: said["port"]
+                .as_u64()
+                .and_then(|port| port.try_into().ok())
+                .context("the daemon gave no port")?,
+            log: said["log"].as_str().unwrap_or("").to_string(),
+        })
+    }
+
+    /// Whether it still runs. One that is going down closes the connection unanswered.
+    async fn answers(&mut self) -> Result<bool> {
+        if self.child.try_wait()?.is_some() {
+            return Ok(false);
+        }
+        let request = transport::request(self.port, json!({ "op": "project" }));
+        let answer = timeout(ANSWER_LIMIT, request).await.with_context(|| {
+            format!(
+                "the project's daemon doesn't answer on port {} (log: {})",
+                self.port, self.log
+            )
+        })?;
+        Ok(matches!(answer, Ok((true, dir)) if dir == self.dir))
+    }
+
+    /// Wait until it is gone, and its port free.
+    async fn end(mut self) -> Result<()> {
+        drop(self.life);
+        if timeout(DOWN_LIMIT, self.child.wait()).await.is_err() {
+            self.child.kill().await?;
+        }
+        Ok(())
+    }
+}
+
+/// The daemon and session a call means.
 struct Project {
     /// None when a port was given outright, or there is no project file.
     dir: Option<String>,
     port: u16,
+    /// The log of the daemon, when it is ours.
+    log: Option<String>,
     session: Option<String>,
 }
 
@@ -194,9 +317,36 @@ impl<E: Into<anyhow::Error>> From<E> for Failure {
 struct Server {
     /// Held while a session evaluates for us, by the name the calls give it.
     turns: RefCell<HashMap<Option<String>, Arc<Mutex<()>>>>,
+    /// The project's daemon, once a call has needed it.
+    daemon: Mutex<Option<Daemon>>,
 }
 
 impl Server {
+    /// Which daemon and session this folder means. In a project the daemon is ours, and
+    /// runs once this returns.
+    async fn project(&self) -> Result<Project> {
+        let mut project = project().await?;
+        let Some(dir) = &project.dir else {
+            return Ok(project);
+        };
+        let mut ours = self.daemon.lock().await;
+        let running = match ours.as_mut() {
+            Some(daemon) => daemon.dir == *dir && daemon.answers().await?,
+            None => false,
+        };
+        if !running {
+            if let Some(old) = ours.take() {
+                old.end().await?;
+            }
+            *ours = Some(Daemon::start(dir).await?);
+        }
+        if let Some(daemon) = ours.as_ref() {
+            project.port = daemon.port;
+            project.log = Some(daemon.log.clone());
+        }
+        Ok(project)
+    }
+
     /// The answer to one line of input; None for a notification.
     async fn answer(&self, line: &str) -> Option<Value> {
         let error = |id: Value, code: i32, message: String| {
@@ -281,9 +431,9 @@ impl Server {
                 let module = arguments.get("module").map(String::as_str);
                 self.help(given, name, module).await
             }
-            "sessions" => sessions().await,
+            "sessions" => sessions(&self.project().await?).await,
             "inspect" => {
-                let project = project().await?;
+                let project = self.project().await?;
                 let session = find_session(&project, given).await?;
                 let request = json!({ "op": "inspect", "id": session.id });
                 let (ok, report) = ask(&project, request).await?;
@@ -305,7 +455,7 @@ impl Server {
             .clone();
         // The lock is fair, and tasks first run in the order they were spawned.
         let _turn = turn.lock().await;
-        let project = project().await?;
+        let project = self.project().await?;
         let session = find_session(&project, given).await?;
         let request = json!({ "op": "eval", "id": session.id, "form": code, "data": true });
         let answer = transport::ask(project.port, request).await?;
@@ -443,12 +593,12 @@ fn theater_repl() -> PathBuf {
         .unwrap_or_else(|| "theater-repl".into())
 }
 
-/// Which daemon and session this folder means; its daemon runs once this returns.
+/// What `theater-repl project` says this folder means, whether or not a daemon runs.
 async fn project() -> Result<Project> {
     let program = theater_repl();
-    let out = tokio::process::Command::new(&program)
+    let out = Command::new(&program)
         .arg("project")
-        .stdin(std::process::Stdio::null())
+        .stdin(Stdio::null())
         .output()
         .await
         .with_context(|| format!("running {}", program.display()))?;
@@ -464,6 +614,7 @@ async fn project() -> Result<Project> {
             .as_u64()
             .and_then(|port| port.try_into().ok())
             .context("theater-repl project gave no port")?,
+        log: None,
         session: answer["session"].as_str().map(String::from),
     })
 }
@@ -501,8 +652,7 @@ async fn find_session(project: &Project, given: Option<String>) -> Result<Sessio
     }
 }
 
-async fn sessions() -> Result<Value, Failure> {
-    let project = project().await?;
+async fn sessions(project: &Project) -> Result<Value, Failure> {
     let answer = transport::ask(project.port, json!({ "op": "list", "data": true })).await?;
     let text = answer["text"].as_str().unwrap_or("");
     if answer["ok"] != true {
@@ -513,6 +663,9 @@ async fn sessions() -> Result<Value, Failure> {
         "port": project.port,
         "default": project.session,
     });
+    if let Some(log) = &project.log {
+        out["log"] = json!(log);
+    }
     // An older daemon gives only its table.
     match answer.get("data") {
         Some(sessions) => out["sessions"] = sessions.clone(),

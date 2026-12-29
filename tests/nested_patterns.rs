@@ -461,3 +461,55 @@ fn linear_values_stay_linear_inside() {
         "'_' covers (ok (tagged _ (open _))), which holds a linear value",
     );
 }
+
+/// `_` takes anything and binds nothing, in a flat pattern too, so a pattern can have
+/// several (in Wisp: tests/interpreter.rs, test_interpreter_match_wildcards).
+#[test]
+fn an_underscore_binds_nothing() {
+    let pair = "(pair (point 1 2) (point 3 4))";
+    for (ty, body, args, want) in [
+        ("point", "(match v ((point _ _) 1))", "(point 1 2)", 1),
+        ("point", "(match v ((point _ y) y))", "(point 1 2)", 2),
+        ("shape", "(match v ((pair _ _) 1) ((_) 0))", pair, 1),
+        (
+            "shape",
+            "(match v ((pair (point _ b) (point c _)) (i32.add (i32.mul b 10) c)) ((_) 0))",
+            pair,
+            23,
+        ),
+        // a `_` from outside is still that one
+        (
+            "shape",
+            "(let (_ 5) (match v ((pair _ (point _ _)) _) ((_) 0)))",
+            pair,
+            5,
+        ),
+        // a counted value it takes is let go
+        (
+            "option<named>",
+            "(match v ((some (named _ _ (point x _))) x) ((none) 0))",
+            "(some named (named 1s64 (string-append \"a\" \"b\") (point 8 9)))",
+            8,
+        ),
+    ] {
+        assert_eq!(run(&over(ty, body, &[args])), want, "{body}");
+    }
+    refused(
+        &over("option<s32>", "(match v ((some _) _) ((none) 0))", &[]),
+        "_",
+    );
+    // it can't drop a linear value
+    for pattern in ["(tagged i _)", "(tagged i (open _))"] {
+        let source = format!(
+            "(variant conn (open lin<s32>) (closed))
+(record tagged (id s32) (c conn))
+(fn f ((v tagged)) s32 (match v ({pattern} i) ((tagged i (closed)) 0)))
+(export (fn test-func () s32 0))"
+        );
+        refused(&source, "match binding '_' is linear");
+    }
+    let flat = "(variant conn (open lin<s32>) (closed))
+(fn f ((c conn)) s32 (match c ((open _) 1) ((closed) 0)))
+(export (fn test-func () s32 0))";
+    refused(flat, "match binding '_' is linear");
+}

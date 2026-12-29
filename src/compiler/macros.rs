@@ -1419,6 +1419,7 @@ pub(crate) fn add_scope_to_sexpr(sexpr: &SExpr, scope: ScopeId) -> SExpr {
             span: span.with_scope(scope),
         },
         SExpr::Str(s, span) => SExpr::Str(s.clone(), span.with_scope(scope)),
+        SExpr::Bytes(b, span) => SExpr::Bytes(b.clone(), span.with_scope(scope)),
         SExpr::List(items, span) => SExpr::List(
             items.iter().map(|i| add_scope_to_sexpr(i, scope)).collect(),
             span.with_scope(scope),
@@ -1545,6 +1546,7 @@ pub(crate) fn eval_quasiquote(
             span: add_scope_to_span(float_span, macro_scope),
         },
         SExpr::Str(s, str_span) => SExpr::Str(s.clone(), add_scope_to_span(str_span, macro_scope)),
+        SExpr::Bytes(b, span) => SExpr::Bytes(b.clone(), add_scope_to_span(span, macro_scope)),
         // New syntax forms - pass through with scope
         SExpr::SyntaxQuote(inner, sq_span) => SExpr::SyntaxQuote(
             Box::new(eval_quasiquote(inner, subs, span, macro_scope)),

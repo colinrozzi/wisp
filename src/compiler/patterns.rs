@@ -9,7 +9,8 @@ use std::fmt;
 // Wisp's are the same (wisp/interpreter/patterns.wisp), but it finds at run time what is
 // refused here: a pattern that can't match, or a value no arm is for.
 
-/// A part of a `match` pattern: a name, which binds what is there, or a pattern it has to
+/// A part of a `match` pattern: a name, which binds what is there (`_` binds nothing: it is
+/// kept as a name no program can write, see `parse_pattern`), or a pattern it has to
 /// match.
 #[derive(Debug, Clone)]
 pub enum MatchPattern {
@@ -30,8 +31,11 @@ impl MatchPattern {
     }
 }
 
-/// A name as it was written, without the scopes a macro's has.
-fn written(name: &str) -> &str {
+/// A name as it was written, without the scopes a macro's has or the number a `_` has.
+pub(crate) fn written(name: &str) -> &str {
+    if name.starts_with("_ ") {
+        return "_";
+    }
     name.split("__hyg").next().unwrap_or(name)
 }
 

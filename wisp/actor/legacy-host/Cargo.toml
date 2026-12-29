@@ -54,7 +54,8 @@ tokio = { version = "1", features = ["full"] }
 pack = { package = "packr", version = "=0.25.3" }
 wasmparser = "0.219"
 sha2 = "0.10"
-# setsid for the daemon a project starts (src/project.rs); tests/daemon.rs uses prlimit
+# dup2 and poll for a daemon that belongs to the MCP server (src/owner.rs, src/bin);
+# tests/daemon.rs uses prlimit
 libc = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
