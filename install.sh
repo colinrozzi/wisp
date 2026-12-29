@@ -11,7 +11,7 @@
 # Downloads a prebuilt, self-contained `theater-repl` into ~/.local/bin (or
 # $THEATER_REPL_BIN), for Linux x86_64 or macOS (Apple silicon or Intel). The binary
 # carries its own actor + Theater runtime, so nothing else is needed: in a folder with a
-# `.theater-repl.toml` (it may be empty), `theater-repl eval '(+ 1 2)'` starts its daemon.
+# `.theater-repl.toml` (it may be empty), `theater-repl serve` runs its daemon.
 #
 # Releases are kept side by side as theater-repl-vX.Y.Z, and `theater-repl` is a symlink
 # to the one in use, swapped in one rename. Rolling back is installing an older version:
@@ -190,7 +190,11 @@ done. usage:
   cd my-project
   touch .theater-repl.toml                 # makes the folder a project; empty is enough
 
-  $BIN eval - <<'LISP'             # starts the project's daemon if it isn't running
+  $BIN serve                       # the project's daemon, for as long as this terminal
+
+then, in another terminal, in the same folder:
+
+  $BIN eval - <<'LISP'
 (define greet (lambda (who) (string-append "hi " who)))
 (greet "theater")
 LISP

@@ -1523,6 +1523,7 @@ fn a_bundle_runs_one_copy_of_a_modules_state() {
         let embedded = granite::compiler::wisp_embedded(
             &src.join(format!("use-{name}.wisp")),
             std::slice::from_ref(&src),
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../interpreter/runtime.wisp"),
         )
         .unwrap();
         let m = embedded.iter().find(|e| e.name == name).unwrap();

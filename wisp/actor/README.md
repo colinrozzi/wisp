@@ -24,11 +24,18 @@ or macOS on Apple silicon or Intel) — it carries its own actor + Theater runti
 curl -fsSL https://raw.githubusercontent.com/colinrozzi/wisp/main/install.sh | sh
 ```
 
-Then make a folder a project, once, and evaluate in it:
+Then make a folder a project, once, and run its daemon in a terminal:
 
 ```sh
 cd my-project
 touch .theater-repl.toml             # an empty one is enough
+theater-repl serve                   # runs here until Ctrl-C, or the terminal closes
+```
+
+and evaluate in it from another:
+
+```sh
+cd my-project
 theater-repl eval - <<'LISP'
 (define double (lambda (x) (* x 2)))
 (double 21)
@@ -39,8 +46,9 @@ theater-repl eval '(help)'           # catalog of Theater host verbs
 theater-repl down                    # stop the project's daemon, and its sessions
 ```
 
-There is nothing to start, and nothing to remember between commands: no port, no session
-id, no variables. The form goes on **stdin**, which the shell leaves untouched, or in one
+There is nothing to remember between commands: no port, no session id, no variables. (An
+agent needs no `serve` either: [its MCP server](#for-an-agent-the-mcp-server) runs the
+daemon.) The form goes on **stdin**, which the shell leaves untouched, or in one
 quoted argument.
 
 ### Projects
@@ -58,11 +66,14 @@ session = "main"             # the session a command uses when it names none
 root = "."                   # what sessions read and write; the project folder by default
 ```
 
-- **The daemon starts itself** on the first command in the project (any but `down`), and
-  runs until `theater-repl down`, or until the project is gone. It outlives the shell that
-  started it, and logs to `~/.local/state/theater-repl/PORT.log` (`$XDG_STATE_HOME`).
-  `theater-repl serve` runs it in the foreground instead.
-- **It stops when its project is gone:** the folder was deleted or moved, or the file was
+- **A daemon belongs to whoever started it, and ends with it:** the terminal that runs
+  `theater-repl serve`, or [an agent's MCP server](#for-an-agent-the-mcp-server). Its
+  sessions end too, and the next daemon starts with none. The REPL is a workspace, not a
+  host: what has to stay up runs outside it (under
+  [keeper](https://github.com/colinrozzi/keeper), for now). `theater-repl down` stops a
+  daemon sooner.
+- **No other command starts one.** Where none is running, it says so and how to start one.
+- **It also stops when its project is gone:** the folder was deleted or moved, or the file was
   taken out of it. The daemon looks every few seconds, stops as `down` would, ending its
   sessions, and says why in its log. So a deleted worktree leaves no daemon behind.
 - **The project's session** is made when a command needs it and it isn't there, which the
@@ -90,8 +101,8 @@ root = "."                   # what sessions read and write; the project folder 
 
 `theater-repl-mcp` gives an agent the REPL as tools, with no shell, quoting or ports. It is a
 separate program on top of the daemon, as the CLI is, and uses the project above: started in
-the project's folder or below it, it finds `.theater-repl.toml`, starts the daemon if it
-isn't running, and evaluates in the project's session. Install it beside `theater-repl`:
+the project's folder or below it, it finds `.theater-repl.toml`, starts the project's daemon
+as its own child, and evaluates in the project's session. Install it beside `theater-repl`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/colinrozzi/wisp/main/install.sh | sh -s -- --mcp
@@ -113,7 +124,7 @@ project's folder.
 | --- | --- | --- |
 | `eval` | `code`, `session?` | `value` (a string as its text, anything else as printed) and `type`, or an `error` |
 | `help` | `name?`, `module?`, `session?` | one name: its `signature`, `arguments` with their types, what it `returns` and the `module` that provides it. No name: every host verb and builtin, or one module's |
-| `sessions` | | the daemon's sessions, the project's folder and its `default` session |
+| `sessions` | | the daemon's sessions, its `port` and its `log`, the project's folder and its `default` session |
 | `inspect` | `session?` | the text of `theater-repl inspect`, also while the session is busy |
 | `reload` | `module`, `session?` | `(reload module)`: the names it no longer provides |
 
@@ -126,21 +137,41 @@ form that failed starts), and the `function` and `module` it happened in:
   "session": "main" }
 ```
 
+- **The daemon lives as long as the MCP server,** which is as long as the client: Claude Code
+  ends it with the session. It starts at the first call that needs it. However the server
+  ends (its input closes, it is killed, the client crashes), the daemon goes down within a
+  few seconds, busy or not, and with it the sessions and the processes they started. Keep in
+  files what the next one should have. After a `theater-repl down`, the next call starts a
+  new daemon.
+- **Two clients in one folder each have a daemon** and sessions of their own. The first gets
+  the project's port, so `theater-repl eval` in the folder reaches its sessions. The next
+  finds that port taken, by the first or by a `theater-repl serve`, and takes a free one: its
+  `sessions` tool gives the port, for `theater-repl -p PORT eval main '(+ 1 2)'`. Each logs
+  to a file named after its port, `~/.local/state/theater-repl/PORT.log` (`$XDG_STATE_HOME`),
+  and nothing else is kept outside the project. What they do share is the folder: they read
+  and write the same files, and each starts the `[[service]]`s the project file lists. Only
+  the first gets the `[inspect]` port.
 - **`new_session: true`** in an answer means the project's session was made for that call, so
   nothing from before is defined. Another session has to exist already
   (`theater-repl new NAME`).
 - **Calls to one session take turns,** in the order they came; the rest don't wait for them.
-- **Outside a project,** `$THEATER_REPL_PORT` names a daemon, and each call its session.
+- **`$THEATER_REPL_PORT` names a daemon outright,** and then the server starts none, uses no
+  project file, and each call names its session.
 
 ### Without a project
 
 `theater-repl serve` runs a **daemon**: a long-running Theater runtime that holds
 **sessions**. Each session is a persistent live image — bindings, closures, types,
 macros, and any actors you spawn survive between commands, because the daemon keeps
-the session alive. You create sessions and talk to them by id:
+the session alive, for as long as it runs itself. You create sessions and talk to them by id:
 
 ```sh
-theater-repl serve &                 # daemon on 127.0.0.1:7777 (holds sessions)
+theater-repl serve                   # daemon on 127.0.0.1:7777 (holds sessions)
+```
+
+It runs in the foreground, and ends with its terminal. From another one:
+
+```sh
 id=$(theater-repl new)               # create a session, capture its id
 theater-repl eval $id '(define double (lambda (x) (i32.mul x (i32.const 2))))'
 theater-repl eval $id '(double (i32.const 21))'        # => 42  (same live image)

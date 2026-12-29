@@ -257,6 +257,9 @@ mod tests {
         (r###"##"a "# b"## c"###, r##""a \"# b" c"##),
         ("###\"\"## \"\"###", "\"\\\"## \\\"\""),
         (r###"#"é — "ü""#"###, r#""é — \"ü\"""#),
+        // Escapes, and a string over two lines.
+        (r#""\x41\x7e\n""#, r#""A~\n""#),
+        ("\"a\nb\"", r#""a\nb""#),
         // It ends at the first `"#`, and what follows is the next form.
         (r###"(#"a"#b #"c"##"d"#)"###, r#"("a" b "c" "d")"#),
         // Every other `#` is what it was.
@@ -341,6 +344,16 @@ mod tests {
             5,
         ),
         ("(f x))", "unexpected closing parenthesis", 1, 6),
+        (r#"(f "a\qb")"#, "unknown string escape", 1, 6),
+        (r#""\xg1""#, "\\x escape needs two hex digits", 1, 2),
+        (r#""a\x4""#, "\\x escape needs two hex digits", 1, 3),
+        (r#""\x""#, "\\x escape needs two hex digits", 1, 2),
+        (
+            "(f\n  \"a\nb)",
+            "unterminated string: the one that opens here is never closed",
+            2,
+            3,
+        ),
         (
             "(f\n  #\"a\nb)",
             "unterminated raw string: no '\"#' closes the one that opens here",

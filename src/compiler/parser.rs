@@ -1046,6 +1046,7 @@ fn parse_bare_expr(
             ty: ty.clone(),
         }),
         SExpr::Str(s, _) => Ok(Expr::StringLiteral(s.clone())),
+        SExpr::Bytes(_, span) => Err(ctx.error("a string literal must be UTF-8", span)),
         SExpr::Sym(s, span) => {
             // Hygienic variable resolution: find bindings with matching name
             // where the binding's scopes are a subset of the reference's scopes

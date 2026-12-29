@@ -33,6 +33,8 @@ Usage is in [wisp/actor/README.md](../../wisp/actor/README.md#bundled-packages).
 - **An unsuffixed number literal** takes a constructor field's type, `(ticket "c0ffee" 2)`
   for a `u32`, only as the argument itself. Interpreted, it also does inside an `if`, `let` or
   `begin`, and in `list-push`. Compiled, write the suffix there: `2u32`.
+- **A module is read by the session's own reader** (`wisp_read.rs` runs `reader.wisp`, compiled),
+  so it means the same compiled and is refused with the same errors (t-d6e518).
 - **Forms the emitter compiles** are listed at the top of `wisp_emit.rs`. Any other form
   is refused by name.
 - **Not built:** macros. A module that declares one, or requires one from a module that
