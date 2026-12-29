@@ -169,7 +169,7 @@ mod tests {
         }
     }
 
-    /// Source, and the same forms written without `<>`. Both readers are held to these.
+    /// Source, and the same forms written without `<>` or raw strings. Both readers are held to these.
     const READS: &[(&str, &str)] = &[
         // Type arguments.
         ("list<T>", "(list T)"),
@@ -249,6 +249,18 @@ mod tests {
         ("`(xs list<,t>)", "`(xs (list ,t))"),
         ("`tuple<,a ,@rest>", "`(tuple ,a ,@rest)"),
         ("`(fn f<,t> () ,t 1)", "`(fn f () ,t (where ,t) 1)"),
+        // Raw strings: exactly the text between the quotes.
+        (r###"#""#"###, r#""""#),
+        (r###"(f #"name = "x""# y)"###, r#"(f "name = \"x\"" y)"#),
+        (r###"#"C:\new \"q\" \"#"###, r#""C:\\new \\\"q\\\" \\""#),
+        ("#\"one\n  (two ; three\n\"#", r#""one\n  (two ; three\n""#),
+        (r###"##"a "# b"## c"###, r##""a \"# b" c"##),
+        ("###\"\"## \"\"###", "\"\\\"## \\\"\""),
+        (r###"#"é — "ü""#"###, r#""é — \"ü\"""#),
+        // It ends at the first `"#`, and what follows is the next form.
+        (r###"(#"a"#b #"c"##"d"#)"###, r#"("a" b "c" "d")"#),
+        // Every other `#` is what it was.
+        ("(#a ## #<b>)", "(#a ## #<b>)"),
     ];
 
     const COMMA: &str = "type arguments are separated by spaces, not commas";
@@ -329,6 +341,18 @@ mod tests {
             5,
         ),
         ("(f x))", "unexpected closing parenthesis", 1, 6),
+        (
+            "(f\n  #\"a\nb)",
+            "unterminated raw string: no '\"#' closes the one that opens here",
+            2,
+            3,
+        ),
+        (
+            "##\"a\"#",
+            "unterminated raw string: no '\"##' closes the one that opens here",
+            1,
+            1,
+        ),
     ];
 
     #[test]

@@ -122,6 +122,24 @@ bytes back as escapes (`"\e[0m"`, `"\x01"`), so printed strings read back
 unchanged. `\xHH` can make bytes that are not valid UTF-8; `string->bytes`
 shows them exactly.
 
+Text full of quotes or backslashes (TOML, HTML, JSON, Wisp) goes in a raw string,
+`#"..."#`. It is everything between `#"` and the first `"#`, exactly: quotes, backslashes and
+newlines, with no escapes.
+
+```lisp
+(spawn-actor #"inline:
+name = "greeter"
+version = "0.1.0"
+package = "built-in"
+[[handler]]
+type = "runtime"
+"#)
+```
+
+For text that itself contains `"#`, open and close with more `#`, as many at both ends:
+`##"<a href="#top">"##`. A raw string is an ordinary string once read, so it prints as one
+(`#"a "b""#` prints `"a \"b\""`), and it is read the same in compiled Wisp.
+
 Use an `s64` suffix for an explicit wide integer; the printer preserves that suffix.
 Unsuffixed integers default to s32 and must fit its range. A literal can instead
 adopt s64, f32, or f64 from a typed return, parameter, field, annotated let, cast, or instruction

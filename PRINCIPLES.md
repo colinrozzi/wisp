@@ -144,6 +144,28 @@ type arguments; any other `<` is part of a symbol.
 *Decided 2026-12-25 ([docs/proposals/TYPE-SYNTAX.md](docs/proposals/TYPE-SYNTAX.md), #222; ticket
 t-0d8c29).*
 
+## Text in another language is written as it is
+
+`#"..."#` is a raw string: everything up to the first `"#`, exactly, with no escapes. Text that
+contains `"#` takes more `#`, as many at both ends: `##"..."##`.
+
+**Why:** "we are always fighting it" (Colin, 2026-12-28, ticket t-898007): a session that embeds
+a TOML manifest, an HTML page or JSON had to escape every quote. The other forms weighed were
+already taken: TOML uses triple quotes, and a backtick is quasiquote.
+
+These parts were decided in building it (ticket t-898007):
+
+- **The number of `#` is the writer's choice,** so no text is impossible to hold, and none
+  needs an escape.
+- **Only reading changes.** It is an ordinary string from there on, and prints as one.
+- **Granite has them too.** Its tokenizer is what reads compiled Wisp, and source means the
+  same interpreted and compiled. One table of tests holds both readers to it.
+- **No interpolation.** It would need an escape of its own, and then the text isn't exact.
+
+**So:** embed another language in a raw string, not by escaping it.
+
+*The form: proposed by the coordinator and agreed by Colin, 2026-12-28 (ticket t-898007).*
+
 ## Granite programs can be proved
 
 Granite is built so that its programs can be formally verified: contracts checked at run

@@ -58,6 +58,20 @@ fn check_reports_both_kinds_and_fails_only_on_errors() {
 }
 
 #[test]
+fn check_reads_raw_strings() {
+    let dir = work(
+        "raw",
+        &[
+            ("page.wisp", b"(define page #\"<p id=\"a\">\\ (\n\"#)\n"),
+            ("open.wisp", b"(define a 1)\n(define b #\"c\")\n"),
+        ],
+    );
+    assert_eq!(check(&dir, &["page.wisp"]), (0, String::new()));
+    let error = "open.wisp: error: line 2, column 11: unterminated raw string: no '\"#' closes the one that opens here (in the form at line 2, column 1)\n";
+    assert_eq!(check(&dir, &["open.wisp"]), (1, error.into()));
+}
+
+#[test]
 fn check_walks_directories_and_goes_on_past_an_unreadable_file() {
     let dir = work(
         "dirs",

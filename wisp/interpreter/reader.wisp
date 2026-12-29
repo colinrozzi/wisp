@@ -102,6 +102,36 @@
           (read-string src (i32.add pos 1)
             (string-append acc (substring src pos (i32.add pos 1)))))))))
 
+; ---- raw strings: #"..."# ----
+; Everything up to the first `"#`, with no escapes. More `#`, as many at both ends, are for
+; text that contains that. Granite's tokenizer (src/compiler/tokenizer.rs), which reads
+; compiled Wisp, has the same rule.
+
+(fn skip-hashes ((src string) (pos s32)) s32
+  (if (i32.ge_s pos (string-len src)) pos
+    (if (i32.eq (string-ref src pos) 35) (skip-hashes src (i32.add pos 1)) pos)))
+
+; How many `#` open the raw string at pos, or 0 if none starts there.
+(fn raw-hashes ((src string) (pos s32)) s32
+  (let (quote (skip-hashes src pos))
+    (if (if (i32.lt_s quote (string-len src)) (i32.eq (string-ref src quote) 34) 0) (i32.sub quote pos) 0)))
+
+; The `"` that closes a raw string opened with that many `#`, looking from pos, or -1.
+(fn raw-close ((src string) (pos s32) (hashes s32)) s32
+  (if (i32.ge_s pos (string-len src)) -1
+    (if (i32.eq (string-ref src pos) 34)
+      (let (after (skip-hashes src (i32.add pos 1)))
+        (if (i32.gt_s (i32.sub after pos) hashes) pos (raw-close src after hashes)))
+      (raw-close src (i32.add pos 1) hashes))))
+
+(fn read-raw-string ((src string) (pos s32) (hashes s32)) read-result
+  (let (start (i32.add pos (i32.add hashes 1)))
+    (let (close (raw-close src start hashes))
+      (if (i32.lt_s close 0)
+        (read-result (failure (string-append "unterminated raw string: no '\""
+          (string-append (substring src pos (i32.add pos hashes)) "' closes the one that opens here"))) pos)
+        (read-result (text (substring src start close)) (i32.add close (i32.add hashes 1)))))))
+
 ; The items of a list, up to its `)`. `typed` is where the name of a (fn name<T> ...)
 ; starts, or -1.
 (fn read-list ((src string) (pos s32) (items (list value)) (depth s32) (typed s32)) read-result
@@ -145,7 +175,9 @@
                         (if (if (i32.lt_s (i32.add start 1) (string-len src)) (i32.eq (string-ref src (i32.add start 1)) 64) 0)
                           (read-prefix src (i32.add start 2) depth in-type "unquote-splice")
                           (read-prefix src (i32.add start 1) depth in-type "unquote"))
-                        (read-name src start (atom-end src start start in-type) depth in-type)))))))))))))
+                        (let (hashes (raw-hashes src start))
+                          (if hashes (read-raw-string src start hashes)
+                            (read-name src start (atom-end src start start in-type) depth in-type)))))))))))))))
 
 ; ---- types: <> ----
 ; list<T> reads as (list T), fn<T -> U> as (-> T U), and (fn name<T> ...) puts T in the
@@ -320,7 +352,7 @@
                   (enter-form src next depth form outer (if (i32.lt_s data 0) depth data))
                   (find-swallowed src next depth form outer data)))
               (if (i32.eq c 40) (enter-form src at depth form outer data)
-                (let (end (atom-end src at at 0))
+                (let (end (if (raw-hashes src at) (read-result.next (read-raw-string src at (raw-hashes src at))) (atom-end src at at 0)))
                   (find-swallowed src (if (i32.eq end at) (i32.add at 1) end) depth form outer data))))))))))
 
 ; The form whose `(` is at `at`.

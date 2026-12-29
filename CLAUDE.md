@@ -165,6 +165,7 @@ Imports/Exports: `(import module func ((param type) ...) return-type)`; `(export
 Conditionals: `(if cond then else)` — cond must be s32 or bool. Let: `(let (name value) body)`.
 Casts: `(s32 expr)`, `(f64 expr)`, … Includes: `(include "path.wisp")` (relative to the including file; e.g. `(include "std/num.wisp")`). Comments: `; to end of line`.
 Strings: `"..."` with escapes `\n \t \r \e \0 \" \\` and `\xHH`. The compiler keeps literals as UTF-8 text, so `\x80`–`\xFF` become the two-byte UTF-8 encoding of U+0080–U+00FF, not one raw byte (the Wisp reader gives one raw byte).
+Raw strings: `#"..."#` is everything up to the first `"#`, exactly, with no escapes; `##"..."##` (any number of `#`, the same at both ends) for text that contains `"#`. Compiled Wisp is read by Granite's tokenizer, so both languages have them (`raw_string` in `tokenizer.rs`, `raw-hashes` in Wisp's `reader.wisp`).
 
 ### Type system notes
 - Numeric literal defaults: integers `s32`, floats `f64`. Suffixes: `42s64`, `3.14f32`, `5u8`/`5u16`/`5u32`/`5u64` (range-checked). `true`/`false` are `bool`.
