@@ -103,8 +103,8 @@ available as expressions:
 Granite supports:
 
 - Numeric types (`s32`, `s64`, `f32`, `f64`, `u8`, `u16`, `u32`, `u64`), `bool`,
-  strings, lists, tuples, records, variants, options, and results. See
-  [Numbers and bool](#numbers-and-bool).
+  strings, lists, tuples, `unit` (its value is `(tuple)`), records, variants, options, and
+  results. See [Numbers and bool](#numbers-and-bool).
 - Lexical bindings, conditionals, pattern matching, recursion, memory operations,
   globals, and function imports/exports.
 - `defmacro`, hygienic `syntax-rules`, and procedural `syntax-case` macros.
@@ -112,6 +112,8 @@ Granite supports:
 - Contracts on functions, `(requires ...)` and `(ensures (r) ...)`, checked at run time
   but not proved yet ([the plan](docs/proposals/VERIFICATION.md)). See
   [Contracts](#contracts).
+- Typed Theater actors: [docs/TYPED-ACTOR.md](docs/TYPED-ACTOR.md) is a small one, from
+  source to a running actor.
 - `(include "relative/path.wisp")` for source inclusion. The numeric standard
   library in `std/num.wisp` supplies operators such as `+` through traits.
 

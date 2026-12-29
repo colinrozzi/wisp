@@ -206,3 +206,27 @@ fn test_cli_contracts() {
     let err = run_err(&[&format!("{checked}.wasm"), "half", "5"]);
     assert!(err.contains(ensures), "{err}");
 }
+
+/// `(tuple)` is the value of the type `unit`: a function that has nothing to give but
+/// success, such as a Theater actor's init, answers `(ok unit string (tuple))`.
+#[test]
+fn test_cli_unit_value() {
+    let source = r#"
+(fn check ((n s32)) result<unit string>
+  (if n (ok unit string (tuple)) (err unit string "zero")))
+(fn nothing () unit (tuple))
+(export (fn main () string
+  (begin (nothing)
+    (match (check 1) ((err why) why) ((ok _) "done")))))
+(export check)
+(export nothing)
+"#;
+    let wasm = compile("unit-value", source);
+    assert_eq!(run_ok(&[&wasm, "main"]), "done");
+    assert_eq!(run_ok(&[&wasm, "check", "1"]), "(ok ())");
+    assert_eq!(run_ok(&[&wasm, "check", "0"]), "(err \"zero\")");
+    assert_eq!(run_ok(&[&wasm, "nothing"]), "()");
+    let out = granite(&["eval", &wasm.replace(".wasm", ".wisp")]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("done"));
+}
