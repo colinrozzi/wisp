@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::{Duration, Instant};
 
 const REPL: &str = env!("CARGO_BIN_EXE_theater-repl");
 const MCP: &str = env!("CARGO_BIN_EXE_theater-repl-mcp");
@@ -30,22 +31,89 @@ fn command(program: &str, home: &Path, dir: &Path) -> Command {
     command
 }
 
+/// A home with a folder in it, a project unless `file` is None.
+fn home(name: &str, file: Option<&str>) -> PathBuf {
+    let home = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/mcp-test")
+        .join(format!("{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(home.join("app/src")).unwrap();
+    let home = std::fs::canonicalize(home).unwrap();
+    if let Some(file) = file {
+        std::fs::write(home.join("app/.theater-repl.toml"), file).unwrap();
+    }
+    home
+}
+
+/// The running processes: (pid, parent's pid). One that has ended and waits to be reaped
+/// isn't running.
+fn processes() -> Vec<(u32, u32)> {
+    let out = Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid=,stat="])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let pid = words.next()?.parse().ok()?;
+            let parent = words.next()?.parse().ok()?;
+            (!words.next()?.starts_with('Z')).then_some((pid, parent))
+        })
+        .collect()
+}
+
+/// The one child of the MCP server `pid`: its daemon.
+fn daemon_of(pid: u32) -> u32 {
+    let children: Vec<u32> = processes()
+        .iter()
+        .filter(|(_, parent)| *parent == pid)
+        .map(|(child, _)| *child)
+        .collect();
+    assert_eq!(children.len(), 1, "the children of {pid}: {children:?}");
+    children[0]
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn eventually(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !done() {
+        assert!(started.elapsed() < limit, "not in {limit:?}: {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The process ends within a few seconds.
+fn ends(what: &str, pid: u32) {
+    eventually(&format!("{what} ends"), Duration::from_secs(8), || {
+        processes().iter().all(|(running, _)| *running != pid)
+    });
+}
+
 impl Server {
     fn new(name: &str, file: Option<&str>) -> Self {
         Self::with(name, file, &[])
     }
 
     fn with(name: &str, file: Option<&str>, variables: &[(&str, &str)]) -> Self {
-        let home = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("target/mcp-test")
-            .join(format!("{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(home.join("app/src")).unwrap();
-        let home = std::fs::canonicalize(home).unwrap();
+        let home = home(name, file);
+        Self::start_in(home, variables)
+    }
+
+    /// Another client in the same folder.
+    fn beside(&self) -> Self {
+        Self::start_in(self.home.clone(), &[])
+    }
+
+    fn start_in(home: PathBuf, variables: &[(&str, &str)]) -> Self {
         let dir = home.join("app");
-        if let Some(file) = file {
-            std::fs::write(dir.join(".theater-repl.toml"), file).unwrap();
-        }
         // From a folder below the project's, as it is found by walking up.
         let mut child = command(MCP, &home, &dir.join("src"))
             .envs(variables.iter().copied())
@@ -146,11 +214,9 @@ fn result(answer: &Value) -> (bool, Value) {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        self.stdin.take();
+        // Its daemon ends with it.
+        let _ = self.child.kill();
         let _ = self.child.wait();
-        if self.dir.join(".theater-repl.toml").exists() {
-            let _ = self.cli(&["down"]);
-        }
     }
 }
 
@@ -406,6 +472,7 @@ fn a_daemon_that_stopped_is_started_again() {
 #[test]
 fn a_busy_session_does_not_block_the_server() {
     let mut server = Server::new("busy", Some(""));
+    server.ok("eval", json!({ "code": "1" }));
     assert!(server.cli(&["new", "other"]).status.success());
     server.ok(
         "eval",
@@ -490,11 +557,7 @@ fn the_protocol() {
 /// Outside a project there's nothing to go by, and the error says how to make one.
 #[test]
 fn outside_a_project() {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = free_port();
     let mut server = Server::with("outside", None, &[("THEATER_REPL_PORT", &port.to_string())]);
     let error = server.fails("eval", json!({ "code": "1" }));
     let message = error["message"].as_str().unwrap();
@@ -521,4 +584,150 @@ fn a_daemon_that_cannot_start_says_why() {
     );
     server.write(".theater-repl.toml", "");
     assert_eq!(server.ok("eval", json!({ "code": "1" }))["value"], "1");
+}
+
+const SPIN: &str = "(define (spin n) (if (= n 0) 0 (spin (- n 1))))";
+
+/// The daemon is the MCP server's child, and ends with it (ticket t-8b5473).
+#[test]
+fn the_daemon_ends_when_the_input_does() {
+    let mut server = Server::new("closes", Some(""));
+    server.ok("eval", json!({ "code": "1" }));
+    let daemon = daemon_of(server.child.id());
+    server.stdin.take();
+    ends("the server", server.child.id());
+    ends("the daemon", daemon);
+    assert!(server.child.wait().unwrap().success());
+}
+
+#[test]
+fn the_daemon_ends_when_the_server_is_killed() {
+    let mut server = Server::new("killed", Some(""));
+    server.ok("eval", json!({ "code": SPIN }));
+    let daemon = daemon_of(server.child.id());
+    // A busy session doesn't keep it.
+    server.start(
+        "tools/call",
+        json!({ "name": "eval", "arguments": { "code": "(spin 100000000)" } }),
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    server.child.kill().unwrap();
+    server.child.wait().unwrap();
+    ends("the daemon", daemon);
+}
+
+/// The client, with no chance to say goodbye, while the server works for it. This one is
+/// a process of its own: this test binary, running only `a_client_that_waits`.
+#[test]
+fn both_end_when_the_client_crashes() {
+    let home = home("crash", Some(""));
+    let mut client = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_client_that_waits", "--ignored", "--nocapture"])
+        .env("MCP_TEST_HOME", &home)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let busy = home.join("busy");
+    eventually("the client is busy", Duration::from_secs(120), || {
+        busy.exists()
+    });
+    let pids = std::fs::read_to_string(&busy).unwrap();
+    let (server, daemon) = pids.split_once(' ').unwrap();
+    client.kill().unwrap();
+    client.wait().unwrap();
+    ends("the server", server.parse().unwrap());
+    ends("the daemon", daemon.parse().unwrap());
+}
+
+#[test]
+#[ignore = "the client that both_end_when_the_client_crashes kills"]
+fn a_client_that_waits() {
+    let Some(home) = std::env::var_os("MCP_TEST_HOME") else {
+        return;
+    };
+    let mut server = Server::start_in(home.into(), &[]);
+    server.ok("eval", json!({ "code": SPIN }));
+    let pids = format!("{} {}", server.child.id(), daemon_of(server.child.id()));
+    server.start(
+        "tools/call",
+        json!({ "name": "eval", "arguments": { "code": "(spin 100000000)" } }),
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    // Whole when it is there.
+    std::fs::write(server.home.join("pids"), pids).unwrap();
+    std::fs::rename(server.home.join("pids"), server.home.join("busy")).unwrap();
+    std::thread::sleep(Duration::from_secs(120));
+}
+
+/// Two clients in one folder: each its own daemon, port, log and sessions.
+#[test]
+fn two_servers_in_one_folder_are_apart() {
+    let mut one = Server::new("two", Some(&format!("[inspect]\nport = {}\n", free_port())));
+    one.ok("eval", json!({ "code": "(define mine 1)" }));
+    let mut two = one.beside();
+    assert_eq!(
+        two.ok("eval", json!({ "code": "(define mine 2)" }))["new_session"],
+        true
+    );
+    for (server, mine) in [(&mut one, "1"), (&mut two, "2")] {
+        assert_eq!(
+            server.ok("eval", json!({ "code": "(+ mine 0)" }))["value"],
+            mine
+        );
+    }
+    let (at_one, at_two) = (one.ok("sessions", json!({})), two.ok("sessions", json!({})));
+    assert_ne!(at_one["port"], at_two["port"]);
+    for at in [&at_one, &at_two] {
+        assert_eq!(at["sessions"].as_array().unwrap().len(), 1);
+        let log = std::fs::read_to_string(at["log"].as_str().unwrap()).unwrap();
+        let port = format!("daemon on 127.0.0.1:{}", at["port"]);
+        assert_eq!(log.matches("daemon on").count(), 1, "{log}");
+        assert!(log.contains(&port), "{log}");
+    }
+
+    // The first has the project's port, where the CLI looks. The other's is named.
+    let at = |port: &Value, args: &[&str]| {
+        let port = port.to_string();
+        let mut all = vec!["-p", &port];
+        all.extend(args);
+        let out = one.cli(&all);
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let out = one.cli(&["eval", "(+ mine 0)"]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1");
+    assert_eq!(at(&at_two["port"], &["eval", "main", "(+ mine 0)"]), "2");
+
+    // One ends, with its daemon, and the other is as it was.
+    let daemon = daemon_of(one.child.id());
+    drop(one);
+    ends("the first daemon", daemon);
+    assert_eq!(
+        two.ok("eval", json!({ "code": "(+ mine 0)" }))["value"],
+        "2"
+    );
+}
+
+/// The daemon in a terminal is the terminal's: a client starts its own beside it.
+#[test]
+fn a_daemon_in_a_terminal_is_left_alone() {
+    let home = home("terminal", Some(""));
+    let dir = home.join("app");
+    let mut serve = command(REPL, &home, &dir)
+        .arg("serve")
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    eventually("serve answers", Duration::from_secs(60), || {
+        let list = command(REPL, &home, &dir).arg("list").output().unwrap();
+        list.status.success()
+    });
+    let mut server = Server::start_in(home, &[]);
+    server.ok("eval", json!({ "code": "(define n 1)" }));
+    let out = server.cli(&["eval", "(+ n 0)"]);
+    assert!(!out.status.success(), "the terminal's daemon has n");
+    drop(server);
+    let running = serve.try_wait().unwrap().is_none();
+    serve.kill().unwrap();
+    serve.wait().unwrap();
+    assert!(running, "the terminal's daemon ended with the server");
 }

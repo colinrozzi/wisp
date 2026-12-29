@@ -36,14 +36,41 @@ a key it signs with, says who may call it.
 
 *Colin, 2026-12-27 (ticket t-175359).*
 
+## The REPL is a workspace, not a host
+
+"the repl is a workspace, not a host, anything that has to stay up has to be outside of the
+workspace, keeper for now but maybe just a more long-standing runtime in the future". Of the
+daemon an agent uses: "I think it should be owned by its claude process, and its lifetime
+would be the claude processes lifetime".
+
+**So:** every daemon has an owner and ends with it: the terminal that runs `theater-repl
+serve`, or the MCP server that started it as its child. Nothing detaches one. A new daemon
+starts with empty sessions: there is no start file, and nothing that rebuilds a session, for
+now.
+
+*Colin, 2026-12-28 (ticket t-8b5473).*
+
+How it is done comes from the ticket, and the reasons from building it (ticket t-8b5473):
+
+- **A pipe carries the owner's life.** The daemon ends when its stdin does, which the system
+  sees to however the owner ends, on Linux and macOS alike. A signal needs an owner that
+  lives to send it, and `prctl` is only Linux's.
+- **Each MCP server has its own daemon,** also where one already runs in the folder. Sharing
+  the first one's would end the second's sessions with the first. The first gets the
+  project's port, and the next a free one.
+- **A command without a daemon says so** and starts none: it ends at once, so it can't be an
+  owner.
+- **Going down is bounded,** at 3 seconds (decided in building). A session in a long evaluation doesn't keep a
+  daemon whose owner is gone.
+
 ## The folder says which REPL
 
 An agent's shell forgets everything between calls, so a port, a session id and a config
 held in variables are set again on every call, and a typo talks to the wrong daemon. The
 project folder carries them, the way it does for git and cargo.
 
-**So:** in a folder with a `.theater-repl.toml`, a command needs no variables, flags or
-setup: `theater-repl eval -` is enough. Without the file, nothing changes.
+**So:** in a folder with a `.theater-repl.toml` whose daemon runs, a command needs no
+variables, flags or setup: `theater-repl eval -` is enough. Without the file, nothing changes.
 
 *Colin, 2026-12-27 (ticket t-50cd6a).*
 
@@ -58,8 +85,8 @@ These parts were decided in building it (ticket t-50cd6a):
 - **Only the project's own session is made on demand.** Another name nobody made is an
   error, so a typo isn't a new, empty session.
 - **A project's daemon ends with its project.** Once the `.theater-repl.toml` is gone, no
-  command finds the daemon from the folder, so it stops itself: an agent's worktree is
-  deleted without a `down`. A daemon named by its port belongs to no folder, and stays.
+  command finds the daemon from the folder, so it stops itself, whether or not its owner is
+  still there. A daemon named by its port belongs to no folder, and stays.
   (Decided in building, ticket t-bf961c.)
 
 ## An agent uses the REPL through MCP, on top of the daemon
@@ -79,7 +106,7 @@ These parts were decided in building it (ticket t-9f6d6928f362):
   signatures come from the session, so `(help "NAME")` answers the same at the REPL, and no
   client has to parse printed values.
 - **The project's rules stay in `theater-repl`.** The server asks `theater-repl project` before
-  each call which daemon and session it means, so there is one reader of the project file.
+  each call which project and session it means, so there is one reader of the project file.
 
 ## The REPL and a file mean the same thing
 
