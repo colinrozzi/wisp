@@ -3,6 +3,8 @@
 ; unbound name, so its error is where the help belongs. Only a name found nowhere gets
 ; here, so defining or requiring one of these names is unaffected.
 
+(include "cond.wisp")
+
 (fn unbound-symbol ((name string)) value
   (let (hint (name-hint name))
     (failure (string-append "unbound symbol: "

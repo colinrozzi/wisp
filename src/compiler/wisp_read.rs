@@ -26,6 +26,16 @@ pub(crate) fn read_forms(path: &Path, runtime: &Path) -> std::result::Result<Vec
     }
 }
 
+/// Refuse `name`, which no module defines, unless it is one of the runtime's own functions:
+/// the session's own answer, from the code it looks names up with (`runtime` as in
+/// [`read_forms`]).
+pub(crate) fn check_builtin(name: &str, runtime: &Path) -> std::result::Result<(), String> {
+    let why = reader(&runtime.with_file_name("read-module.wisp"))
+        .and_then(|reader| reader.unknown_name(name))
+        .map_err(|e| format!("{name}: the Wisp reader failed: {e:#}"))?;
+    if why.is_empty() { Ok(()) } else { Err(why) }
+}
+
 /// The compiled reader, built from `source` the first time this process needs it.
 fn reader(source: &Path) -> Result<Arc<SourceReader>> {
     static READERS: Mutex<BTreeMap<PathBuf, Arc<SourceReader>>> = Mutex::new(BTreeMap::new());

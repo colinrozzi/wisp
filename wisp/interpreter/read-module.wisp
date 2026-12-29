@@ -1,8 +1,11 @@
 ; The session's reader as a package of its own, which the compiler reads compiled Wisp with
 ; (src/compiler/wisp_read.rs): `read-source` gives a source text's forms, or why it can't be
-; read. So what Wisp's syntax is, is written once, in reader.wisp.
+; read. So what Wisp's syntax is, is written once, in reader.wisp. `unknown-name` does the same
+; for the names it has.
 (include "reader.wisp")
 (include "runtime.wisp")
+(include "host-names.wisp")
+(include "hints.wisp")
 
 ; A form as the compiler takes it. A number has its type's name, "" for an integer literal
 ; with no suffix; a string is its bytes, which needn't be UTF-8.
@@ -42,3 +45,12 @@
     (value-case forms
       ((failure message) (err (list form) unreadable (unreadable (global.get $failure-line) (global.get $failure-column) message)))
       (else (ok (list form) unreadable (to-forms (items-of forms) 0 (list-new form))))))))
+
+; Why compiled code can't use NAME, which no module defines: "" if it is one of the
+; runtime's own functions, and otherwise the session's error for a name it doesn't have.
+(export (fn unknown-name ((name string)) string
+  (if (runtime-builtin? name) ""
+    (if (host-builtin? name) (string-append name " isn't in the compiled subset")
+      (value-case (unbound-symbol name)
+        ((failure why) why)
+        (else ""))))))
