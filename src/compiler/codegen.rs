@@ -46,6 +46,36 @@ fn emit_failure_functions(out: &mut String) {
     }
 }
 
+/// Emit an expression whose value is stored: in a local, a field, an argument. A unit
+/// expression leaves nothing on the stack, but its slot is an i32 like any tuple's, so it
+/// gets a 0, which nothing reads through. A load of a unit is undone by `emit_unit_drop`.
+#[allow(clippy::too_many_arguments)]
+fn gen_slot(
+    expr: &Expr,
+    out: &mut String,
+    indent: usize,
+    env: &mut CodegenEnv,
+    signatures: &HashMap<String, Signature>,
+    globals: &HashMap<String, (Type, bool)>,
+    records: &HashMap<String, RecordDef>,
+    variants: &HashMap<String, VariantDef>,
+) -> Type {
+    let ty = gen_expr(
+        expr, out, indent, env, signatures, globals, records, variants, false,
+    );
+    if is_unit_type(&ty) {
+        out.push_str(&format!("{}i32.const 0\n", " ".repeat(indent)));
+    }
+    ty
+}
+
+/// Take back the slot just loaded if it is a unit's, which leaves nothing on the stack.
+fn emit_unit_drop(out: &mut String, pad: &str, ty: &Type) {
+    if is_unit_type(ty) {
+        out.push_str(&format!("{pad}drop\n"));
+    }
+}
+
 // Expression emission threads distinct lexical and type environments recursively.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gen_expr(
@@ -152,6 +182,7 @@ pub(crate) fn gen_expr(
             if rc_on() && is_counted(&ty) && !moved && !borrowed {
                 emit_dup(out, &pad);
             }
+            emit_unit_drop(out, &pad, &ty);
             ty
         }
         Expr::Call { name, args } => {
@@ -167,8 +198,8 @@ pub(crate) fn gen_expr(
                 let later: Vec<&Expr> = args[i + 1..].iter().collect();
                 let read =
                     to_borrowed && rc_borrow_arg(arg, &later, Some(name), &|n| env.is_borrowed(n));
-                let ty = gen_expr(
-                    arg, out, indent, env, signatures, globals, records, variants, false,
+                let ty = gen_slot(
+                    arg, out, indent, env, signatures, globals, records, variants,
                 );
                 if to_borrowed && !read && is_counted(&ty) {
                     let l = env.declare_local(Type::S32);
@@ -250,20 +281,16 @@ pub(crate) fn gen_expr(
             // RC: a field or element of something that outlives the body binds a
             // borrowed reference: no dup now, no drop later (rc_borrowed_let).
             let borrow_let = rc_borrowed_let(value, body, &|n| env.is_borrowed(n));
-            let value_ty = gen_expr(
-                value, out, indent, env, signatures, globals, records, variants, false,
+            let value_ty = gen_slot(
+                value, out, indent, env, signatures, globals, records, variants,
             );
-            // Only save to local if value type is not unit (unit leaves nothing on stack)
-            let has_binding = !is_unit_type(&value_ty);
-            if has_binding {
-                let idx = env.declare_local(value_ty.clone());
-                out.push_str(&format!("{}local.set {}\n", pad, idx));
-                env.push_binding(name.clone(), idx);
-                if borrow_let {
-                    env.mark_borrowed(idx);
-                } else if rc_on() && is_counted(&value_ty) && !rc_live_in(body).contains(name) {
-                    emit_drop_local(out, &pad, idx, &value_ty);
-                }
+            let idx = env.declare_local(value_ty.clone());
+            out.push_str(&format!("{}local.set {}\n", pad, idx));
+            env.push_binding(name.clone(), idx);
+            if borrow_let {
+                env.mark_borrowed(idx);
+            } else if rc_on() && is_counted(&value_ty) && !rc_live_in(body).contains(name) {
+                emit_drop_local(out, &pad, idx, &value_ty);
             }
             let body_ty = gen_expr(
                 body,
@@ -276,9 +303,7 @@ pub(crate) fn gen_expr(
                 variants,
                 is_tail && !keeps_alive,
             );
-            if has_binding {
-                env.pop_binding();
-            }
+            env.pop_binding();
             if keeps_alive {
                 rc_pop_addr_frame(out, &pad);
             }
@@ -388,14 +413,15 @@ pub(crate) fn gen_expr(
             } else if rc_on() && is_counted(ty) && !rc_take_borrow(expr_node) {
                 emit_dup(out, &pad);
             }
+            emit_unit_drop(out, &pad, ty);
             ty.clone()
         }
         Expr::GlobalSet { name, value } => {
             // Global.set consumes the value, so we save it to a local first
             // and restore it after to return the value for composability
             rc_mark_take(name, value);
-            let value_ty = gen_expr(
-                value, out, indent, env, signatures, globals, records, variants, false,
+            let value_ty = gen_slot(
+                value, out, indent, env, signatures, globals, records, variants,
             );
             let value_local = env.declare_local(value_ty.clone());
             out.push_str(&format!("{}local.set {}\n", pad, value_local));
@@ -414,6 +440,7 @@ pub(crate) fn gen_expr(
             if counted {
                 emit_dup(out, &pad);
             }
+            emit_unit_drop(out, &pad, &value_ty);
             value_ty
         }
         Expr::RecordConstruct {
@@ -445,8 +472,8 @@ pub(crate) fn gen_expr(
                 }
 
                 // Evaluate the field expression
-                gen_expr(
-                    field_expr, out, indent, env, signatures, globals, records, variants, false,
+                gen_slot(
+                    field_expr, out, indent, env, signatures, globals, records, variants,
                 );
 
                 // Store based on field type
@@ -544,6 +571,7 @@ pub(crate) fn gen_expr(
             if let Some(l) = rec_local {
                 emit_drop_local(out, &pad, l, &Type::Record(record_name.clone()));
             }
+            emit_unit_drop(out, &pad, &field_def.ty);
             field_def.ty.clone()
         }
         Expr::VariantConstruct {
@@ -582,7 +610,7 @@ pub(crate) fn gen_expr(
                 out.push_str(&format!("{}i32.add\n", pad));
 
                 // Evaluate the payload expression
-                gen_expr(
+                gen_slot(
                     payload_expr,
                     out,
                     indent,
@@ -591,7 +619,6 @@ pub(crate) fn gen_expr(
                     globals,
                     records,
                     variants,
-                    false,
                 );
 
                 // Store based on payload type
@@ -1139,8 +1166,8 @@ pub(crate) fn gen_expr(
             out.push_str(&format!("{}local.get {}\n", pad, ptr_local));
             out.push_str(&format!("{}i32.const 4\n", pad));
             out.push_str(&format!("{}i32.add\n", pad));
-            gen_expr(
-                value, out, indent, env, signatures, globals, records, variants, false,
+            gen_slot(
+                value, out, indent, env, signatures, globals, records, variants,
             );
             let store_instr = match inner_type {
                 Type::S32 => "i32.store",
@@ -1196,8 +1223,8 @@ pub(crate) fn gen_expr(
             out.push_str(&format!("{}local.get {}\n", pad, ptr_local));
             out.push_str(&format!("{}i32.const 4\n", pad));
             out.push_str(&format!("{}i32.add\n", pad));
-            gen_expr(
-                value, out, indent, env, signatures, globals, records, variants, false,
+            gen_slot(
+                value, out, indent, env, signatures, globals, records, variants,
             );
             let store_instr = match ok_type {
                 Type::S32 => "i32.store",
@@ -1235,8 +1262,8 @@ pub(crate) fn gen_expr(
             out.push_str(&format!("{}local.get {}\n", pad, ptr_local));
             out.push_str(&format!("{}i32.const 4\n", pad));
             out.push_str(&format!("{}i32.add\n", pad));
-            gen_expr(
-                value, out, indent, env, signatures, globals, records, variants, false,
+            gen_slot(
+                value, out, indent, env, signatures, globals, records, variants,
             );
             let store_instr = match err_type {
                 Type::S32 => "i32.store",
@@ -1251,14 +1278,16 @@ pub(crate) fn gen_expr(
             out.push_str(&format!("{}local.get {}\n", pad, ptr_local));
             Type::Result(Box::new(ok_type.clone()), Box::new(err_type.clone()))
         }
+        // unit, the empty tuple: nothing on the stack
+        Expr::TupleConstruct { values } if values.is_empty() => Type::Tuple(vec![]),
         // Tuple: evaluate values, allocate, store fields contiguously
         Expr::TupleConstruct { values } => {
             // First evaluate each value into a temp local, collecting types
             let mut value_types = Vec::new();
             let mut value_locals = Vec::new();
             for val in values {
-                let val_ty = gen_expr(
-                    val, out, indent, env, signatures, globals, records, variants, false,
+                let val_ty = gen_slot(
+                    val, out, indent, env, signatures, globals, records, variants,
                 );
                 let tmp_local = env.declare_local(val_ty.clone());
                 out.push_str(&format!("{}local.set {}\n", pad, tmp_local));
@@ -1375,8 +1404,8 @@ pub(crate) fn gen_expr(
 
             // Evaluate both operands before reading or changing the list header.
             // The value expression can itself push into this same list.
-            gen_expr(
-                value, out, indent, env, signatures, globals, records, variants, false,
+            gen_slot(
+                value, out, indent, env, signatures, globals, records, variants,
             );
             let value_local = env.declare_local(elem_type.clone());
             out.push_str(&format!("{}local.set {}\n", pad, value_local));
@@ -1525,8 +1554,8 @@ pub(crate) fn gen_expr(
             );
             let index_local = env.declare_local(Type::S32);
             out.push_str(&format!("{pad}local.set {index_local}\n"));
-            gen_expr(
-                value, out, indent, env, signatures, globals, records, variants, false,
+            gen_slot(
+                value, out, indent, env, signatures, globals, records, variants,
             );
             let value_local = env.declare_local(elem_type.clone());
             out.push_str(&format!("{pad}local.set {value_local}\n"));
@@ -1659,6 +1688,7 @@ pub(crate) fn gen_expr(
                     emit_drop_local(out, &pad, list_local, &list_ty);
                 }
             }
+            emit_unit_drop(out, &pad, &elem_type);
             elem_type
         }
         // List: len - return length

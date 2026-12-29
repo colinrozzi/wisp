@@ -1589,15 +1589,8 @@ fn parse_bare_expr(
                         value: Box::new(value),
                     })
                 }
-                // Tuple constructor: (tuple expr1 expr2 ...)
+                // Tuple constructor: (tuple expr ...); (tuple) is the value of `unit`
                 SExpr::Sym(sym, _sym_span) if sym == "tuple" => {
-                    if items.len() < 2 {
-                        return Err(ctx.error_with_note(
-                            "invalid 'tuple' expression",
-                            list_span,
-                            "expected: (tuple value1 value2 ...)",
-                        ));
-                    }
                     let values: Vec<Expr> = items[1..]
                         .iter()
                         .map(|item| parse_expr(item, vars, functions, records, variants, ctx))
