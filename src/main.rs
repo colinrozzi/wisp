@@ -45,6 +45,10 @@ enum Command {
         /// writes in place (the pre-stage-4 heap).
         #[arg(long = "no-rc")]
         no_rc: bool,
+        /// Which contracts to check at run time: off, requires, or all (requires and
+        /// ensures).
+        #[arg(long, value_name = "LEVEL", default_value = "requires")]
+        contracts: compiler::Contracts,
     },
     /// Evaluate a source file directly with the tree-walking interpreter — no
     /// compile-to-wasm step. Runs the shared front/middle (so the full type system
@@ -57,6 +61,9 @@ enum Command {
         /// Nullary function to evaluate (defaults to `main`).
         #[arg(long, value_name = "NAME", default_value = "main")]
         entry: String,
+        /// Which contracts to check: off, requires, or all (requires and ensures).
+        #[arg(long, value_name = "LEVEL", default_value = "requires")]
+        contracts: compiler::Contracts,
     },
     /// Call a function exported from a compiled package, and print its result.
     Run {
@@ -116,6 +123,7 @@ fn run(cli: Cli) -> Result<()> {
             emit_pact,
             debug_heap,
             no_rc,
+            contracts,
         } => run_compile(
             &source,
             out.as_deref(),
@@ -124,9 +132,14 @@ fn run(cli: Cli) -> Result<()> {
                 pact: emit_pact,
                 debug_heap,
                 rc: !no_rc,
+                contracts,
             },
         )?,
-        Command::Eval { source, entry } => run_eval(&source, &entry)?,
+        Command::Eval {
+            source,
+            entry,
+            contracts,
+        } => run_eval(&source, &entry, contracts)?,
         Command::Run {
             package,
             func,
@@ -187,12 +200,16 @@ impl compiler::Host for StdHost {
     }
 }
 
-fn run_eval(source: &Path, entry: &str) -> Result<()> {
+fn run_eval(source: &Path, entry: &str, contracts: compiler::Contracts) -> Result<()> {
     let src =
         std::fs::read_to_string(source).with_context(|| format!("reading {}", source.display()))?;
     let base_dir = source.parent().unwrap_or_else(|| Path::new("."));
     let mut host = StdHost;
-    let value = compiler::eval_source_entry_with_host(&src, base_dir, entry, &mut host)?;
+    let options = compiler::EvalOptions {
+        file: source.display().to_string(),
+        contracts,
+    };
+    let value = compiler::eval_source_with_options(&src, base_dir, entry, &options, &mut host)?;
     println!("{value}");
     Ok(())
 }
@@ -501,6 +518,18 @@ fn guest_alloc(store: &mut Store<()>, instance: &Instance, size: i32) -> Result<
         .call(store, size)
 }
 
+/// A contract that fails traps in a function whose name says which: say that, not the
+/// backtrace it is found in.
+fn name_contract_failure(trap: wasmtime::Error) -> wasmtime::Error {
+    let frame = trap
+        .downcast_ref::<wasmtime::WasmBacktrace>()
+        .and_then(|trace| trace.frames().first()?.func_name());
+    match frame {
+        Some(name) if name.starts_with(compiler::CONTRACT_FAILED) => anyhow!("{name}"),
+        _ => trap,
+    }
+}
+
 /// Call an export by the Pack ABI: `input` in, its result out.
 fn call_pack(
     store: &mut Store<()>,
@@ -521,6 +550,7 @@ fn call_pack(
             &mut *store,
             (in_ptr, in_bytes.len() as i32, slots, slots + 4),
         )
+        .map_err(name_contract_failure)
         .with_context(|| format!("failed to invoke '{func}'"))?;
     if status != 0 {
         bail!("function '{func}' returned error status {status}");

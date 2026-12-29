@@ -67,7 +67,7 @@ impl Expr {
     }
 
     /// Take the locations off, here and all the way down.
-    fn strip_locations(&mut self) {
+    pub(crate) fn strip_locations(&mut self) {
         while let Expr::At { expr, .. } = self {
             *self = std::mem::replace(&mut **expr, Expr::HeapStats);
         }
@@ -178,7 +178,7 @@ fn check_program(prog: &Program, signatures: &HashMap<String, Signature>) -> Res
 }
 
 /// The names of the functions `e` calls.
-fn collect_called<'a>(e: &'a Expr, called: &mut HashSet<&'a str>) {
+pub(crate) fn collect_called<'a>(e: &'a Expr, called: &mut HashSet<&'a str>) {
     if let Expr::Call { name, .. } = e {
         called.insert(name);
     }
@@ -231,6 +231,7 @@ macro_rules! expr_children {
         | Expr::RecordConstruct { fields: args, .. }
         | Expr::Begin { exprs: args }
         | Expr::Contract { args, .. }
+        | Expr::Internal { args, .. }
         | Expr::TupleConstruct { values: args } => args.$iter().collect(),
         Expr::If {
             cond,
@@ -263,7 +264,7 @@ pub(crate) fn expr_children(e: &Expr) -> Vec<&Expr> {
     expr_children!(e, iter)
 }
 
-fn expr_children_mut(e: &mut Expr) -> Vec<&mut Expr> {
+pub(crate) fn expr_children_mut(e: &mut Expr) -> Vec<&mut Expr> {
     expr_children!(e, iter_mut, mut)
 }
 
@@ -469,7 +470,7 @@ pub(crate) fn validate_cap_names(e: &Expr, capabilities: &HashSet<String>) -> Re
 /// A `_` arm binds nothing, so every case it covers is dropped unused: refuse one that
 /// covers a case whose payload is linear (`(lin T)`, a capability, or a variant holding
 /// one, by `type_mult`), as a named arm that ignores its linear binding is refused.
-fn refuse_wildcard_over_linear(
+pub(crate) fn refuse_wildcard_over_linear(
     cases: &[MatchArm],
     expr_ty: &Type,
     variants: &HashMap<String, VariantDef>,
@@ -1568,6 +1569,13 @@ fn check_bare_expr(
                 bail!("string-to-bytes expects string, got {:?}", str_ty);
             }
             Ok(Type::List(Box::new(Type::U8)))
+        }
+        Expr::Internal { op, args } => {
+            let arg = args
+                .first()
+                .map(|e| check_expr(e, env, signatures, globals, records, variants))
+                .transpose()?;
+            op.result_type(arg)
         }
         Expr::Contract { op, args } => check_contract_op(op, args, &|e, var| match var {
             Some((name, ty)) => {

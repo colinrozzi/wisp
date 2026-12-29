@@ -183,6 +183,73 @@ fn sessions_start_from_a_manifest_and_the_default_can_change() {
     daemon.fails(&["set-default"]);
 }
 
+/// A pack's bytes travel as 64 KiB pieces, the last one what's left: a session cuts a 1.2 MB
+/// file into them and joins them back to the same sha256, at the default step limit (ticket
+/// t-fd7df3). A bad slice or part is an error, and the session carries on.
+#[test]
+fn a_file_is_cut_into_pieces_and_joined_back() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/daemon-test")
+        .join(format!("{}-pieces", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let mut seed: u32 = 2463534242;
+    let file: Vec<u8> = (0..1_200_000)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as u8
+        })
+        .collect();
+    std::fs::write(root.join("pack.bin"), &file).unwrap();
+    let sha = |bytes: &[u8]| {
+        let hex = wisp_interpreter_actor::health::sha256_hex(bytes);
+        format!("ok: {hex}")
+    };
+    let config = root.join("config.toml");
+    std::fs::write(
+        &config,
+        format!("[filesystem]\nroot = {:?}\n", root.display().to_string()),
+    )
+    .unwrap();
+    let daemon = Daemon::start_with(&root, &["--config", config.to_str().unwrap()]);
+    let s = daemon.ok(&["new", "pieces"]);
+    let ask = |source: &str| daemon.run(&["eval", &s, source]);
+    ask("(define pack (match (fs-read \"pack.bin\") ((ok b) b) ((err e) (error e))))");
+    ask("(define cut (lambda (data from out)
+           (let (to (+ from 65536))
+             (if (< to (length data)) (cut data to (list-push out (bytes-slice data from to)))
+               (list-push out (bytes-slice data from (length data)))))))");
+    ask("(define pieces (cut pack 0 (list)))");
+    ask("(define joined (bytes-concat pieces))");
+    assert_eq!(ask("(length pieces)"), "ok: 19");
+    for (n, piece) in file.chunks(65536).enumerate() {
+        assert_eq!(ask(&format!("(sha256 (list-get pieces {n}))")), sha(piece));
+    }
+    assert_eq!(ask("(sha256 joined)"), sha(&file));
+    for (source, expected) in [
+        (
+            "(bytes-slice pack 1200000 1200001)",
+            "bytes-slice bounds out of range",
+        ),
+        (
+            "(bytes-concat (list pack 7))",
+            "bytes-concat expects a list of list<u8>, but item 1 isn't one",
+        ),
+    ] {
+        let answer = ask(source);
+        assert!(answer.contains(expected), "{source}: {answer}");
+    }
+    assert_eq!(ask("(bytes-concat (list))"), "ok: #<list u8 ()>");
+    // Both fit in the smallest step limit there is.
+    ask("(step-limit 1000)");
+    assert_eq!(
+        ask("(length (bytes-concat (cut pack 0 (list))))"),
+        "ok: 1200000"
+    );
+}
+
 /// Packed bytes (what a host byte array decodes to, and what string->bytes
 /// gives) are a (list u8) to every list primitive: each one gives the same
 /// printed answer on them as on the same bytes built as a typed list with
@@ -239,6 +306,11 @@ fn packed_bytes_behave_like_a_typed_list_of_u8() {
         "(list-get X 100000)",
         "(list-push X 9)",
         "(bytes->string X)",
+        "(bytes-slice X 0 (length X))",
+        "(bytes-slice X 0 1)",
+        "(bytes-slice X 1 3)",
+        "(bytes-concat (list X P X))",
+        "(bytes-concat X)",
         "(equal? X X)",
         "(equal? X P)",
         "(equal? X T)",

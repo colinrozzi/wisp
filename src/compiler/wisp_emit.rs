@@ -619,6 +619,8 @@ fn direct_builtin(name: &str) -> Option<String> {
         "substring" => Some("rt-substring".into()),
         "string-append" => Some("rt-string-append".into()),
         "string-index" => Some("apply-string-index".into()),
+        "bytes-slice" => Some("apply-bytes-slice".into()),
+        "bytes-concat" => Some("apply-bytes-concat".into()),
         "list" => Some("rt-list".into()),
         "not" => Some("rt-not".into()),
         "car" => Some("rt-car".into()),

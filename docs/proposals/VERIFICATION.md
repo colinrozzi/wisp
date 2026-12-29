@@ -1,8 +1,8 @@
 # Proposal: how Granite programs get verified
 
 **Status:** proposed, for Colin to read (ticket t-165dd3, the first step of t-db319c).
-Of the plan (§7), item 5 is implemented: `requires` and `ensures` are parsed and
-type-checked. **Nothing checks them at run time yet** (item 6), or proves them.
+Of the plan (§7), items 5 and 6 are implemented: `requires` and `ensures` are type-checked,
+and checked at run time (§2.5). Nothing proves them yet.
 **Related:** [ELABORATION.md](ELABORATION.md), [MEMORY.md](MEMORY.md),
 [TYPE-SYNTAX.md](TYPE-SYNTAX.md) (the `<>` form used below),
 [changes/GENERICS-AND-TRAITS.md](../changes/GENERICS-AND-TRAITS.md).
@@ -319,6 +319,37 @@ Rules:
   calls itself forever would prove anything.
 - A lemma by induction is a recursive lemma, as in Dafny. No tactic language.
 - `spec` and `lemma` are forms of their own, so the parser knows early what to erase.
+
+### 2.5 Checking at run time
+
+As implemented (item 6, `src/compiler/contract_checks.rs`). One pass writes the contracts
+into the typed program as ordinary code, before either back-end, so both check the same
+thing.
+
+- **The switch** is `--contracts off|requires|all`, on `compile` and `eval`. The default is
+  `requires`; `all` adds `ensures`. `GRANITE_CONTRACTS` overrides it, and is the only switch
+  the REPL has. Actor invariants (item 9) aren't there yet; they are to be on by default.
+- **A failure** says `contract failed: requires (> n 0) of 'half', at prog.wisp:2:13`. Eval
+  gives that as its error. Compiled code traps in a function of that name, because a trap has
+  no message but every host prints the names in its backtrace. A condition written by a macro
+  is shown expanded, at the clause that uses the macro.
+- **`requires` runs at the start of the function,** at every call, so its cost is paid on
+  each step of a loop. Tail calls stay tail calls.
+- **`ensures` is checked where a recursion is entered,** not on each call inside it. A
+  function that calls itself, or functions that call each other, count as one recursion. So a
+  loop keeps constant stack, but **a mutually recursive function's `ensures` isn't checked when
+  the call comes from inside its own group.** Calls that contracts make count too, so a
+  contract may use the function it is on: `(ensures (r) (== (f r) r))`. A `requires` that
+  leads back to its own function is likewise checked only from outside.
+- **`int` is exact.** It is held in 64 bits where the types show that it fits, and in a list
+  of limbs where it may not: `(+ a b)` on two `s64`s, say, or a `u64` with anything but
+  another `u64`. In a loop of five million steps, `(<= 0 i n)` cost nothing measurable, and
+  an invariant that needs limbs 0.6 µs a step.
+- **`==` on floats** is numeric, except that a NaN is the same as a NaN: any value is the same
+  as itself.
+- **An index that is an `int`** is out of range if it isn't an `s32`. It doesn't wrap.
+- **`ensures` sees the arguments after the body.** That only matters for a list the body
+  changes with `list-set!` and the like, or any `list-push` under `--no-rc`.
 
 ---
 
@@ -768,7 +799,7 @@ Sizes are relative: S, M, L. None of these has been filed.
 | # | Ticket | Size | Needs |
 |---|---|---|---|
 | 5 | **Parse and type-check `requires` and `ensures`,** with `and or not ==> ==` and bounded `forall`/`exists`. Refuse impure calls. *Done (t-dd394f)* | M | 2 |
-| 6 | **Check them at run time in both back-ends,** with a switch. Failure names the clause and its place. Done when a million-step checked loop doesn't overflow the stack | M | 5 |
+| 6 | **Check them at run time in both back-ends,** with a switch. Failure names the clause and its place. *Done (t-56159e), §2.5* | M | 5 |
 | 7 | Refuse a call whose export `requires` fails, as a badly typed one is refused | S | 6 |
 | 8 | Type invariants on records and variants | S | 6 |
 | 9 | **Actor invariants, checked after each export,** with `establishes` and the one-store-last rule | M | 6 |

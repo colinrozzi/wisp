@@ -207,6 +207,8 @@ wisp (string=? (a string) (b string)) -> s32
 wisp (substring (text string) (from s32) (to s32)) -> string
 wisp (bytes->string (data list<u8>)) -> string
 wisp (string->bytes (text string)) -> list<u8>
+wisp (bytes-slice (data list<u8>) (start s32) (end s32)) -> list<u8>
+wisp (bytes-concat (parts list<list<u8>>)) -> list<u8>
 wisp (string->s32 (text string)) -> option<s32>
 wisp (utf8-length (text string)) -> s32
 wisp (utf8-offset (text string) (index s32)) -> s32
