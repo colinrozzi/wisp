@@ -12,20 +12,6 @@
 ; (from traits.wisp)
 (global $instances (list trait-implementation) mut 0)
 
-; What the builtins have copied since it was last asked, in evaluation steps. Values are
-; immutable, so (list-push xs v) or (cdr xs) copies the list, and a loop that grows one
-; takes time by its square. Each step takes these too, so that the step limit bounds the
-; time a loop takes whatever it does: copying 64 items, or 4096 bytes of a string, takes
-; about as long as a step or less. A smaller copy costs only its own step.
-(global $copy-steps s32 mut 0)
-(fn charge-items ((n s32)) s32
-  (begin (global.set $copy-steps (i32.add (global.get $copy-steps) (i32.div_s n 64))) 0))
-(fn charge-bytes ((n s32)) s32
-  (begin (global.set $copy-steps (i32.add (global.get $copy-steps) (i32.div_s n 4096))) 0))
-(fn take-copy-steps () s32
-  (let (n (global.get $copy-steps))
-    (begin (global.set $copy-steps 0) n)))
-
 ; (from evaluator.wisp)
 (fn apply-builtin ((name string) (args (list value))) value
   (if (string=? name "list") (rt-list args)
@@ -103,7 +89,7 @@
   (if (i32.ne (list-len args) 1) (failure "error expects one argument")
     (value-case (list-get args 0)
       ((text message) (failure message))
-      (else (failure (show (list-get args 0)))))))
+      (else (limited (failure (show (list-get args 0))))))))
 
 ; (error-text e): an error as text. Host verbs give some errors as a string (call) and
 ; some as a variant (spawn-actor, fs-read), which is there to match on; to say what went

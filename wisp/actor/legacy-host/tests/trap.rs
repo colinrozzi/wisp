@@ -5,8 +5,45 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 use wisp_interpreter_actor::{Grants, Runtime, SessionEnded, source::SourceBundle};
 
-/// Runs out of memory in about a second, well inside the step limit: a trap.
-const TRAP: &str = "(define grow (lambda (s) (grow (string-append s s)))) (grow \"xxxxxxxx\")";
+/// Lists nested too deep for the wasm stack to free them: a trap. Too much memory or time
+/// is an error (t-fae8e2), so those don't trap.
+const TRAP: &str = "(define wrap (lambda (x n) (if (= n 0) x (wrap (list x) (- n 1))))) (begin (wrap 1 1000000) 1)";
+
+/// A string that keeps doubling met wasm's memory limit in a second, and took the session
+/// with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn running_out_of_memory_is_an_error_the_session_survives() -> anyhow::Result<()> {
+    let wasm = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../actor.wasm"))?;
+    let runtime = Runtime::new(SourceBundle::default(), Grants::default()).await?;
+    let session = runtime.spawn(wasm).await?;
+    assert_eq!(session.evaluate("(define precious 42)").await?, "42");
+    let grown = session
+        .evaluate("(define grow (lambda (s) (grow (string-append s s)))) (grow \"xxxxxxxx\")")
+        .await?;
+    assert_eq!(
+        grown,
+        "error: evaluation memory limit (256 MiB) (in grow, module main)"
+    );
+    // The same in a handler: its firing records the error.
+    session
+        .evaluate("(define on-tick (lambda (name) (grow name)))")
+        .await?;
+    session.evaluate("(set-interval \"grow\" 50)").await?;
+    let mut events = String::new();
+    for _ in 0..100 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        events = session.evaluate("(events-after 0)").await?;
+        if events.contains("on-tick") {
+            break;
+        }
+    }
+    assert!(
+        events.contains("evaluation memory limit (256 MiB) (in grow, module main)"),
+        "{events}"
+    );
+    assert_eq!(session.evaluate("precious").await?, "42");
+    runtime.shutdown().await
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_trap_ends_the_session_for_every_caller() -> anyhow::Result<()> {

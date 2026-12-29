@@ -159,12 +159,13 @@
 
 ; The end of an evaluation or handler call: RESULT back, after closing the
 ; connections a failed one left open.
-(fn finish-evaluation ((result value)) value
+(fn finish-evaluation ((made value)) value
+ (let (result (within-limits made))
   (let (ids (global.get $evaluation-connections))
     (begin
       (global.set $evaluation-connections (list-new string))
       (if (failed? result) (close-connections ids 0) 0)
-      result)))
+      result))))
 
 ; The string payload of an (ok id) host result, or "".
 (fn ok-id ((result value)) string
@@ -1066,7 +1067,13 @@
     (value-case (list-get args 0)
       ((typed-list elem items) (unmarshal-bytevals items))
       ((sequence items) (unmarshal-bytevals items))
-      ((bytes b) (unmarshal-bytevals (bytes-items b)))
+      ; packed: the blob as it lies
+      ((bytes b)
+        (let (at (i32.add (string-addr b) (i32.const 4)))
+          (if (if (i32.ge_s (bytes-len b) (i32.const 4))
+                (i32.le_u (i32.load at) (i32.sub (bytes-len b) (i32.const 4))) 0)
+            (unmarshal (any-from-addr at))
+            (unmarshal-failed "unmarshal: the length prefix is longer than the bytes"))))
       (else (failure "unmarshal expects a list<u8> (bytes)")))))
 
 ; --- timer -----------------------------------------------------------------
@@ -1836,7 +1843,7 @@
 ; headers included): what is allocated and not yet freed, which still includes
 ; garbage nothing frees yet. heap-pages is the linear memory's size in 64 KiB
 ; pages (the stats record's +12): memory never shrinks, so it is the high-water
-; mark, and it is what runs into the session's memory limit. steps-most is the
+; mark. The memory limits (limits.wisp) count heap-bytes. steps-most is the
 ; most steps a finished evaluation or handler call took; step-limit is (step-limit).
 (fn stat ((name string) (n s32)) value
   (sequence (list-push (list-push (list-new value) (text name)) (integer n))))

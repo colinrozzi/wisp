@@ -67,9 +67,9 @@
 
 ; V, saying where it happened if it is a failure nobody placed. At top level (ENV has no
 ; place) the message stays as it is, but it is placed: a function it passes through on
-; its way out did not make it.
+; its way out did not make it. If a limit was met making V, that is the failure, whatever V is.
 (fn placed ((v value) (env (list binding))) value
-  (value-case v
+  (value-case (within-limits v)
     ((failure message)
       (if (global.get $failure-placed) v
         (begin
@@ -77,6 +77,8 @@
           (note-place (find-place env))
           (failure (string-append message (place-suffix (find-place env)))))))
     (else v)))
+(fn within-limits ((v value)) value
+  (if (if (failed? v) (global.get $failure-placed) 0) v (limited v)))
 (fn place-suffix ((at value)) string
   (value-case at
     ((identifier name key home)

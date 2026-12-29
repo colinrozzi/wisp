@@ -40,6 +40,7 @@
     (if (i32.gt_s (global.get $steps) (global.get $steps-most)) (global.set $steps-most (global.get $steps)) 0)
     (global.set $steps 0)
     (take-copy-steps)
+    (start-heap)
     (clear-failure-place)
     (global.set $step-limit (global.get $next-step-limit))
     (global.set $evaluation-connections (list-new string))
@@ -105,7 +106,7 @@
 ; 25,000 levels fit, and 4096 leaves a wide margin for heavier frames.
 (fn eval-expected ((expr value) (env (list binding)) (depth s32) (top s32) (expected string)) value
   (if (i32.ge_s depth 4096) (placed (failure "evaluation nesting limit") env)
-    (if (out-of-steps) (placed (failure "evaluation step limit") env)
+    (if (if (out-of-steps) 1 (heap-short? 0s64)) (placed (limit-failure) env)
       (begin
         (global.set $steps (i32.add (global.get $steps) 1))
         (value-case expr
@@ -393,7 +394,7 @@
                   (begin (switch-module previous) result))))))))
     ((builtin name)
       (if (string-prefix? name "pkg:") (placed (package-call (substring name 4 (string-len name)) args) (package-env name 4))
-      (if (host-builtin? name) (apply-host-builtin name args)
+      (if (host-builtin? name) (if (args-fit? args) (apply-host-builtin name args) (limit-failure))
         (if (collection-builtin? name) (apply-collection name args)
         (if (container-builtin? name) (apply-container name args)
           (if (numeric-primitive? name) (apply-numeric-primitive name args)
@@ -454,6 +455,13 @@
 (export (fn evaluate-from ((source string) (base string)) string
   (evaluate-with source base (list-new string))))
 
+; A value and its text, or the memory limit's failure and its text if printing met that.
+(record answer (item value) (text string))
+(fn printed ((v value)) answer
+  (let (out (utf8-safe (show v)))
+    (let (kept (within-limits v))
+      (answer kept (if (if (failed? kept) (i32.eq (failed? v) 0) 0) (show kept) out)))))
+
 ; An evaluation as data, for a program (the daemon, asked for "data"): TEXT is what
 ; evaluate answers. When it worked, TYPE is the value's type. When it failed, FAILED is
 ; true and the rest is where, "" or 0 for what isn't known: LINE and COLUMN (from 1) in
@@ -461,14 +469,15 @@
 (record evaluation (text string) (failed bool) (type string)
   (file string) (line s32) (column s32) (function string) (module string))
 (fn evaluate-data ((source string)) evaluation
-  (let (v (evaluate-value source "" (list-new string)))
+  (let (a (printed (evaluate-value source "" (list-new string))))
+   (let (v (answer.item a))
     (if (failed? v)
       (begin
         (place-failed-form source)
-        (evaluation (utf8-safe (show v)) (bool 1) "" (utf8-safe (global.get $failure-file))
+        (evaluation (answer.text a) (bool 1) "" (utf8-safe (global.get $failure-file))
           (global.get $failure-line) (global.get $failure-column)
           (utf8-safe (global.get $failure-function)) (utf8-safe (global.get $failure-module))))
-      (evaluation (utf8-safe (show v)) (bool 0) (utf8-safe (value-type-name v)) "" 0 0 "" ""))))
+      (evaluation (answer.text a) (bool 0) (utf8-safe (value-type-name v)) "" 0 0 "" "")))))
 ; An error the reader didn't place is in the top-level form that was being evaluated.
 (fn place-failed-form ((source string)) s32
   (if (i32.or (i32.or (global.get $failure-line) (string-len (global.get $failure-file))) (i32.lt_s (global.get $failure-form) 0)) 0
@@ -490,7 +499,7 @@
   (evaluate-with source base (list-push (list-new string) base)))
 
 (fn evaluate-with ((source string) (base string) (stack (list string))) string
-  (utf8-safe (show (evaluate-value source base stack))))
+  (answer.text (printed (evaluate-value source base stack))))
 (fn evaluate-value ((source string) (base string) (stack (list string))) value
   (begin
     (ensure-started)

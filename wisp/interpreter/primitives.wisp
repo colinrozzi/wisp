@@ -171,7 +171,9 @@
 (fn append-strings ((args (list value)) (index s32) (out string)) value
   (if (i32.ge_s index (list-len args)) (begin (charge-bytes (string-len out)) (text out))
     (value-case (list-get args index)
-      ((text s) (append-strings args (i32.add index 1) (string-append out s)))
+      ((text s)
+        (if (heap-short? (i64.extend_i32_u (i32.add (string-len out) (string-len s)))) (limit-failure)
+          (append-strings args (i32.add index 1) (string-append out s))))
       (else (failure "string-append expects string arguments")))))
 
 ; string-index is one evaluation step at any length, so its time must stay linear

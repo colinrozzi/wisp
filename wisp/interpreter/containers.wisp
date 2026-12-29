@@ -50,10 +50,15 @@
   (finish-hash (mix-hash (mix-hash (hash-start tag) (i32.wrap_i64 n))
     (i32.wrap_i64 (i64.shr_u n 32s64)))))
 (fn hash-items ((items (list value)) (i s32) (h s32) (depth s32)) s32
-  (if (i32.ge_s i (list-len items)) (finish-hash (mix-hash h (list-len items)))
+  (if (i32.ge_s i (list-len items)) (if (charge-walk) -1 (finish-hash (mix-hash h (list-len items))))
     (let (item (key-hash-at (list-get items i) depth))
       (if (i32.lt_s item 0) -1
         (hash-items items (i32.add i 1) (mix-hash h item) depth)))))
+
+; Packed bytes' hash, as the byte-values they stand for.
+(fn hash-packed ((b string) (i s32) (h s32)) s32
+  (if (i32.ge_s i (bytes-len b)) (finish-hash (mix-hash h (bytes-len b)))
+    (hash-packed b (i32.add i 1) (mix-hash h (key-hash-at (bytes-ref b i) 0)))))
 
 ; The hash of a map key, or -1 when V cannot be one: only integers, strings,
 ; symbols, bytes, booleans, and lists, tuples, options, records and variants
@@ -76,7 +81,7 @@
         ((sequence items) (hash-items items 0 (hash-start 10) d))
         ((typed-list element items) (hash-items items 0 (hash-start 11) d))
         ; packed bytes hash as the (list u8) they stand for, so the two are one key
-        ((bytes b) (hash-items (bytes-items b) 0 (hash-start 11) d))
+        ((bytes b) (hash-packed b 0 (hash-start 11)))
         ((compound ty case-name fields) (hash-items fields 0 (hash-bytes case-name 0 (hash-start 12)) d))
         ((aggregate name id case-name fields)
           (hash-items fields 0 (hash-bytes case-name 0 (mix-hash (hash-start 13) id)) d))
@@ -95,9 +100,15 @@
     (else 0)))
 (fn items-equal ((a (list value)) (b (list value)) (i s32) (depth s32)) s32
   (if (i32.ne (list-len a) (list-len b)) 0
-    (if (i32.ge_s i (list-len a)) 1
+    (if (i32.ge_s i (list-len a)) (if (charge-walk) 0 1)
       (let (r (values-equal (list-get a i) (list-get b i) depth))
         (if (i32.ne r 1) r (items-equal a b (i32.add i 1) depth))))))
+; Packed bytes against the items of a (list u8).
+(fn packed-equal ((b string) (items (list value)) (i s32)) s32
+  (if (i32.ne (bytes-len b) (list-len items)) 0
+    (if (i32.ge_s i (list-len items)) 1
+      (if (i32.ne (values-equal (bytes-ref b i) (list-get items i) 0) 1) 0
+        (packed-equal b items (i32.add i 1))))))
 (fn values-equal ((a value) (b value) (depth s32)) s32
   (if (i32.ge_s depth 4096) 2
     (let (d (i32.add depth 1))
@@ -119,14 +130,14 @@
           (value-case b
             ((typed-list other-element other)
               (if (same-type? element other-element) (items-equal items other 0 d) 0))
-            ((bytes other) (if (string=? (symbol-name element) "u8") (items-equal items (bytes-items other) 0 d) 0))
+            ((bytes other) (if (string=? (symbol-name element) "u8") (packed-equal other items 0) 0))
             (else 0)))
         ; packed bytes equal the same bytes packed or as a (list u8)
         ((bytes s)
           (value-case b
             ((bytes t) (string=? s t))
             ((typed-list other-element other)
-              (if (string=? (symbol-name other-element) "u8") (items-equal (bytes-items s) other 0 d) 0))
+              (if (string=? (symbol-name other-element) "u8") (packed-equal s other 0) 0))
             (else 0)))
         ((compound ty case-name fields)
           (value-case b
@@ -226,7 +237,7 @@
 
 (fn table-set ((t hash-table) (k value) (v value)) value
   (let (h (key-hash k))
-    (if (i32.lt_s h 0) (failure "map key must be an integer, string, symbol, byte, boolean, or a list, tuple or record of these")
+    (if (i32.lt_s h 0) (limited (failure "map key must be an integer, string, symbol, byte, boolean, or a list, tuple or record of these"))
       (let (e (table-find t k h))
         (if (i32.ge_s e 0) (begin (list-set! (hash-table.vals t) e v) v)
           (begin
@@ -363,19 +374,20 @@
   (if (string=? name "equal?")
     (if (i32.ne (list-len args) 2) (failure "equal? expects two values")
       (let (r (values-equal (list-get args 0) (list-get args 1) 0))
-        (if (i32.eq r 2) (failure "equal?: nesting deeper than 4096 (a container that holds itself?)") (integer r))))
+        (if (i32.eq r 2) (failure "equal?: nesting deeper than 4096 (a container that holds itself?)") (limited (integer r)))))
   (if (string=? name "make-vector")
     (if (i32.ne (list-len args) 2) (failure "make-vector expects (make-vector n fill)")
       (value-case (list-get args 0)
         ((integer n) (if (i32.lt_s n 0) (failure "make-vector expects a size of 0 or more")
-          (vector-value (make-vector-items n (list-get args 1) (list-new value)))))
+          (if (heap-short? (i64.mul (i64.extend_i32_s n) 4s64)) (limit-failure)
+            (vector-value (make-vector-items n (list-get args 1) (list-new value))))))
         (else (failure "make-vector expects an s32 size"))))
   (if (string=? name "list->vector")
     (if (i32.ne (list-len args) 1) (failure "list->vector expects (list->vector xs)")
       (value-case (list-get args 0)
         ((sequence items) (vector-value (copy-values items 0 (list-new value))))
         ((typed-list element items) (vector-value (copy-values items 0 (list-new value))))
-        ((bytes b) (vector-value (bytes-items b)))
+        ((bytes b) (limited (vector-value (bytes-items b))))
         (else (failure "list->vector expects a list"))))
   (if (i32.eq (list-len args) 0) (failure (string-append name " expects a container first"))
     (if (string-prefix? name "vector")
