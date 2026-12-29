@@ -168,6 +168,8 @@ pub(crate) struct Lowering<'a> {
     generic_records: HashMap<String, GenericRecordDef>, // generic record templates
     record_instances: HashMap<String, (String, Vec<String>)>, // mangled -> (generic, concretes)
     record_worklist: Vec<(String, Vec<String>)>, // (generic, concretes) awaiting emission
+    /// (concrete variant or record, its case or itself) -> the types of its parts
+    shapes: HashMap<(String, String), Vec<SExpr>>,
 }
 
 /// The scalar type name for a type-expr that is a bare symbol (e.g. `s32`).
@@ -452,6 +454,18 @@ pub(crate) fn instance_fn_name(trait_name: &str, types: &[String], method: &str)
 /// The internal map key for an instance: the trait's type arguments, joined.
 pub(crate) fn instance_key(types: &[String]) -> String {
     types.join(",")
+}
+
+/// Whether a `match` arm has a pattern inside its pattern.
+fn is_nested_arm(arm: &SExpr) -> bool {
+    matches!(arm, SExpr::List(ai, _) if matches!(ai.first(), Some(SExpr::List(pattern, _))
+        if pattern.iter().skip(1).any(|p| matches!(p, SExpr::List(..)))))
+}
+
+/// The types of a record's fields.
+fn field_types(fields: &[SExpr]) -> Vec<SExpr> {
+    let types = fields.iter().filter_map(param_name_and_type);
+    types.map(|(_, ty)| ty.clone()).collect()
 }
 
 impl<'a> Lowering<'a> {
@@ -888,75 +902,35 @@ impl<'a> Lowering<'a> {
                         return Ok(SExpr::List(new_items, span.clone()));
                     }
 
-                    // `match` on a generic-variant value: rewrite each arm's case name
-                    // to the scrutinee's concrete instantiation and bind the arm
-                    // variables at their substituted payload types.
-                    if head == "match"
-                        && items.len() >= 2
-                        && let Some(sty) = self.infer_type(&items[1], env)
-                        && let Some((gen_name, concretes)) = self.type_instances.get(&sty).cloned()
-                    {
-                        let gdef = self.generic_variants.get(&gen_name).cloned().unwrap();
-                        let bindings: Vec<(String, String)> = gdef
-                            .tparams
-                            .iter()
-                            .cloned()
-                            .zip(concretes.iter().cloned())
-                            .collect();
-                        let new_scrut = self.walk(&items[1], env, mrc, None)?;
-                        let mut new_items = vec![items[0].clone(), new_scrut];
-                        for arm in &items[2..] {
-                            if let SExpr::List(ai, aspan) = arm
-                                && ai.len() == 2
-                                && let SExpr::List(pat, pspan) = &ai[0]
-                                && let Some(SExpr::Sym(case, cspan)) = pat.first()
-                                && self.case_to_generic.get(case) == Some(&gen_name)
-                            {
-                                let payload_pats: Vec<SExpr> = gdef
-                                    .cases
-                                    .iter()
-                                    .find_map(|c| match c {
-                                        SExpr::List(ci, _)
-                                            if head_sym(ci) == Some(case.as_str()) =>
-                                        {
-                                            Some(ci[1..].to_vec())
-                                        }
-                                        _ => None,
-                                    })
-                                    .unwrap_or_default();
+                    // `match` on a generic-variant value, or with a pattern inside a
+                    // pattern: rewrite each pattern's case names to their concrete
+                    // instantiation and bind its names at their types.
+                    if head == "match" && items.len() >= 2 {
+                        let sty = self.infer_type(&items[1], env);
+                        let generic = sty.as_ref().is_some_and(|t| {
+                            self.type_instances.contains_key(t)
+                                || self.record_instances.contains_key(t)
+                        });
+                        if generic || items[2..].iter().any(is_nested_arm) {
+                            let mut new_items =
+                                vec![items[0].clone(), self.walk(&items[1], env, mrc, None)?];
+                            for arm in &items[2..] {
+                                let SExpr::List(ai, aspan) = arm else {
+                                    new_items.push(arm.clone());
+                                    continue;
+                                };
+                                let [pattern, body] = ai.as_slice() else {
+                                    new_items.push(self.walk(arm, env, mrc, None)?);
+                                    continue;
+                                };
                                 let mut arm_env = env.to_vec();
-                                for (bnd, pty) in pat[1..].iter().zip(&payload_pats) {
-                                    if let SExpr::Sym(bn, _) = bnd
-                                        && let Some(ts) =
-                                            canonical_type(&subst_types(pty, &bindings))
-                                    {
-                                        arm_env.push((bn.clone(), ts));
-                                    }
-                                }
-                                let new_body =
-                                    self.walk(&ai[1], &arm_env, mrc, expected.clone())?;
-                                let mut new_pat = pat.clone();
-                                new_pat[0] =
-                                    SExpr::Sym(Self::mangle_case_name(case, &sty), cspan.clone());
-                                new_items.push(SExpr::List(
-                                    vec![SExpr::List(new_pat, pspan.clone()), new_body],
-                                    aspan.clone(),
-                                ));
-                            } else if let SExpr::List(ai, aspan) = arm
-                                && ai.len() == 2
-                            {
-                                // A non-generic arm (e.g. the `_` wildcard): keep the
-                                // pattern, walk only the body.
-                                let new_body = self.walk(&ai[1], env, mrc, expected.clone())?;
-                                new_items.push(SExpr::List(
-                                    vec![ai[0].clone(), new_body],
-                                    aspan.clone(),
-                                ));
-                            } else {
-                                new_items.push(self.walk(arm, env, mrc, None)?);
+                                let pattern =
+                                    self.walk_pattern(pattern, sty.as_deref(), &mut arm_env);
+                                let body = self.walk(body, &arm_env, mrc, expected.clone())?;
+                                new_items.push(SExpr::List(vec![pattern, body], aspan.clone()));
                             }
+                            return Ok(SExpr::List(new_items, span.clone()));
                         }
-                        return Ok(SExpr::List(new_items, span.clone()));
                     }
 
                     // Generic record field access `(Name.field expr)`: rewrite the
@@ -1440,6 +1414,98 @@ impl<'a> Lowering<'a> {
         out
     }
 
+    /// A `match` pattern for a value of type `ty` (if known), its generic case and record
+    /// names rewritten to their instantiation's. Its names are bound in `env`.
+    fn walk_pattern(
+        &mut self,
+        pattern: &SExpr,
+        ty: Option<&str>,
+        env: &mut Vec<(String, String)>,
+    ) -> SExpr {
+        let SExpr::List(items, span) = pattern else {
+            return pattern.clone();
+        };
+        let Some((SExpr::Sym(case, cspan), parts)) = items.split_first() else {
+            return pattern.clone();
+        };
+        let (name, types) = match ty.and_then(|ty| self.pattern_case(case, ty)) {
+            Some((name, types)) => (name, types),
+            None => (case.clone(), vec![]),
+        };
+        let types: Vec<Option<String>> = types
+            .iter()
+            .map(|t| canonical_type(&self.rewrite_type_expr(unwrap_mult(t))))
+            .collect();
+        let mut out = vec![SExpr::Sym(name, cspan.clone())];
+        for (i, part) in parts.iter().enumerate() {
+            let ty = types.get(i).cloned().flatten();
+            if let SExpr::Sym(n, _) = part {
+                if n != "_" {
+                    *env = bind_type(env, n, ty);
+                }
+                out.push(part.clone());
+            } else {
+                out.push(self.walk_pattern(part, ty.as_deref(), env));
+            }
+        }
+        SExpr::List(out, span.clone())
+    }
+
+    /// The concrete name of what the pattern `(case ...)` names in a value of type `ty`, and
+    /// the types its parts are for. `None` if that type has no such case.
+    fn pattern_case(&self, case: &str, ty: &str) -> Option<(String, Vec<SExpr>)> {
+        let concrete = |tparams: &[String], args: &[String], types: &[SExpr]| {
+            let bindings: Vec<_> = tparams.iter().cloned().zip(args.to_vec()).collect();
+            types.iter().map(|t| subst_types(t, &bindings)).collect()
+        };
+        if let Some((name, args)) = self.type_instances.get(ty) {
+            let def = &self.generic_variants[name];
+            let types = def.cases.iter().find_map(|c| match c {
+                SExpr::List(ci, _) if head_sym(ci) == Some(case) => Some(&ci[1..]),
+                _ => None,
+            })?;
+            let name = Self::mangle_case_name(case, ty);
+            return Some((name, concrete(&def.tparams, args, types)));
+        }
+        if let Some((name, args)) = self.record_instances.get(ty) {
+            let def = &self.generic_records[name];
+            let types = field_types(&def.fields);
+            return (name == case).then(|| (ty.to_string(), concrete(&def.tparams, args, &types)));
+        }
+        if let Some(types) = self.shapes.get(&(ty.to_string(), case.to_string())) {
+            return Some((case.to_string(), types.clone()));
+        }
+        let SExpr::List(t, _) = type_str_to_expr(ty)? else {
+            return None;
+        };
+        let part = match (head_sym(&t)?, case, &t[1..]) {
+            ("option", "some", [x]) | ("result", "ok", [x, _]) | ("result", "err", [_, x]) => x,
+            _ => return None,
+        };
+        Some((case.to_string(), vec![part.clone()]))
+    }
+
+    /// Note what a concrete `(variant name ...)` or `(record name ...)` has, for the types
+    /// of what a pattern binds.
+    fn note_shapes(&mut self, items: &[SExpr]) {
+        let Some(SExpr::Sym(ty, _)) = items.get(1) else {
+            return;
+        };
+        if head_sym(items) == Some("record") {
+            let types = field_types(&items[2..]);
+            self.shapes.insert((ty.clone(), ty.clone()), types);
+            return;
+        }
+        for case in &items[2..] {
+            if let SExpr::List(ci, _) = case
+                && let Some(name) = head_sym(ci)
+            {
+                let types = ci[1..].to_vec();
+                self.shapes.insert((ty.clone(), name.to_string()), types);
+            }
+        }
+    }
+
     /// Emit a concrete variant form for one generic instantiation: substitute the
     /// type parameters, mangle each case name, and rewrite nested generic payloads
     /// (queueing them in turn).
@@ -1892,6 +1958,7 @@ pub(crate) fn expand_generics(forms: Vec<SExpr>, ctx: &CompileContext) -> Result
         generic_records: HashMap::new(),
         record_instances: HashMap::new(),
         record_worklist: Vec::new(),
+        shapes: HashMap::new(),
     };
 
     let mut retained: Vec<SExpr> = Vec::new();
@@ -1946,6 +2013,14 @@ pub(crate) fn expand_generics(forms: Vec<SExpr>, ctx: &CompileContext) -> Result
     }
     // Make the trait declarations available during body rewriting (Pass 2/3).
     low.traits = traits.clone();
+
+    for form in &forms {
+        if let SExpr::List(items, _) = form
+            && matches!(head_sym(items), Some("variant" | "record"))
+        {
+            low.note_shapes(items);
+        }
+    }
 
     // Pass 0.5: collect generic variant templates `(variant (Name T ...) ...)`, so
     // their constructors/matches resolve regardless of source order (Pass 1/2).

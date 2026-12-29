@@ -138,22 +138,22 @@ This is close to what's possible today:
 
 ; Import theater interfaces
 (import theater:simple/runtime log ((msg string)) s32)
-(import theater:simple/store new () (result string string))
+(import theater:simple/store new () result<string string>)
 (import theater:simple/store store
-  ((store-id string) (content (list u8)))
-  (result string string))
+  ((store-id string) (content list<u8>))
+  result<string string>)
 (import theater:simple/store get
   ((store-id string) (content-ref string))
-  (result (list u8) string))
+  result<list<u8> string>)
 (import theater:simple/store label
   ((store-id string) (label string) (content-ref string))
-  (result (tuple) string))
+  result<(tuple) string>)
 (import theater:simple/store get-by-label
   ((store-id string) (label string))
-  (result (option string) string))
+  result<option<string> string>)
 
 ; State is serialized as bytes - store-id length + store-id bytes
-(fn serialize-state ((store-id string)) (list u8)
+(fn serialize-state ((store-id string)) list<u8>
   ; Convert string to bytes with length prefix
   (let ((len (string-len store-id)))
     (let ((result (list-new u8)))
@@ -165,7 +165,7 @@ This is close to what's possible today:
               ; Write string bytes
               (write-string-bytes result store-id 0 len))))))))
 
-(fn write-string-bytes ((result (list u8)) (s string) (idx s32) (len s32)) (list u8)
+(fn write-string-bytes ((result list<u8>) (s string) (idx s32) (len s32)) list<u8>
   (if (i32.ge_s idx len)
     result
     (write-string-bytes
@@ -176,13 +176,13 @@ This is close to what's possible today:
 
 ; SHA-256 hash (would need to import or implement)
 ; For now, placeholder that uses the store's content-ref
-(fn sha256-hex ((data (list u8))) string
+(fn sha256-hex ((data list<u8>)) string
   ; TODO: implement SHA-256 or import from host
   "placeholder-hash")
 
 ; Actor init
-(fn init ((state (option (list u8))))
-    (result (tuple (option (list u8))) string)
+(fn init ((state option<list<u8>>))
+    result<tuple<option<list<u8>>> string>
   (let (_ (log "Content store actor starting..."))
     (match state
       ((some bytes)
@@ -197,8 +197,8 @@ This is close to what's possible today:
           ((err e) (err e)))))))
 
 ; Put content - returns hash
-(fn put ((state (list u8)) (data (list u8)))
-    (result (tuple (list u8) string) string)
+(fn put ((state list<u8>) (data list<u8>))
+    result<tuple<list<u8> string> string>
   (let ((store-id (deserialize-state state)))
     (let ((hash (sha256-hex data)))
       (match (store store-id data)
@@ -209,8 +209,8 @@ This is close to what's possible today:
         ((err e) (err e))))))
 
 ; Get content by hash
-(fn get-content ((state (list u8)) (hash string))
-    (result (tuple (list u8) (option (list u8))) string)
+(fn get-content ((state list<u8>) (hash string))
+    result<tuple<list<u8> option<list<u8>>> string>
   (let ((store-id (deserialize-state state)))
     (match (get-by-label store-id hash)
       ((ok maybe-ref)
@@ -218,13 +218,13 @@ This is close to what's possible today:
           ((some content-ref)
             (match (get store-id content-ref)
               ((ok data) (ok (tuple state (some data))))
-              ((err e) (ok (tuple state (none (list u8)))))))
-          ((none) (ok (tuple state (none (list u8)))))))
+              ((err e) (ok (tuple state (none list<u8>))))))
+          ((none) (ok (tuple state (none list<u8>))))))
       ((err e) (err e)))))
 
 ; Check if hash exists
-(fn has ((state (list u8)) (hash string))
-    (result (tuple (list u8) s32) string)
+(fn has ((state list<u8>) (hash string))
+    result<tuple<list<u8> s32> string>
   (let ((store-id (deserialize-state state)))
     (match (get-by-label store-id hash)
       ((ok maybe-ref)

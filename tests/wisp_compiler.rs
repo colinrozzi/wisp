@@ -137,11 +137,6 @@ const DEMO_EXPORTS: &str = r#"
         (i32.add (i32.mul 10 (len-of (w--demo--classify (integer 500))))
           (len-of (w--demo--classify (integer 5)))))))))
 (export (fn t-swapped () s32 (begin (budget) (int-of (w--demo--swapped (integer 1) (integer 2))))))
-(export (fn t-unbound () s32
-  (begin (budget)
-    (value-case (w--demo--broken)
-      ((failure why) (if (string=? why "unbound symbol: no-such-fn") 1 2))
-      (else 0)))))
 (fn step-limited ((v value)) s32
   (value-case v ((failure why) (if (string=? why "evaluation step limit") 1 2)) (else 0)))
 (export (fn t-mutual () s32 (begin (budget) (step-limited (w--demo--ping (integer 0))))))
@@ -176,8 +171,6 @@ fn m2_compiled_wisp_module_runs_with_the_interpreters_answers() {
     assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-copying"), 1);
     // mutual recursion ends at the limit too: every compiled function entry charges
     assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-mutual"), 1);
-    // an unbound name is the interpreter's error, not a builtin call
-    assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-unbound"), 1);
 }
 
 /// A Wisp contract's `string` crosses a compiled package's boundary as bytes, a packed
@@ -1566,6 +1559,78 @@ fn nested_patterns_match_compiled() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `_` in a compiled pattern takes any field and binds nothing, as interpreted
+/// (tests/interpreter.rs, test_interpreter_match_wildcards; t-c53965).
+#[test]
+fn wildcards_match_compiled() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let cases = [
+        ("(match (point 1 2) ((point _ _) 1))", "1"),
+        ("(match (point 1 2) ((point _ y) y))", "2"),
+        (
+            "(match (ok (point 1 2)) ((ok (point _ _)) 7) ((err _) 0))",
+            "7",
+        ),
+        (
+            "(match (line (point 1 2) (point 3 4)) ((line (point _ b) (point c _)) (list b c)))",
+            "(2 3)",
+        ),
+        (
+            "(match (line (point 1 2) (point 3 4)) ((line _ (point _ d)) d))",
+            "4",
+        ),
+        ("(let (_ 5) (match (ok 1) ((ok _) _)))", "5"),
+        // a lambda in the arm, or around the match, captures the outer one
+        (
+            "(let (_ 5) ((match (ok 1) ((ok _) (lambda (x) (+ x _)))) 1))",
+            "6",
+        ),
+        (
+            "(let (_ 5) ((lambda (r) (match r ((ok _) _))) (ok 1)))",
+            "5",
+        ),
+    ];
+    let mut defines = String::new();
+    let mut exports = String::from(
+        "(fn budget () s32 (begin (wisp-start) (global.set $wisp-steps 1000000) 0))\n",
+    );
+    for (i, (source, _)) in cases.iter().enumerate() {
+        defines += &format!("(define c{i} (lambda () {source}))\n");
+        exports += &format!("(export (fn t-{i} () string (begin (budget) (show (w--m--c{i})))))\n");
+    }
+    let module = |defines: &str| {
+        format!(
+            "(module m (provide c0) (record point (x s32) (y s32)) (record line (from point) (to point))\n{defines})"
+        )
+    };
+    let dir = module_files("wildcards", &[("m.wisp", &module(&defines))]);
+    let emit = || {
+        compiler::emit_wisp_module(
+            &dir.join("m.wisp"),
+            &[root.join("wisp")],
+            &root.join("wisp/interpreter/runtime.wisp"),
+        )
+    };
+    let mut pkg = Package::compile(&format!("{}\n{exports}", emit().unwrap()), "wildcards");
+    for (i, (source, want)) in cases.iter().enumerate() {
+        assert_eq!(
+            pkg.call(&format!("t-{i}"), pack::abi::Value::Tuple(vec![])),
+            pack::abi::Value::String((*want).into()),
+            "{source}"
+        );
+    }
+    // a name twice is still refused
+    let twice = "(ok (line (point _ a) (point _ a)))";
+    let text = module(&format!(
+        "(define c0 (lambda () (match (ok 1) ({twice} 1))))"
+    ));
+    std::fs::write(dir.join("m.wisp"), text).unwrap();
+    let error = emit().unwrap_err();
+    let why = format!("duplicate binding in match: {twice}");
+    assert!(error.contains(&why), "{error}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Forms of everything the reader accepts, for `compiled_wisp_is_read_as_the_session_reads_it`.
 const READS: &[&str] = &[
     // quotes (t-0e8a9b)
@@ -1735,4 +1800,125 @@ fn compiled_quotes_are_quotes() {
         error.contains("quasiquote isn't in the compiled subset"),
         "{error}"
     );
+}
+
+/// A name nothing defines is refused as the module is compiled, in the words a session uses
+/// when it evaluates one (t-75562378f186), wherever it is and whether or not it would run.
+/// What a session has and compiled Wisp doesn't is refused too, but isn't called unbound.
+#[test]
+fn unknown_names_are_refused_compiled() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let base = root.join(format!("target/wisp-unbound/{}", std::process::id()));
+    std::fs::create_dir_all(&base).unwrap();
+    let evaluator = compile_big(
+        &root.join("wisp/interpreter/evaluator.wisp"),
+        &base.join("evaluator"),
+    );
+    let mut session = granite::interpreter::Interpreter::load(evaluator).unwrap();
+    let emit = |defines: &str| {
+        let file = base.join("m.wisp");
+        std::fs::write(&file, format!("(module m (provide c0) {defines})")).unwrap();
+        compiler::emit_wisp_module(
+            &file,
+            &[root.join("wisp")],
+            &root.join("wisp/interpreter/runtime.wisp"),
+        )
+    };
+    let mut different = Vec::new();
+
+    // each an expression that evaluates the name, so a session answers with the same error
+    for source in [
+        "foo",
+        "(foo 1)",
+        "(list 1 foo)",
+        "(match (ok 1) ((ok _) _))",
+        "(let ((a 1) (b a)) b)",
+        "((lambda (x) (+ x y)) 1)",
+        "(if true foo 1)",
+        // a special form's name is no value
+        "(list if)",
+        // with what to write instead
+        "(map car (list))",
+        "(print 1)",
+        "(set! x 1)",
+        "(first (list 1))",
+    ] {
+        let interpreted = session.evaluate(source).unwrap();
+        let why = interpreted.strip_prefix("error: ").unwrap_or(&interpreted);
+        // which function it was in, the compiler says its own way
+        let why = why.split(" (in ").next().unwrap();
+        assert!(why.starts_with("unbound symbol: "), "{source}: {why}");
+        for define in [
+            format!("(define c0 (lambda () {source}))"),
+            format!("(define c0 {source})"),
+        ] {
+            match emit(&define).err() {
+                Some(error) if error == format!("m.c0: {why}") => {}
+                other => different.push(format!("{define}\n  {why}\n  {other:?}")),
+            }
+        }
+    }
+    // a branch that wouldn't run
+    let error = emit("(define c0 (lambda () (if true 1 foo)))").err();
+    if error.as_deref() != Some("m.c0: unbound symbol: foo") {
+        different.push(format!("a branch that wouldn't run\n  {error:?}"));
+    }
+
+    for (source, what) in [
+        ("(tcp-listen \"127.0.0.1:0\")", "tcp-listen"),
+        ("(list self)", "self"),
+        ("(some 1)", "some"),
+        ("(fn f () s32 1)", "fn"),
+        ("(1 : s64)", "(1 : s64)"),
+    ] {
+        let error = emit(&format!("(define c0 (lambda () {source}))")).err();
+        let want = format!("m.c0: {what} isn't in the compiled subset");
+        if error.as_ref() != Some(&want) {
+            different.push(format!("{source}\n  {want}\n  {error:?}"));
+        }
+    }
+
+    // every kind of builtin is still one, as a value and called
+    for name in [
+        "+",
+        "list",
+        "car",
+        "error-text",
+        "tuple",
+        "list-get",
+        "string-len",
+        "string->s32",
+        "utf8-length",
+        "hex?",
+        "equal?",
+        "hash-map",
+        "vector-push!",
+        "s64",
+        "i32.add",
+        "i64.extend_i32_s",
+        "f64.add",
+        "now",
+        "sha256",
+        "fs-read",
+        "dir-entry",
+        "dir-entry.name",
+    ] {
+        for source in [format!("(list {name})"), format!("({name} 1)")] {
+            if let Err(error) = emit(&format!("(define c0 (lambda () {source}))")) {
+                different.push(format!("{source}\n  a builtin\n  {error}"));
+            }
+        }
+    }
+
+    // nil is a value the session has a name for
+    let nil = session.evaluate("(list nil 1)").unwrap();
+    let exports = "(export (fn t () string (begin (wisp-start) (global.set $wisp-steps 1000) (show (w--m--c0)))))";
+    let source = emit("(define c0 (lambda () (list nil 1)))").unwrap();
+    let mut pkg = Package::compile(&format!("{source}\n{exports}"), "nil");
+    let compiled = pkg.call("t", pack::abi::Value::Tuple(vec![]));
+    if compiled != pack::abi::Value::String(nil.clone()) {
+        different.push(format!("(list nil 1)\n  {nil}\n  {compiled:?}"));
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+    assert!(different.is_empty(), "{}", different.join("\n"));
 }

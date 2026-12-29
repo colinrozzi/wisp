@@ -19,7 +19,7 @@
   (sym string)
   (num s32)
   (str string)
-  (lst (list sexpr)))
+  (lst list<sexpr>))
 
 ; ============================================================
 ; Number to String Conversion
@@ -93,7 +93,7 @@
     ((str s) (i32.const 0))
     ((lst l) (i32.const 0))))
 
-(fn get-lst ((e sexpr)) (list sexpr)
+(fn get-lst ((e sexpr)) list<sexpr>
   (match e
     ((sym s) (list-new sexpr))
     ((num n) (list-new sexpr))
@@ -135,7 +135,7 @@
 ; (compile-expr is used by compile-args which is used by compile-call)
 
 ; Compile a list of expressions, joining with spaces
-(fn compile-args ((args (list sexpr)) (idx s32) (len s32) (acc string)) string
+(fn compile-args ((args list<sexpr>) (idx s32) (len s32) (acc string)) string
   (if (i32.ge_s idx len)
     acc
     (let (arg (list-get args idx))
@@ -146,17 +146,17 @@
           (compile-args args (i32.add idx (i32.const 1)) len new-acc))))))
 
 ; Compile a WASM instruction call
-(fn compile-wasm-call ((instr string) (args (list sexpr))) string
+(fn compile-wasm-call ((instr string) (args list<sexpr>)) string
   (let (compiled-args (compile-args args (i32.const 0) (list-len args) ""))
     (string-append "(" (string-append instr (string-append " " (string-append compiled-args ")"))))))
 
 ; Compile a function call
-(fn compile-fn-call ((name string) (args (list sexpr))) string
+(fn compile-fn-call ((name string) (args list<sexpr>)) string
   (let (compiled-args (compile-args args (i32.const 0) (list-len args) ""))
     (string-append "(call $" (string-append name (string-append " " (string-append compiled-args ")"))))))
 
 ; Build a list from items[start..start+len]
-(fn build-args-list ((items (list sexpr)) (start s32) (len s32) (acc (list sexpr))) (list sexpr)
+(fn build-args-list ((items list<sexpr>) (start s32) (len s32) (acc list<sexpr>)) list<sexpr>
   (if (i32.le_s len (i32.const 0))
     acc
     (let (item (list-get items start))
@@ -173,7 +173,7 @@
 
 ; Compile a list expression (could be special form, WASM instr or function call)
 ; This is defined after compile-expr so it can call it for sub-expressions
-(fn compile-list ((items (list sexpr))) string
+(fn compile-list ((items list<sexpr>)) string
   (if (i32.eq (list-len items) (i32.const 0))
     "()"
     (let (head (list-get items (i32.const 0)))
@@ -267,7 +267,7 @@
     "(error: param must be list)"))
 
 ; Compile parameters list
-(fn compile-params ((params (list sexpr)) (idx s32) (len s32) (acc string)) string
+(fn compile-params ((params list<sexpr>) (idx s32) (len s32) (acc string)) string
   (if (i32.ge_s idx len)
     acc
     (let (param (list-get params idx))
@@ -279,7 +279,7 @@
 
 ; Compile a function definition: (fn name ((p1 t1) ...) ret-type body)
 ; Output: (func $name (param $p1 t1) ... (result ret-type) body)
-(fn compile-fn ((items (list sexpr))) string
+(fn compile-fn ((items list<sexpr>)) string
   ; items[0] = "fn", items[1] = name, items[2] = params, items[3] = ret-type, items[4] = body
   (if (i32.lt_s (list-len items) (i32.const 5))
     "(error: fn needs name, params, return type, and body)"

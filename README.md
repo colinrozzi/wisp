@@ -103,8 +103,8 @@ available as expressions:
 Granite supports:
 
 - Numeric types (`s32`, `s64`, `f32`, `f64`, `u8`, `u16`, `u32`, `u64`), `bool`,
-  strings, lists, tuples, records, variants, options, and results. See
-  [Numbers and bool](#numbers-and-bool).
+  strings, lists, tuples, `unit` (its value is `(tuple)`), records, variants, options, and
+  results. See [Numbers and bool](#numbers-and-bool).
 - Lexical bindings, conditionals, pattern matching, recursion, memory operations,
   globals, and function imports/exports.
 - `defmacro`, hygienic `syntax-rules`, and procedural `syntax-case` macros.
@@ -112,6 +112,8 @@ Granite supports:
 - Contracts on functions, `(requires ...)` and `(ensures (r) ...)`, checked at run time
   but not proved yet ([the plan](docs/proposals/VERIFICATION.md)). See
   [Contracts](#contracts).
+- Typed Theater actors: [docs/TYPED-ACTOR.md](docs/TYPED-ACTOR.md) is a small one, from
+  source to a running actor.
 - `(include "relative/path.wisp")` for source inclusion. The numeric standard
   library in `std/num.wisp` supplies operators such as `+` through traits.
 
@@ -137,7 +139,7 @@ A type with arguments is written `name<argument ...>`, with spaces between the a
   after its first character.
 - It is another way to write a list: `list<T>` reads as `(list T)`, `fn<T -> U>` as
   `(-> T U)`, and `(fn f<T> (params) ret body)` as `(fn f (params) ret (where T) body)`.
-  Macros see the lists, and code written that way still compiles. `std/` still is.
+  Macros see the lists, and code written that way still compiles.
 
 Wisp reads the same syntax.
 
@@ -167,6 +169,26 @@ get the Rust compiler's new features
 - `std/num.wisp` has `+ - * / < > =`, `zero` and `one` for `s32`, `s64`, `f32` and
   `f64`. `std/unsigned.wisp` includes it and adds the unsigned types, which wrap at
   their own width, and `=` for `bool`.
+
+### Match
+
+```lisp
+(record point (x s32) (y s32))
+(variant shape (dot point) (line point point) (blank))
+
+(fn f ((r result<shape string>)) s32
+  (match r
+    ((ok (dot (point x y))) (i32.add x y))
+    ((ok other) 1)
+    ((err e) (string-len e))))
+```
+
+- A part of a pattern is a name, which takes whatever is there, `_`, which takes it and binds
+  nothing, or a pattern it has to match.
+  A record is matched as a one-case variant named after it.
+- The first arm that matches is taken, and the wildcard `(_)` only when no other does.
+- Every value needs an arm: without `((ok other) 1)`, that one is refused with
+  `non-exhaustive match: missing (ok (line _ _))`.
 
 ### Contracts
 

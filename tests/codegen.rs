@@ -1106,3 +1106,46 @@ fn match_with_unit_arms() {
         [9]
     );
 }
+
+/// A unit leaves nothing on the wasm stack, and can still be stored and read back:
+/// `(ok unit string (log "x"))` and `(let (u (log "x")) u)` were invalid wasm.
+#[test]
+fn unit_values_are_stored_and_read() {
+    assert_eq!(noted("(let (u (note 1)) u)"), [1]);
+    assert!(noted("(begin (tuple) (tuple))").is_empty());
+    assert_eq!(
+        noted("(match (ok unit string (note 1)) ((ok u) (begin u (note 2) u)) ((err e) (note 3)))"),
+        [1, 2]
+    );
+    assert_eq!(
+        noted("(match (err string unit (note 1)) ((ok s) (note 2)) ((err u) u))"),
+        [1]
+    );
+    assert_eq!(
+        noted("(match (some unit (note 1)) ((some u) u) ((none) (note 2)))"),
+        [1]
+    );
+    assert_eq!(
+        noted("(list-get (list-push (list-new unit) (note 4)) 0)"),
+        [4]
+    );
+    assert_eq!(
+        noted("(let (pair (tuple (note 1) 5 (note 2))) (note 3))"),
+        [1, 2, 3]
+    );
+    // a record's field, a variant's payload, an argument and a parameter
+    assert_eq!(
+        run_noting(
+            r#"(record box (before s32) (u unit) (after s32))
+            (variant held (hold unit s32))
+            (fn pass ((a s32) (u unit) (b s32)) unit (begin (note a) (note b) u))
+            (export (fn test-func () s32
+              (let (b (box 5 (note 1) 6))
+                (begin
+                  (pass 7 (box.u b) (box.after b))
+                  (match (hold (note 2) 8) ((hold u n) (begin u (note n))))
+                  (i32.const 1)))))"#
+        ),
+        [1, 7, 6, 2, 8]
+    );
+}

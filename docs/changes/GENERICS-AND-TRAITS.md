@@ -63,19 +63,19 @@ loop.
 
 ```lisp
 ; declare a trait: a named set of method signatures over a type parameter T
-(trait (Add T)
+(trait Add<T>
   (fn + ((a T) (b T)) T))
 
 ; ship the built-in instances — these ARE the + operator
-(instance (Add s32)
+(instance Add<s32>
   (fn + ((a s32) (b s32)) s32 (i32.add a b)))
 
-(instance (Add f64)
+(instance Add<f64>
   (fn + ((a f64) (b f64)) f64 (f64.add a b)))
 
 ; a generic function constrained by a trait
-(fn double ((x T)) T
-  (where (Add T))
+(fn double<T> ((x T)) T
+  (where Add<T>)
   (+ x x))
 ```
 
@@ -181,7 +181,7 @@ rejects, with clear messages:
 - an instance **missing** a trait method;
 - an instance method whose **parameter or return types do not match** the trait's
   signature (with the type parameter substituted by the instance type — structural
-  equality via `type_expr_eq`, so non-scalar types like `(list T)` compare correctly);
+  equality via `type_expr_eq`, so non-scalar types like `list<T>` compare correctly);
 - a `where` clause naming an **undeclared trait**;
 - a **duplicate trait** declaration.
 
@@ -259,13 +259,13 @@ indistinguishable from the type alone, so respecting the suffix wins. Use intege
 literals (which promote) or a `f32`/`f64` suffix where a specific float width is needed.
 Fixture: `tests/fixtures/literal_adoption.wisp`.
 
-### Structural unification: generics over `(list T)` (2026-08-12)
+### Structural unification: generics over `list<T>` (2026-08-12)
 
 Call-site type-argument inference is now **structural**. `infer_type_arg` unifies each
 parameter's type *pattern* against the argument's inferred type via `unify_tparam`: a
-bare `T` binds to the whole argument type, and a nested pattern like `(list T)` binds
-`T` to the aligned sub-type (so `(list T)` against `(list s32)` gives `T = s32`). This
-generalizes to `(option T)`, `(tuple T …)`, and other shapes.
+bare `T` binds to the whole argument type, and a nested pattern like `list<T>` binds
+`T` to the aligned sub-type (so `list<T>` against `list<s32>` gives `T = s32`). This
+generalizes to `option<T>`, `tuple<T …>`, and other shapes.
 
 To carry compound types through the pre-pass, inferred types are now **canonical
 strings** (`s32`, `(list s32)`, …): `canonical_type` builds them, `type_str_to_expr`
@@ -273,7 +273,7 @@ parses them back, `param_env`/`param_type_strings` record them, and `infer_type`
 the list builtins (`list-new`, `list-get`, `list-push`, `list-len`). `subst_type`
 already recursed, so the emit side was ready.
 
-This unlocked real generic algorithms over lists. A recursive `sum` over `(list T)`
+This unlocked real generic algorithms over lists. A recursive `sum` over `list<T>`
 (indexing with `list-len`/`list-get`) monomorphizes at `s32` and `f64`, with `+`
 dispatching per element type and `(zero)` return-dispatching for the base case. Tests:
 `tests/generics.rs` (`test_generic_list_sum_s32`/`_f64`, `test_generic_over_list_*`).
@@ -282,7 +282,7 @@ dispatching per element type and `(zero)` return-dispatching for the base case. 
 
 Functions can take other functions as arguments, resolved entirely at compile time —
 the same defunctionalization the type system already uses. A parameter typed
-`(-> arg... ret)` is a **function parameter**; its argument at the call site is a
+`fn<arg... -> ret>` is a **function parameter**; its argument at the call site is a
 function *name*, not a runtime value.
 
 `(map inc xs)` specializes `map` for `inc` **and** the element type: it emits
@@ -307,14 +307,14 @@ would need `funcref`/`call_indirect`, a different mechanism).
 
 ### Multiple type parameters (2026-08-14)
 
-Templates may now declare several type parameters: `(where T U)`, or
-`(where (Ord T) (Convert T U))`. Each is bound independently by structural
+Templates may now declare several type parameters: `(fn name<T U> ...)`, or
+`(where Ord<T> Convert<T U>)`. Each is bound independently by structural
 unification, and the specialization is keyed on all of them
 (`second--f64--s32`, `map--to-f--s32--f64`). A **function argument's signature** also
-drives inference: for a function parameter `(f : (-> T U))`, the actual function's
-`(-> arg... ret)` type (from its recorded parameter and return types) is unified against
+drives inference: for a function parameter `(f : fn<T -> U>)`, the actual function's
+`fn<arg... -> ret>` type (from its recorded parameter and return types) is unified against
 the pattern, so `U` can come from the function's *return* type. This delivers the
-type-changing `map : (list T) -> (list U)` — `T` from the list, `U` from the mapping
+type-changing `map : list<T> -> list<U>` — `T` from the list, `U` from the mapping
 function. Test: `tests/generics.rs::test_type_changing_map`, `test_multi_param_from_values`.
 
 Mechanically, `GenericFnDef.tparam` became `tparams: Vec<String>`, `constraints`
@@ -331,9 +331,9 @@ specialized at the inferred `T` first (not done).
 Traits may declare several type parameters, e.g. a conversion:
 
 ```lisp
-(trait (Convert T U) (fn convert ((x : T)) : U))
-(instance (Convert s32 f64) (fn convert ((x : s32)) : f64 (f64.convert_i32_s x)))
-(instance (Convert s32 s64) (fn convert ((x : s32)) : s64 (i64.extend_i32_s x)))
+(trait Convert<T U> (fn convert ((x : T)) : U))
+(instance Convert<s32 f64> (fn convert ((x : s32)) : f64 (f64.convert_i32_s x)))
+(instance Convert<s32 s64> (fn convert ((x : s32)) : s64 (i64.extend_i32_s x)))
 ```
 
 Method resolution was unified into `resolve_trait_types`, which binds *each* of a
@@ -342,7 +342,7 @@ trait's type parameters from three sources — the argument types, the **expecte
 looks the instance up by the full type tuple. So `(convert 42)` resolves to
 `Convert s32 f64` in an f64 context and `Convert s32 s64` in an s64 context; with no
 context it is correctly rejected as ambiguous. A generic may be constrained by a
-multi-parameter trait: `(fn widen ((x : T)) : U (where (Convert T U)) (convert x))`.
+multi-parameter trait: `(fn widen<T U> ((x : T)) : U (where Convert<T U>) (convert x))`.
 
 `TraitDef.tparam` became `tparams`; instances are keyed by the type tuple
 (`Convert--convert--s32--f64`); the old per-method dispatch-index table was removed in
@@ -353,7 +353,7 @@ favour of full structural resolution. Tests: `tests/generics.rs::test_multi_trai
 
 - **Generic return-type inference is shallow** — inferring the type argument from an
   *expected* type fires only when the return *is* the bare type parameter, not a nested
-  `(list T)` from an expected `(list s32)`. (Argument-side nesting *is* handled.)
+  `list<T>` from an expected `list<s32>`. (Argument-side nesting *is* handled.)
 - **`T` binding to a compound type** works via `subst_type` but is only lightly
   exercised; the tested cases bind `T` to scalars.
 - **Single type parameter per generic/trait**; no multi-param traits, no superclasses.
@@ -376,7 +376,7 @@ new, higher layer on top of them.
 ## Success criteria
 
 - `(+ 1 2)` and `(+ 1.0 2.0)` both compile and run, with correct WASM instructions.
-- A generic `(fn double ...)` with `(where (Add T))` works for at least two types.
+- A generic `(fn double<T> ...)` with `(where Add<T>)` works for at least two types.
 - Generated WAT for a monomorphized copy contains the concrete instruction directly
   (e.g. `i32.add`), with no runtime dictionary.
 ```

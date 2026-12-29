@@ -1,7 +1,9 @@
 # Angle brackets for types
 
 **Status: accepted (Colin, 2026-12-25), and both readers have it** (ticket t-0d8c29): see
-[Types](../../README.md#types) in the README. `std/` and `wisp/` are still to be converted,
+[Types](../../README.md#types) in the README. `std/`, the docs and the examples are written this
+way (ticket t-a039cc). `wisp/` is still to be converted, and the self-hosted compiler in
+`examples/` keeps the lists: it compiles itself, and its reader has no `<>`. The Wisp REPL
 and error messages still print types as lists. The rest of this page is the proposal as it
 was decided.
 

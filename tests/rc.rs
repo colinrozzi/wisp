@@ -597,3 +597,31 @@ fn a_wildcard_arm_releases_an_owned_scrutinee_once() {
     }
     assert_eq!(g.call("through-borrowed", 0), 3, "label \"ab\": 1 + 2");
 }
+
+/// A match arm that binds the name of an outer value leaves that value alone: it was
+/// dropped as the arm began, though read after the match (found in t-b58e16).
+#[test]
+fn an_arm_that_hides_an_outer_name_does_not_drop_it() {
+    let source = r#"
+(variant shape (named string) (blank))
+(fn text ((n s32)) string (string-append "abc" (if (i32.eq n 0) "" "d")))
+(fn res ((n s32)) result<string s32> (if (i32.eq n 0) (err string s32 0) (ok string s32 (text n))))
+(fn opt ((n s32)) option<string> (if (i32.eq n 0) (none string) (some string (text n))))
+(fn shp ((n s32)) shape (if (i32.eq n 0) (blank) (named (text n))))
+(export (fn read-after ((n s32)) s32
+  (let (name (text 0))
+    (i32.add (i32.add
+      (match (res n) ((ok name) (string-len name)) ((err e) 0))
+      (match (opt n) ((some name) (string-len name)) ((none) 0)))
+      (i32.add (match (shp n) ((named name) (string-len name)) ((blank) 0))
+        (string-len name))))))
+(export (fn dropped-inside ((n s32)) s32
+  (let (name (text 0))
+    (match (res n) ((ok name) (string-len name)) ((err e) (string-len name))))))
+"#;
+    let mut g = Guest::new(&compile(source, true));
+    assert_eq!(g.call("read-after", 1), 15);
+    assert_eq!(g.call("read-after", 0), 3);
+    assert_eq!(g.call("dropped-inside", 1), 4);
+    assert_eq!(g.call("dropped-inside", 0), 3);
+}

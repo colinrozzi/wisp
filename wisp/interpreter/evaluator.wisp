@@ -53,7 +53,7 @@
 (fn lookup-root ((name string) (root (list binding))) value
   (let (found (lookup-local name root (i32.sub (list-len root) 1)))
     (if (failed? found)
-      (if (if (builtin? name) 1 (if (collection-builtin? name) 1 (if (string-primitive? name) 1 (if (numeric-primitive? name) 1 (if (container-builtin? name) 1 (host-builtin? name)))))) (builtin name)
+      (if (if (runtime-builtin? name) 1 (host-builtin? name)) (builtin name)
         (if (string=? name "nil") (nil)
           (host-accessor name (i32.sub (list-len (global.get $host-records)) 1))))
       found)))

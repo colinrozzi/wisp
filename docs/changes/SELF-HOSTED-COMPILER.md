@@ -67,7 +67,7 @@ The existing variant `match` already supports the patterns needed for compiler w
 (variant sexpr
   (sym string)           ; symbol with name
   (num s32)              ; number
-  (lst (list sexpr)))    ; list of s-expressions
+  (lst list<sexpr>))     ; list of s-expressions
 
 ; Match on it
 (match expr
@@ -104,7 +104,7 @@ The tokenizer includes:
 - Tokenizer state record with `src`, `pos`, `len`
 - Skip helpers: `skip-ws`, `skip-eol`, `skip-ignored-at` (whitespace + comments)
 - Token readers: `read-number`, `read-symbol`, `read-string-lit`, `read-token`
-- Main function: `tokenize` returns `(list token)`
+- Main function: `tokenize` returns `list<token>`
 
 **Example**:
 ```lisp
@@ -137,7 +137,7 @@ Convert token list to S-expression AST.
   (sym string)            ; symbol/identifier
   (num s32)               ; number literal
   (str string)            ; string literal
-  (lst (list sexpr)))     ; list of s-expressions
+  (lst list<sexpr>))      ; list of s-expressions
 ```
 
 **Implementation** (`examples/wisp-parser.wisp`):

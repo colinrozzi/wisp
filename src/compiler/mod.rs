@@ -365,7 +365,10 @@ pub(crate) use macros::*;
 mod lower;
 pub(crate) use lower::*;
 mod parser;
+mod patterns;
 pub(crate) use parser::*;
+pub use patterns::MatchPattern;
+pub(crate) use patterns::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Type {
@@ -1294,7 +1297,10 @@ pub enum Expr {
 #[derive(Debug, Clone)]
 pub struct MatchArm {
     case_name: String,
-    bindings: Vec<String>, // Variable names to bind payload values
+    /// The parts of its pattern, for the payload values: names, or patterns.
+    parts: Vec<MatchPattern>,
+    /// The names the pattern binds, in the order written, whatever their depth.
+    bindings: Vec<String>,
     /// Substructural multiplicity of each binding (parallel to `bindings`), taken
     /// from the matched case's payload. A linear payload binding must be consumed
     /// exactly once in the arm body — this is the type-state narrowing.
@@ -1307,7 +1313,8 @@ pub struct MatchArm {
 /// wildcard stays one arm: the checker checks its body once and codegen emits it once,
 /// as the dispatch's final else. Expanding it into an arm per uncovered case copied its
 /// body each time, so value-cases nested in each other's else grew exponentially (0328).
-/// Both the type checker and codegen call this so they see the same arm set.
+/// Both the type checker and codegen call this so they see the same arm set. If a pattern
+/// is inside another, a case may be named and still have values left, so any `_` is kept.
 fn match_arms<'a>(
     cases: &'a [MatchArm],
     expr_ty: &Type,
@@ -1316,6 +1323,10 @@ fn match_arms<'a>(
     let Some(wild) = cases.iter().find(|a| a.case_name == "_") else {
         return cases.iter().collect();
     };
+    if matches_nested(cases, expr_ty) {
+        let named = cases.iter().filter(|a| !a.is_wildcard());
+        return named.chain([wild]).collect();
+    }
     let full: Vec<String> = match expr_ty {
         Type::Option(_) => vec!["some".to_string(), "none".to_string()],
         Type::Result(_, _) => vec!["ok".to_string(), "err".to_string()],

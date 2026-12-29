@@ -46,6 +46,36 @@ fn emit_failure_functions(out: &mut String) {
     }
 }
 
+/// Emit an expression whose value is stored: in a local, a field, an argument. A unit
+/// expression leaves nothing on the stack, but its slot is an i32 like any tuple's, so it
+/// gets a 0, which nothing reads through. A load of a unit is undone by `emit_unit_drop`.
+#[allow(clippy::too_many_arguments)]
+fn gen_slot(
+    expr: &Expr,
+    out: &mut String,
+    indent: usize,
+    env: &mut CodegenEnv,
+    signatures: &HashMap<String, Signature>,
+    globals: &HashMap<String, (Type, bool)>,
+    records: &HashMap<String, RecordDef>,
+    variants: &HashMap<String, VariantDef>,
+) -> Type {
+    let ty = gen_expr(
+        expr, out, indent, env, signatures, globals, records, variants, false,
+    );
+    if is_unit_type(&ty) {
+        out.push_str(&format!("{}i32.const 0\n", " ".repeat(indent)));
+    }
+    ty
+}
+
+/// Take back the slot just loaded if it is a unit's, which leaves nothing on the stack.
+fn emit_unit_drop(out: &mut String, pad: &str, ty: &Type) {
+    if is_unit_type(ty) {
+        out.push_str(&format!("{pad}drop\n"));
+    }
+}
+
 // Expression emission threads distinct lexical and type environments recursively.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gen_expr(
@@ -152,6 +182,7 @@ pub(crate) fn gen_expr(
             if rc_on() && is_counted(&ty) && !moved && !borrowed {
                 emit_dup(out, &pad);
             }
+            emit_unit_drop(out, &pad, &ty);
             ty
         }
         Expr::Call { name, args } => {
@@ -167,8 +198,8 @@ pub(crate) fn gen_expr(
                 let later: Vec<&Expr> = args[i + 1..].iter().collect();
                 let read =
                     to_borrowed && rc_borrow_arg(arg, &later, Some(name), &|n| env.is_borrowed(n));
-                let ty = gen_expr(
-                    arg, out, indent, env, signatures, globals, records, variants, false,
+                let ty = gen_slot(
+                    arg, out, indent, env, signatures, globals, records, variants,
                 );
                 if to_borrowed && !read && is_counted(&ty) {
                     let l = env.declare_local(Type::S32);
@@ -199,7 +230,7 @@ pub(crate) fn gen_expr(
                 panic!("if condition must be s32 or bool");
             }
             let result_ty = expr_type(then_branch, env, signatures, globals, records, variants);
-            let branch_drops = rc_branch_drops(&[then_branch, else_branch], &[&[], &[]]);
+            let branch_drops = rc_branch_drops(&[then_branch, else_branch]);
             out.push_str(&format!("{}(if {}\n", pad, emit_wat_result(&result_ty)));
             out.push_str(&format!("{}  (then\n", pad));
             emit_drop_names(out, &format!("{pad}    "), env, &branch_drops[0]);
@@ -250,20 +281,16 @@ pub(crate) fn gen_expr(
             // RC: a field or element of something that outlives the body binds a
             // borrowed reference: no dup now, no drop later (rc_borrowed_let).
             let borrow_let = rc_borrowed_let(value, body, &|n| env.is_borrowed(n));
-            let value_ty = gen_expr(
-                value, out, indent, env, signatures, globals, records, variants, false,
+            let value_ty = gen_slot(
+                value, out, indent, env, signatures, globals, records, variants,
             );
-            // Only save to local if value type is not unit (unit leaves nothing on stack)
-            let has_binding = !is_unit_type(&value_ty);
-            if has_binding {
-                let idx = env.declare_local(value_ty.clone());
-                out.push_str(&format!("{}local.set {}\n", pad, idx));
-                env.push_binding(name.clone(), idx);
-                if borrow_let {
-                    env.mark_borrowed(idx);
-                } else if rc_on() && is_counted(&value_ty) && !rc_live_in(body).contains(name) {
-                    emit_drop_local(out, &pad, idx, &value_ty);
-                }
+            let idx = env.declare_local(value_ty.clone());
+            out.push_str(&format!("{}local.set {}\n", pad, idx));
+            env.push_binding(name.clone(), idx);
+            if borrow_let {
+                env.mark_borrowed(idx);
+            } else if rc_on() && is_counted(&value_ty) && !rc_live_in(body).contains(name) {
+                emit_drop_local(out, &pad, idx, &value_ty);
             }
             let body_ty = gen_expr(
                 body,
@@ -276,9 +303,7 @@ pub(crate) fn gen_expr(
                 variants,
                 is_tail && !keeps_alive,
             );
-            if has_binding {
-                env.pop_binding();
-            }
+            env.pop_binding();
             if keeps_alive {
                 rc_pop_addr_frame(out, &pad);
             }
@@ -388,14 +413,15 @@ pub(crate) fn gen_expr(
             } else if rc_on() && is_counted(ty) && !rc_take_borrow(expr_node) {
                 emit_dup(out, &pad);
             }
+            emit_unit_drop(out, &pad, ty);
             ty.clone()
         }
         Expr::GlobalSet { name, value } => {
             // Global.set consumes the value, so we save it to a local first
             // and restore it after to return the value for composability
             rc_mark_take(name, value);
-            let value_ty = gen_expr(
-                value, out, indent, env, signatures, globals, records, variants, false,
+            let value_ty = gen_slot(
+                value, out, indent, env, signatures, globals, records, variants,
             );
             let value_local = env.declare_local(value_ty.clone());
             out.push_str(&format!("{}local.set {}\n", pad, value_local));
@@ -414,6 +440,7 @@ pub(crate) fn gen_expr(
             if counted {
                 emit_dup(out, &pad);
             }
+            emit_unit_drop(out, &pad, &value_ty);
             value_ty
         }
         Expr::RecordConstruct {
@@ -445,8 +472,8 @@ pub(crate) fn gen_expr(
                 }
 
                 // Evaluate the field expression
-                gen_expr(
-                    field_expr, out, indent, env, signatures, globals, records, variants, false,
+                gen_slot(
+                    field_expr, out, indent, env, signatures, globals, records, variants,
                 );
 
                 // Store based on field type
@@ -544,6 +571,7 @@ pub(crate) fn gen_expr(
             if let Some(l) = rec_local {
                 emit_drop_local(out, &pad, l, &Type::Record(record_name.clone()));
             }
+            emit_unit_drop(out, &pad, &field_def.ty);
             field_def.ty.clone()
         }
         Expr::VariantConstruct {
@@ -582,7 +610,7 @@ pub(crate) fn gen_expr(
                 out.push_str(&format!("{}i32.add\n", pad));
 
                 // Evaluate the payload expression
-                gen_expr(
+                gen_slot(
                     payload_expr,
                     out,
                     indent,
@@ -591,7 +619,6 @@ pub(crate) fn gen_expr(
                     globals,
                     records,
                     variants,
-                    false,
                 );
 
                 // Store based on payload type
@@ -647,12 +674,70 @@ pub(crate) fn gen_expr(
             // A `_` wildcard is one arm, last (match_arms, as the checker sees it), emitted
             // once as the dispatch's final else. Every arm is the source's own node, so
             // RC's analysis of the function covers it.
+            let nested = matches_nested(cases, &expr_ty);
             let effective = match_arms(cases, &expr_ty, variants);
             let cases = &effective;
             // RC: per arm, the outer bindings that die at its start.
             let arm_bodies: Vec<&Expr> = cases.iter().map(|a| &a.body).collect();
-            let arm_names: Vec<&[String]> = cases.iter().map(|a| a.bindings.as_slice()).collect();
-            let arm_drops = rc_branch_drops(&arm_bodies, &arm_names);
+            let arm_drops = rc_branch_drops(&arm_bodies);
+
+            // A pattern inside a pattern, or a record: each arm is a block, left for the
+            // next one's as soon as a test fails. Every arm's body is emitted once.
+            if nested {
+                let done = format!("$matched_{value_ptr}");
+                out.push_str(&format!(
+                    "{pad}(block {done} {}\n",
+                    emit_wat_result(&result_ty)
+                ));
+                let inner = format!("{pad}    ");
+                for (i, arm) in effective.iter().enumerate() {
+                    let next = format!("$no_match_{value_ptr}_{i}");
+                    out.push_str(&format!("{pad}  (block {next}\n"));
+                    let mut found = Vec::new();
+                    if !arm.is_wildcard() {
+                        let (name, parts) = (&arm.case_name, &arm.parts);
+                        let at = (value_ptr, &expr_ty);
+                        emit_pattern_test(
+                            out, &inner, env, name, parts, at, &next, records, variants, &mut found,
+                        );
+                    }
+                    emit_drop_names(out, &inner, env, &arm_drops[i]);
+                    let saved_binding_count = env.bindings.len();
+                    for (name, (ptr, offset, ty)) in arm.bindings.iter().zip(found) {
+                        emit_field_load(out, &inner, ptr, offset, &ty);
+                        if !bindings_borrowed {
+                            rc_dup_binding(out, &pad, &ty, &arm.body, name);
+                        }
+                        let idx = env.declare_local(ty);
+                        out.push_str(&format!("{inner}local.set {idx}\n"));
+                        env.push_binding(name.clone(), idx);
+                        if bindings_borrowed {
+                            env.mark_borrowed(idx);
+                        }
+                    }
+                    if rc_on() && !scrutinee_borrowed {
+                        emit_drop_local(out, &inner, value_ptr, &expr_ty);
+                    }
+                    gen_expr(
+                        &arm.body,
+                        out,
+                        indent + 4,
+                        env,
+                        signatures,
+                        globals,
+                        records,
+                        variants,
+                        is_tail,
+                    );
+                    while env.bindings.len() > saved_binding_count {
+                        env.pop_binding();
+                    }
+                    out.push_str(&format!("{inner}br {done}\n{pad}  )\n"));
+                }
+                // The checker found an arm for every value.
+                out.push_str(&format!("{pad}  unreachable\n{pad})\n"));
+                return result_ty;
+            }
 
             // Handle Option, Result, and Variant types
             match &expr_ty {
@@ -1139,8 +1224,8 @@ pub(crate) fn gen_expr(
             out.push_str(&format!("{}local.get {}\n", pad, ptr_local));
             out.push_str(&format!("{}i32.const 4\n", pad));
             out.push_str(&format!("{}i32.add\n", pad));
-            gen_expr(
-                value, out, indent, env, signatures, globals, records, variants, false,
+            gen_slot(
+                value, out, indent, env, signatures, globals, records, variants,
             );
             let store_instr = match inner_type {
                 Type::S32 => "i32.store",
@@ -1196,8 +1281,8 @@ pub(crate) fn gen_expr(
             out.push_str(&format!("{}local.get {}\n", pad, ptr_local));
             out.push_str(&format!("{}i32.const 4\n", pad));
             out.push_str(&format!("{}i32.add\n", pad));
-            gen_expr(
-                value, out, indent, env, signatures, globals, records, variants, false,
+            gen_slot(
+                value, out, indent, env, signatures, globals, records, variants,
             );
             let store_instr = match ok_type {
                 Type::S32 => "i32.store",
@@ -1235,8 +1320,8 @@ pub(crate) fn gen_expr(
             out.push_str(&format!("{}local.get {}\n", pad, ptr_local));
             out.push_str(&format!("{}i32.const 4\n", pad));
             out.push_str(&format!("{}i32.add\n", pad));
-            gen_expr(
-                value, out, indent, env, signatures, globals, records, variants, false,
+            gen_slot(
+                value, out, indent, env, signatures, globals, records, variants,
             );
             let store_instr = match err_type {
                 Type::S32 => "i32.store",
@@ -1251,14 +1336,16 @@ pub(crate) fn gen_expr(
             out.push_str(&format!("{}local.get {}\n", pad, ptr_local));
             Type::Result(Box::new(ok_type.clone()), Box::new(err_type.clone()))
         }
+        // unit, the empty tuple: nothing on the stack
+        Expr::TupleConstruct { values } if values.is_empty() => Type::Tuple(vec![]),
         // Tuple: evaluate values, allocate, store fields contiguously
         Expr::TupleConstruct { values } => {
             // First evaluate each value into a temp local, collecting types
             let mut value_types = Vec::new();
             let mut value_locals = Vec::new();
             for val in values {
-                let val_ty = gen_expr(
-                    val, out, indent, env, signatures, globals, records, variants, false,
+                let val_ty = gen_slot(
+                    val, out, indent, env, signatures, globals, records, variants,
                 );
                 let tmp_local = env.declare_local(val_ty.clone());
                 out.push_str(&format!("{}local.set {}\n", pad, tmp_local));
@@ -1375,8 +1462,8 @@ pub(crate) fn gen_expr(
 
             // Evaluate both operands before reading or changing the list header.
             // The value expression can itself push into this same list.
-            gen_expr(
-                value, out, indent, env, signatures, globals, records, variants, false,
+            gen_slot(
+                value, out, indent, env, signatures, globals, records, variants,
             );
             let value_local = env.declare_local(elem_type.clone());
             out.push_str(&format!("{}local.set {}\n", pad, value_local));
@@ -1525,8 +1612,8 @@ pub(crate) fn gen_expr(
             );
             let index_local = env.declare_local(Type::S32);
             out.push_str(&format!("{pad}local.set {index_local}\n"));
-            gen_expr(
-                value, out, indent, env, signatures, globals, records, variants, false,
+            gen_slot(
+                value, out, indent, env, signatures, globals, records, variants,
             );
             let value_local = env.declare_local(elem_type.clone());
             out.push_str(&format!("{pad}local.set {value_local}\n"));
@@ -1659,6 +1746,7 @@ pub(crate) fn gen_expr(
                     emit_drop_local(out, &pad, list_local, &list_ty);
                 }
             }
+            emit_unit_drop(out, &pad, &elem_type);
             elem_type
         }
         // List: len - return length
@@ -2463,24 +2551,13 @@ impl CodegenEnv {
     }
 }
 
-/// RC: for each of the alternative bodies of an `if` or a `match` (with the names
-/// each one binds), the bindings live before the branch point that die at the
-/// start of that body, sorted.
-fn rc_branch_drops(bodies: &[&Expr], binds: &[&[String]]) -> Vec<Vec<String>> {
+/// RC: for each of the alternative bodies of an `if` or a `match`, the bindings live
+/// before the branch point that die at the start of that body, sorted.
+fn rc_branch_drops(bodies: &[&Expr]) -> Vec<Vec<String>> {
     if !rc_on() {
         return vec![Vec::new(); bodies.len()];
     }
-    let outer: Vec<HashSet<String>> = bodies
-        .iter()
-        .zip(binds)
-        .map(|(b, names)| {
-            let mut live = rc_live_in(b);
-            for n in *names {
-                live.remove(n);
-            }
-            live
-        })
-        .collect();
+    let outer: Vec<HashSet<String>> = bodies.iter().map(|b| rc_live_outside(b)).collect();
     let all: HashSet<String> = outer.iter().flatten().cloned().collect();
     outer
         .iter()
@@ -2490,6 +2567,72 @@ fn rc_branch_drops(bodies: &[&Expr], binds: &[&[String]]) -> Vec<Vec<String>> {
             dead
         })
         .collect()
+}
+
+/// Load the value of type `ty` at `offset` in the object `ptr`.
+fn emit_field_load(out: &mut String, pad: &str, ptr: u32, offset: usize, ty: &Type) {
+    let load = match ty {
+        Type::Int => contract_only(),
+        Type::S64 | Type::U64 => "i64.load",
+        Type::F32 => "f32.load",
+        Type::F64 => "f64.load",
+        // Smaller scalars are held as i32, resources are i32 handles, and the rest are
+        // pointers.
+        _ => "i32.load",
+    };
+    out.push_str(&format!(
+        "{pad}local.get {ptr}\n{pad}{load} offset={offset}\n"
+    ));
+}
+
+/// Where a name in a pattern finds its value: a local with an object's address, the offset
+/// in the object, and the type there.
+type Place = (u32, usize, Type);
+
+/// Test the object `at` (a local with its address, and its type) against the pattern
+/// `(name part ...)`, going to the label `next` if it doesn't match. The places of the
+/// names it binds are added to `found`. Only reads, so no count changes.
+#[allow(clippy::too_many_arguments)]
+fn emit_pattern_test(
+    out: &mut String,
+    pad: &str,
+    env: &mut CodegenEnv,
+    name: &str,
+    parts: &[MatchPattern],
+    at: (u32, &Type),
+    next: &str,
+    records: &HashMap<String, RecordDef>,
+    variants: &HashMap<String, VariantDef>,
+    found: &mut Vec<Place>,
+) {
+    let (ptr, ty) = at;
+    let shapes = shapes(ty, records, variants).expect("type checking already performed");
+    let tag = shapes
+        .iter()
+        .position(|s| s.name == name)
+        .expect("type checking already performed");
+    if shapes.len() > 1 {
+        out.push_str(&format!(
+            "{pad}local.get {ptr}\n{pad}i32.load\n{pad}i32.const {tag}\n{pad}i32.ne\n{pad}br_if {next}\n"
+        ));
+    }
+    // A record has no tag before its fields.
+    let mut offset = if matches!(ty, Type::Record(_)) { 0 } else { 4 };
+    for (part, (ty, _)) in parts.iter().zip(&shapes[tag].fields) {
+        match part {
+            MatchPattern::Name(_) => found.push((ptr, offset, ty.clone())),
+            MatchPattern::Case { name, parts } => {
+                emit_field_load(out, pad, ptr, offset, ty);
+                let inner = env.declare_local(Type::S32);
+                out.push_str(&format!("{pad}local.set {inner}\n"));
+                let at = (inner, ty);
+                emit_pattern_test(
+                    out, pad, env, name, parts, at, next, records, variants, found,
+                );
+            }
+        }
+        offset += type_size(ty);
+    }
 }
 
 /// RC: drop the counted bindings named `names`.

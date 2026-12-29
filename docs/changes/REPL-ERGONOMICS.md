@@ -97,7 +97,7 @@ accessors, and the errors never say which you have:
 | Shape | Accessor | Wrong-accessor error |
 | --- | --- | --- |
 | cons-list (e.g. the `on-data` event) | `car` / `cdr` | — |
-| typed-list (e.g. `(list u8)` bytes) | `list-get` | cons-list → `"expected typed list"` (`collections.wisp:106`) |
+| typed-list (e.g. `list<u8>` bytes) | `list-get` | cons-list → `"expected typed list"` (`collections.wisp:106`) |
 | tuple / variant | `match` | → `"match expects a variant"` |
 
 **Suggested fix:** a uniform indexed accessor that works across shapes, or errors
@@ -117,10 +117,10 @@ Must `(bytes->string bytes)` first, which is lossy for non-UTF-8 binary.
 
 **Root cause:** `apply-tcp-send` (`wisp/interpreter/rpc.wisp:675`) guards
 `string-arg?` on *both* args, even though the WIT interface is
-`send((connection-id string) (data (list u8)))` (`rpc.wisp:169`). It can't relay
+`send((connection-id string) (data list<u8>))` (`rpc.wisp:169`). It can't relay
 the very bytes `on-data` just delivered.
 
-**Suggested fix:** accept a `(list u8)` (typed-list) for `data` and marshal it
+**Suggested fix:** accept a `list<u8>` (typed-list) for `data` and marshal it
 directly; keep the string path as sugar.
 
 ### 🔵 F6. `tcp-close-listener` won't close by the id `tcp-listen` returned
