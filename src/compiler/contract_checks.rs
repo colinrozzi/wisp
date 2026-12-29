@@ -428,6 +428,7 @@ fn arm(case_name: &str, bindings: Vec<String>, body: Expr) -> MatchArm {
     MatchArm {
         case_name: case_name.to_string(),
         binding_mult: vec![Multiplicity::Un; bindings.len()],
+        parts: bindings.iter().cloned().map(MatchPattern::Name).collect(),
         bindings,
         body,
     }
@@ -650,9 +651,9 @@ impl Writer<'_> {
                 let mut bodies = Vec::new();
                 for case in cases {
                     let mut inner = scope.clone();
-                    let types = self.payload(&matched.ty, &case.case_name);
-                    for (name, ty) in case.bindings.iter().zip(types) {
-                        inner.insert(name.clone(), Variable { ty, held: None });
+                    let bound = bound(case, &matched.ty, &self.records, &self.variants)?;
+                    for (name, ty, _) in bound {
+                        inner.insert(name, Variable { ty, held: None });
                     }
                     bodies.push(self.lower(&case.body, &inner)?);
                 }

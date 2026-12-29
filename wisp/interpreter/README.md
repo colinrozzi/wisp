@@ -254,7 +254,8 @@ value's type has no case for is an error that names it, as is a wrong number of 
 ; error: wrong number of pattern bindings: (point x)
 ```
 
-Compiled Wisp has them too. Granite's own `match` binds names only.
+Compiled Wisp has them too, and so has Granite's own `match`, meaning the same; there these errors,
+and a value no arm is for, are found as it compiles.
 
 A list made with `list` goes where a `list<T>` is declared, if every item is a `T`, and is a
 `list<T>` from then on: `(team (list "x" "y"))` and `(team (list))` both make a

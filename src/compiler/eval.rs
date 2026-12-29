@@ -624,23 +624,63 @@ fn eval_args<'a>(ctx: &EvalCtx<'a>, args: &'a [Expr], env: &Env) -> Result<Vec<V
     args.iter().map(|a| eval_expr(ctx, a, env)).collect()
 }
 
-/// The arm that matches `scrut`, and the payload values it binds.
+/// The arm that matches `scrut`, and the values it binds.
 fn matching_arm(scrut: Value, cases: &[MatchArm]) -> Result<(&MatchArm, Vec<Value>)> {
-    let (case, payload) = match scrut {
-        Value::Variant { case, payload } => (case, payload),
-        Value::Opt(Some(v)) => ("some".to_string(), vec![*v]),
-        Value::Opt(None) => ("none".to_string(), vec![]),
-        Value::Res(Ok(v)) => ("ok".to_string(), vec![*v]),
-        Value::Res(Err(v)) => ("err".to_string(), vec![*v]),
+    let (case, payload) = case_of(&scrut)?;
+    // The first named arm that matches, else a `_` wildcard arm.
+    for arm in cases.iter().filter(|a| a.case_name == case) {
+        if parts_match(&arm.parts, &payload)? {
+            let mut found = Vec::new();
+            bind_parts(&arm.parts, scrut, &mut found);
+            return Ok((arm, found));
+        }
+    }
+    let wild = cases.iter().find(|a| a.is_wildcard());
+    let arm = wild.ok_or_else(|| anyhow!("eval: no match arm for case '{}'", case))?;
+    Ok((arm, Vec::new()))
+}
+
+/// The case a value is, as a pattern names it, and what is in it.
+fn case_of(value: &Value) -> Result<(&str, Vec<&Value>)> {
+    Ok(match value {
+        Value::Variant { case, payload } => (case, payload.iter().collect()),
+        Value::Record { name, fields } => (name, fields.iter().collect()),
+        Value::Opt(Some(v)) => ("some", vec![&**v]),
+        Value::Opt(None) => ("none", vec![]),
+        Value::Res(Ok(v)) => ("ok", vec![&**v]),
+        Value::Res(Err(v)) => ("err", vec![&**v]),
         other => bail!("eval: match on non-variant value {:?}", other),
+    })
+}
+
+/// Whether `values` match the parts of a pattern.
+fn parts_match(parts: &[MatchPattern], values: &[&Value]) -> Result<bool> {
+    for (part, value) in parts.iter().zip(values) {
+        if let MatchPattern::Case { name, parts } = part {
+            let (case, payload) = case_of(value)?;
+            if case != name || !parts_match(parts, &payload)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// What the names in the parts of a pattern bind in `value`, which matches it.
+fn bind_parts(parts: &[MatchPattern], value: Value, out: &mut Vec<Value>) {
+    let values = match value {
+        Value::Variant { payload, .. } => payload,
+        Value::Record { fields, .. } => fields,
+        Value::Opt(v) => v.into_iter().map(|v| *v).collect(),
+        Value::Res(Ok(v) | Err(v)) => vec![*v],
+        _ => Vec::new(),
     };
-    // First an exact case arm, else a `_` wildcard arm.
-    let arm = cases
-        .iter()
-        .find(|a| a.case_name == case)
-        .or_else(|| cases.iter().find(|a| a.case_name == "_"))
-        .ok_or_else(|| anyhow!("eval: no match arm for case '{}'", case))?;
-    Ok((arm, payload))
+    for (part, value) in parts.iter().zip(values) {
+        match part {
+            MatchPattern::Name(_) => out.push(value),
+            MatchPattern::Case { parts, .. } => bind_parts(parts, value, out),
+        }
+    }
 }
 
 fn as_int(v: &Value) -> Result<i64> {

@@ -637,6 +637,46 @@ fn record_arm_mults(cases: &[&MatchArm], expr_ty: &Type, variants: &HashMap<Stri
     }
 }
 
+/// The type of a match with a pattern inside a pattern, or on a record (patterns.rs).
+/// `check` gives the type of an arm's body, with the names its pattern binds.
+fn check_nested_match(
+    cases: &[MatchArm],
+    ty: &Type,
+    records: &HashMap<String, RecordDef>,
+    variants: &HashMap<String, VariantDef>,
+    check: &dyn Fn(&Expr, Vec<Bound>) -> Result<Type>,
+) -> Result<Type> {
+    let mut arms = Vec::new();
+    for arm in cases {
+        if let Some(name) = arm.duplicate() {
+            bail!("duplicate binding '{name}' in match: {arm}");
+        }
+        let bound = bound(arm, ty, records, variants)?;
+        let mults = bound.iter().map(|(_, _, m)| *m).collect();
+        LIN_TYPES.with(|l| l.borrow_mut().arm_mults.insert(arm, mults));
+        arms.push((arm, bound));
+    }
+    check_covered(cases, ty, records, variants)?;
+    let mut result: Option<Type> = None;
+    for (arm, bound) in arms {
+        let arm_ty = check(&arm.body, bound)?;
+        let joined = match &result {
+            None => arm_ty,
+            Some(expected) => match join_types(expected, &arm_ty) {
+                Some(ty) => ty,
+                None => bail_at!(
+                    &arm.body,
+                    "match arms must return the same type, got {:?} and {:?}",
+                    expected,
+                    arm_ty
+                ),
+            },
+        };
+        result = Some(joined);
+    }
+    result.ok_or_else(|| anyhow!("match expression must have at least one case"))
+}
+
 /// A match arm's bindings' multiplicities, as `check_expr` recorded them from the
 /// scrutinee's type (`record_arm_mults`), so a capability or a linear value carried in a
 /// variant, an option or a result can't be dropped or copied through a match. An arm it
@@ -1051,6 +1091,13 @@ fn check_bare_expr(
         }
         Expr::Match { expr, cases } => {
             let expr_ty = check_expr(expr, env, signatures, globals, records, variants)?;
+            if matches_nested(cases, &expr_ty) {
+                return check_nested_match(cases, &expr_ty, records, variants, &|body, bound| {
+                    let mut arm_env = env.clone();
+                    arm_env.extend(bound.into_iter().map(|(name, ty, _)| (name, ty)));
+                    check_expr(body, &arm_env, signatures, globals, records, variants)
+                });
+            }
             // A `_` wildcard is one arm (match_arms): its body is checked once, here, and
             // it covers every case the concrete arms leave.
             let effective = match_arms(cases, &expr_ty, variants);
@@ -1243,7 +1290,7 @@ fn check_bare_expr(
                     result_ty.ok_or_else(|| anyhow!("match expression must have at least one case"))
                 }
                 _ => bail!(
-                    "match expression must be a variant, option, or result type, got {:?}",
+                    "match expression must be a variant, option, result, or record type, got {:?}",
                     expr_ty
                 ),
             }

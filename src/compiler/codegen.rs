@@ -647,11 +647,70 @@ pub(crate) fn gen_expr(
             // A `_` wildcard is one arm, last (match_arms, as the checker sees it), emitted
             // once as the dispatch's final else. Every arm is the source's own node, so
             // RC's analysis of the function covers it.
+            let nested = matches_nested(cases, &expr_ty);
             let effective = match_arms(cases, &expr_ty, variants);
             let cases = &effective;
             // RC: per arm, the outer bindings that die at its start.
             let arm_bodies: Vec<&Expr> = cases.iter().map(|a| &a.body).collect();
             let arm_drops = rc_branch_drops(&arm_bodies);
+
+            // A pattern inside a pattern, or a record: each arm is a block, left for the
+            // next one's as soon as a test fails. Every arm's body is emitted once.
+            if nested {
+                let done = format!("$matched_{value_ptr}");
+                out.push_str(&format!(
+                    "{pad}(block {done} {}\n",
+                    emit_wat_result(&result_ty)
+                ));
+                let inner = format!("{pad}    ");
+                for (i, arm) in effective.iter().enumerate() {
+                    let next = format!("$no_match_{value_ptr}_{i}");
+                    out.push_str(&format!("{pad}  (block {next}\n"));
+                    let mut found = Vec::new();
+                    if !arm.is_wildcard() {
+                        let (name, parts) = (&arm.case_name, &arm.parts);
+                        let at = (value_ptr, &expr_ty);
+                        emit_pattern_test(
+                            out, &inner, env, name, parts, at, &next, records, variants, &mut found,
+                        );
+                    }
+                    emit_drop_names(out, &inner, env, &arm_drops[i]);
+                    let saved_binding_count = env.bindings.len();
+                    for (name, (ptr, offset, ty)) in arm.bindings.iter().zip(found) {
+                        emit_field_load(out, &inner, ptr, offset, &ty);
+                        if !bindings_borrowed {
+                            rc_dup_binding(out, &pad, &ty, &arm.body, name);
+                        }
+                        let idx = env.declare_local(ty);
+                        out.push_str(&format!("{inner}local.set {idx}\n"));
+                        env.push_binding(name.clone(), idx);
+                        if bindings_borrowed {
+                            env.mark_borrowed(idx);
+                        }
+                    }
+                    if rc_on() && !scrutinee_borrowed {
+                        emit_drop_local(out, &inner, value_ptr, &expr_ty);
+                    }
+                    gen_expr(
+                        &arm.body,
+                        out,
+                        indent + 4,
+                        env,
+                        signatures,
+                        globals,
+                        records,
+                        variants,
+                        is_tail,
+                    );
+                    while env.bindings.len() > saved_binding_count {
+                        env.pop_binding();
+                    }
+                    out.push_str(&format!("{inner}br {done}\n{pad}  )\n"));
+                }
+                // The checker found an arm for every value.
+                out.push_str(&format!("{pad}  unreachable\n{pad})\n"));
+                return result_ty;
+            }
 
             // Handle Option, Result, and Variant types
             match &expr_ty {
@@ -2478,6 +2537,72 @@ fn rc_branch_drops(bodies: &[&Expr]) -> Vec<Vec<String>> {
             dead
         })
         .collect()
+}
+
+/// Load the value of type `ty` at `offset` in the object `ptr`.
+fn emit_field_load(out: &mut String, pad: &str, ptr: u32, offset: usize, ty: &Type) {
+    let load = match ty {
+        Type::Int => contract_only(),
+        Type::S64 | Type::U64 => "i64.load",
+        Type::F32 => "f32.load",
+        Type::F64 => "f64.load",
+        // Smaller scalars are held as i32, resources are i32 handles, and the rest are
+        // pointers.
+        _ => "i32.load",
+    };
+    out.push_str(&format!(
+        "{pad}local.get {ptr}\n{pad}{load} offset={offset}\n"
+    ));
+}
+
+/// Where a name in a pattern finds its value: a local with an object's address, the offset
+/// in the object, and the type there.
+type Place = (u32, usize, Type);
+
+/// Test the object `at` (a local with its address, and its type) against the pattern
+/// `(name part ...)`, going to the label `next` if it doesn't match. The places of the
+/// names it binds are added to `found`. Only reads, so no count changes.
+#[allow(clippy::too_many_arguments)]
+fn emit_pattern_test(
+    out: &mut String,
+    pad: &str,
+    env: &mut CodegenEnv,
+    name: &str,
+    parts: &[MatchPattern],
+    at: (u32, &Type),
+    next: &str,
+    records: &HashMap<String, RecordDef>,
+    variants: &HashMap<String, VariantDef>,
+    found: &mut Vec<Place>,
+) {
+    let (ptr, ty) = at;
+    let shapes = shapes(ty, records, variants).expect("type checking already performed");
+    let tag = shapes
+        .iter()
+        .position(|s| s.name == name)
+        .expect("type checking already performed");
+    if shapes.len() > 1 {
+        out.push_str(&format!(
+            "{pad}local.get {ptr}\n{pad}i32.load\n{pad}i32.const {tag}\n{pad}i32.ne\n{pad}br_if {next}\n"
+        ));
+    }
+    // A record has no tag before its fields.
+    let mut offset = if matches!(ty, Type::Record(_)) { 0 } else { 4 };
+    for (part, (ty, _)) in parts.iter().zip(&shapes[tag].fields) {
+        match part {
+            MatchPattern::Name(_) => found.push((ptr, offset, ty.clone())),
+            MatchPattern::Case { name, parts } => {
+                emit_field_load(out, pad, ptr, offset, ty);
+                let inner = env.declare_local(Type::S32);
+                out.push_str(&format!("{pad}local.set {inner}\n"));
+                let at = (inner, ty);
+                emit_pattern_test(
+                    out, pad, env, name, parts, at, next, records, variants, found,
+                );
+            }
+        }
+        offset += type_size(ty);
+    }
 }
 
 /// RC: drop the counted bindings named `names`.
