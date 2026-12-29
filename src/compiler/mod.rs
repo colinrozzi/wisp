@@ -19,8 +19,8 @@ mod rc;
 use rc::*;
 mod eval;
 pub use eval::{
-    Host, NullHost, Value, eval_repl_expr, eval_repl_expr_with_host, eval_source,
-    eval_source_entry_with_host, eval_source_with_host,
+    EvalOptions, Host, NullHost, Value, eval_repl_expr, eval_repl_expr_with_host, eval_source,
+    eval_source_entry_with_host, eval_source_with_host, eval_source_with_options,
 };
 mod repl;
 pub use repl::{Outcome, ReplSession};
@@ -30,7 +30,10 @@ mod type_syntax;
 pub(crate) use type_syntax::*;
 mod contracts;
 pub(crate) use contracts::*;
-pub use contracts::{Contract, ContractOp};
+pub use contracts::{Condition, Contract, ContractOp};
+mod contract_checks;
+pub(crate) use contract_checks::add_contract_checks;
+pub use contract_checks::{CONTRACT_FAILED, Contracts, Internal};
 mod macros;
 mod wisp_contract;
 mod wisp_emit;
@@ -728,6 +731,9 @@ pub struct EmitOptions {
     /// objects are freed when their last reference goes, and `list-push` has value
     /// semantics. `GRANITE_RC=0` turns it off for every compile, `=1` on.
     pub rc: bool,
+    /// Which contracts are checked at run time: `requires` by default.
+    /// `GRANITE_CONTRACTS` overrides it for every compile.
+    pub contracts: Contracts,
 }
 
 impl Default for EmitOptions {
@@ -737,6 +743,7 @@ impl Default for EmitOptions {
             pact: false,
             debug_heap: false,
             rc: true,
+            contracts: Contracts::default(),
         }
     }
 }
@@ -894,7 +901,8 @@ fn compile_on_this_stack(
 
     // The shared front + middle (parse -> expand -> lower -> type-check). Both
     // back-ends -- codegen below and the tree-walking `eval` -- consume its output.
-    let (mut prog, signatures) = analyze(&src, &base_dir, &mut visited, &ctx)?;
+    let (mut prog, mut signatures) = analyze(&src, &base_dir, &mut visited, &ctx)?;
+    add_contract_checks(&mut prog, &mut signatures, emit.contracts)?;
     let mut denied = Vec::new();
     if let Some(keep) = keep {
         let (kept, left_out): (Vec<Import>, Vec<Import>) = std::mem::take(&mut prog.imports)
@@ -1258,6 +1266,11 @@ pub enum Expr {
     /// is only in a `Function::contract`, so a back-end never meets one in a body.
     Contract {
         op: ContractOp,
+        args: Vec<Expr>,
+    },
+    /// An operation only the compiler writes, in the code that checks a contract.
+    Internal {
+        op: Internal,
         args: Vec<Expr>,
     },
 }

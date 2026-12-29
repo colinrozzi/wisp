@@ -114,7 +114,9 @@
       (i32.or (string=? name "string=?")
         (i32.or (string=? name "substring")
           (i32.or (string=? name "bytes->string")
-            (i32.or (string=? name "string->bytes") (text-primitive? name))))))))
+            (i32.or (string=? name "string->bytes")
+              (i32.or (i32.or (string=? name "bytes-slice") (string=? name "bytes-concat"))
+                (text-primitive? name)))))))))
 
 (fn text-primitive? ((name string)) s32
   (i32.or (i32.or (string=? name "utf8-length") (string=? name "utf8-offset"))
@@ -166,6 +168,96 @@
     (value-case (list-get args 0)
       ((text s) (str-to-bytes (list-get args 0)))
       (else (failure "string->bytes expects a string")))))
+
+; bytes-slice and bytes-concat: list<u8> cut and joined as the packed buffers they are, so
+; that a file goes over the wire in pieces and back without a value for each of its bytes
+; (ticket t-fd7df3). A typed list of u8 is taken too. What they give is always packed.
+
+; How many bytes a list<u8> has, or -1 when V isn't one.
+(fn byte-list-len ((v value)) s32
+  (value-case v
+    ((bytes b) (bytes-len b))
+    ((typed-list element items) (if (string=? (symbol-name element) "u8") (list-len items) -1))
+    (else -1)))
+; Bytes FROM .. FROM + N of a list<u8> to the address DST; the address after them.
+(fn copy-byte-items ((items (list value)) (from s32) (n s32) (dst s32)) s32
+  (if (i32.eq n 0) dst
+    (begin (i32.store8 dst (u8 (byte-code (list-get items from))))
+      (copy-byte-items items (i32.add from 1) (i32.sub n 1) (i32.add dst 1)))))
+(fn copy-byte-list ((v value) (from s32) (n s32) (dst s32)) s32
+  (value-case v
+    ((bytes b)
+      (i32.add n (copy-bytes-in dst (i32.add (i32.add (string-addr b) 4) from) 0 n)))
+    ((typed-list element items)
+      (begin (charge-items n) (copy-byte-items items from n dst)))
+    (else dst)))
+; The bytes in a raw [len][data] block, which it frees.
+(fn take-bytes ((buf s32)) value
+  (let (b (string-from-addr buf)) (begin (heap-free buf) (bytes b))))
+
+(fn slice-bytes ((data value) (start s32) (n s32)) value
+  (if (heap-short? (i64.extend_i32_u n)) (limit-failure)
+    (begin
+      (charge-bytes n)
+      (value-case data
+        ((bytes b) (bytes (substring b start (i32.add start n))))
+        (else
+          (let (buf (heap-alloc (i32.add n 4)))
+            (begin
+              (i32.store buf n)
+              (copy-byte-list data start n (i32.add buf 4))
+              (take-bytes buf))))))))
+; (bytes-slice data start end): bytes START up to END, as substring takes them.
+(fn apply-bytes-slice ((args (list value))) value
+  (if (i32.ne (list-len args) 3) (failure "bytes-slice expects (bytes-slice data start end)")
+    (let (len (byte-list-len (list-get args 0)))
+      (if (i32.lt_s len 0) (failure "bytes-slice expects a list<u8>")
+        (value-case (list-get args 1)
+          ((integer start)
+            (value-case (list-get args 2)
+              ((integer end)
+                (if (i32.and (i32.ge_s start 0) (i32.and (i32.ge_s end start) (i32.le_s end len)))
+                  (slice-bytes (list-get args 0) start (i32.sub end start))
+                  (failure "bytes-slice bounds out of range")))
+              (else (failure "bytes-slice expects s32 bounds"))))
+          (else (failure "bytes-slice expects s32 bounds")))))))
+
+; The length of PARTS joined, or -1 - i when part i isn't a list<u8>. It charges a step a
+; part, and stops short past the limit (charge-walk).
+(fn joined-length ((parts (list value)) (i s32) (total s64)) s64
+  (if (if (charge-walk) 1 (i32.ge_s i (list-len parts))) total
+    (let (n (byte-list-len (list-get parts i)))
+      (if (i32.lt_s n 0) (i64.sub -1s64 (i64.extend_i32_s i))
+        (joined-length parts (i32.add i 1) (i64.add total (i64.extend_i32_s n)))))))
+(fn copy-parts ((parts (list value)) (i s32) (dst s32)) s32
+  (if (i32.ge_s i (list-len parts)) dst
+    (let (part (list-get parts i))
+      (copy-parts parts (i32.add i 1) (copy-byte-list part 0 (byte-list-len part) dst)))))
+(fn join-bytes ((parts (list value))) value
+  (let (total (joined-length parts 0 0s64))
+    (if (i64.lt_s total 0s64)
+      (failure (string-append "bytes-concat expects a list of list<u8>, but item "
+        (string-append (show-integer (i32.wrap_i64 (i64.sub -1s64 total))) " isn't one")))
+      (if (if (heap-short? total) 1 (walked-out?)) (limit-failure)
+        (let (n (i32.wrap_i64 total))
+          (let (buf (heap-alloc (i32.add n 4)))
+            (begin
+              (charge-bytes n)
+              (i32.store buf n)
+              (copy-parts parts 0 (i32.add buf 4))
+              (take-bytes buf))))))))
+; (bytes-concat parts): the list<u8>s in a list, joined; none gives no bytes.
+(fn apply-bytes-concat ((args (list value))) value
+  (let (wrong (failure "bytes-concat expects one argument, a list of list<u8>"))
+    (if (i32.ne (list-len args) 1) wrong
+      (value-case (list-get args 0)
+        ((sequence parts) (join-bytes parts))
+        ((typed-list element parts) (join-bytes parts))
+        ; bytes, not a list of them: their first item is what's wrong
+        ((bytes b)
+          (join-bytes (if (i32.eq (bytes-len b) 0) (list-new value)
+            (list-push (list-new value) (bytes-ref b 0)))))
+        (else wrong)))))
 
 ; string-append joins any number of strings; with none it gives "".
 (fn append-strings ((args (list value)) (index s32) (out string)) value
@@ -370,12 +462,14 @@
   (if (string=? name "string-index") (apply-string-index args)
   (if (string=? name "bytes->string") (apply-bytes-to-string args)
     (if (string=? name "string->bytes") (apply-string-to-bytes args)
+    (if (string=? name "bytes-slice") (apply-bytes-slice args)
+    (if (string=? name "bytes-concat") (apply-bytes-concat args)
     (if (string=? name "string-append") (rt-string-append args)
     (if (string=? name "string-len") (rt-string-len args)
     (if (string=? name "string=?") (rt-string-eq args)
     (if (string=? name "string-ref") (rt-string-ref args)
     (if (string=? name "substring") (rt-substring args)
-      (failure "wrong number of arguments")))))))))))
+      (failure "wrong number of arguments")))))))))))))
 
 ; (from reader.wisp: the host wrappers use it too, in a compiled package)
 ; The value of hex digit `c` (0-9, a-f, A-F), or -1.

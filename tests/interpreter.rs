@@ -635,6 +635,87 @@ fn test_interpreter_control_character_escapes() {
     }
 }
 
+/// (bytes-slice data start end) and (bytes-concat parts), ticket t-fd7df3.
+#[test]
+fn test_interpreter_bytes_slice_and_concat() {
+    let mut s = session();
+    eval(&mut s, r#"(define b (string->bytes "h\xffllo")) 1"#, "1");
+    // The same bytes as a typed list, which packed bytes are equal to.
+    eval(
+        &mut s,
+        "(define t (list-push (bytes-slice b 0 4) 111)) (equal? t b)",
+        "1",
+    );
+    let range = "error: bytes-slice bounds out of range";
+    for data in ["b", "t"] {
+        for (source, expected) in [
+            ("(bytes-slice X 1 3)", "#<list u8 (#<u8 255> #<u8 108>)>"),
+            ("(bytes-slice X 0 0)", "#<list u8 ()>"),
+            ("(bytes-slice X 5 5)", "#<list u8 ()>"),
+            ("(equal? (bytes-slice X 0 5) b)", "1"),
+            (
+                "(bytes->string (bytes-concat (list X (bytes-slice X 2 2) (bytes-slice X 4 5))))",
+                r#""h\xfflloo""#,
+            ),
+            ("(bytes-slice X 0 6)", range),
+            ("(bytes-slice X 6 6)", range),
+            ("(bytes-slice X -1 2)", range),
+            ("(bytes-slice X 3 2)", range),
+            ("(bytes-slice X -2147483648 2147483647)", range),
+            (
+                "(bytes-slice X 0 1s64)",
+                "error: bytes-slice expects s32 bounds",
+            ),
+            (
+                "(bytes-slice X 0)",
+                "error: bytes-slice expects (bytes-slice data start end)",
+            ),
+            (
+                "(bytes-concat (list X \"text\"))",
+                "error: bytes-concat expects a list of list<u8>, but item 1 isn't one",
+            ),
+            // The bytes themselves, not a list of them.
+            (
+                "(bytes-concat X)",
+                "error: bytes-concat expects a list of list<u8>, but item 0 isn't one",
+            ),
+            (
+                "(bytes-concat X X)",
+                "error: bytes-concat expects one argument, a list of list<u8>",
+            ),
+        ] {
+            eval(&mut s, &source.replace('X', data), expected);
+        }
+    }
+    for (source, expected) in [
+        ("(bytes-concat (list))", "#<list u8 ()>"),
+        ("(bytes-concat (list-new (list u8)))", "#<list u8 ()>"),
+        (
+            "(equal? (bytes-concat (list-push (list-new (list u8)) b)) b)",
+            "1",
+        ),
+        (
+            "(bytes-concat \"text\")",
+            "error: bytes-concat expects one argument, a list of list<u8>",
+        ),
+        (
+            "(bytes-slice \"text\" 0 1)",
+            "error: bytes-slice expects a list<u8>",
+        ),
+        (
+            "(bytes-slice (list-push (list-new s32) 1) 0 1)",
+            "error: bytes-slice expects a list<u8>",
+        ),
+        // A builtin is a value.
+        (
+            "(define join bytes-concat) (length (join (list b b)))",
+            "10",
+        ),
+    ] {
+        eval(&mut s, source, expected);
+    }
+}
+
 /// `#"..."#` is the text between the quotes, exactly (t-898007).
 #[test]
 fn test_interpreter_raw_strings() {

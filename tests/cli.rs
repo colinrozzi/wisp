@@ -161,3 +161,48 @@ fn test_cli_run_with_dependency() {
     let err = run_err(&[&user, "quadruple", "5"]);
     assert!(err.contains("--dep math="), "{err}");
 }
+
+/// A failed contract is reported in words, not as a backtrace, and `--contracts` and
+/// `GRANITE_CONTRACTS` say which are checked.
+#[test]
+fn test_cli_contracts() {
+    let source = "(export (fn half ((n s32)) s32
+  (requires (> n 0))
+  (ensures (r) (== (* 2 r) n))
+  (i32.div_s n 2)))
+(fn low () s32 (half -4))
+(fn odd () s32 (half 5))";
+    let requires = "contract failed: requires (> n 0) of 'half', at contracts.wisp:2:13";
+    let ensures = "contract failed: ensures (== (* 2 r) n) of 'half', at contracts.wisp:3:16";
+    let wasm = compile("contracts", source);
+    let path = wasm.replace(".wasm", ".wisp");
+
+    assert_eq!(run_ok(&[&wasm, "half", "5"]), "2");
+    let err = run_err(&[&wasm, "half", "-4"]);
+    assert!(err.contains(requires), "{err}");
+    assert!(!err.contains("backtrace"), "{err}");
+
+    let eval = |args: &[&str], env: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_granite"))
+            .args([&["eval", &path, "--entry"], args].concat())
+            .env("GRANITE_CONTRACTS", env)
+            .output()
+            .expect("run granite");
+        String::from_utf8_lossy(&out.stdout).into_owned() + &stderr(&out)
+    };
+    assert!(eval(&["low"], "").contains(requires));
+    assert_eq!(eval(&["odd"], ""), "2\n");
+    assert!(eval(&["odd", "--contracts", "all"], "").contains(ensures));
+    assert_eq!(eval(&["low", "--contracts", "off"], ""), "-2\n");
+    // The variable has the last word.
+    assert_eq!(eval(&["low", "--contracts", "all"], "off"), "-2\n");
+    assert!(
+        eval(&["low"], "some").contains("GRANITE_CONTRACTS: 'some' is not off, requires or all")
+    );
+
+    let checked = wasm.replace(".wasm", "-all");
+    let out = granite(&["compile", &path, &checked, "--contracts", "all"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let err = run_err(&[&format!("{checked}.wasm"), "half", "5"]);
+    assert!(err.contains(ensures), "{err}");
+}

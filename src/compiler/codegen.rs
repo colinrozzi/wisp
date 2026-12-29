@@ -12,6 +12,40 @@ fn emit_index_check(out: &mut String, pad: &str, index: u32, object: u32) {
     ));
 }
 
+thread_local! {
+    /// What each contract failure says, for `emit_failure_functions`.
+    static FAILURES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The function that traps with `message` as its name. A trap carries no words of its own,
+/// but its backtrace names the function it was in, whatever runs the module.
+fn failure_function(message: &str) -> String {
+    FAILURES.with_borrow_mut(|all| {
+        let known = all.iter().position(|m| m == message);
+        let i = known.unwrap_or_else(|| {
+            all.push(message.to_string());
+            all.len() - 1
+        });
+        format!("$__contract_failed_{i}")
+    })
+}
+
+fn emit_failure_functions(out: &mut String) {
+    for (i, message) in FAILURES.take().iter().enumerate() {
+        let mut name = String::new();
+        for c in message.chars() {
+            match c {
+                '"' | '\\' => name.extend(['\\', c]),
+                c if c.is_control() => name.push_str(&format!("\\u{{{:x}}}", c as u32)),
+                c => name.push(c),
+            }
+        }
+        out.push_str(&format!(
+            "  (func $__contract_failed_{i} (@name \"{name}\") unreachable)\n"
+        ));
+    }
+}
+
 // Expression emission threads distinct lexical and type environments recursively.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gen_expr(
@@ -30,6 +64,46 @@ pub(crate) fn gen_expr(
     let expr_node = expr;
     match expr {
         Expr::Contract { .. } => contract_only(),
+        Expr::Internal { op, args } => {
+            let arg = args.first().map(|e| {
+                gen_expr(
+                    e, out, indent, env, signatures, globals, records, variants, false,
+                )
+            });
+            let ty = op
+                .result_type(arg.clone())
+                .expect("the compiler wrote a well-typed operation");
+            match op {
+                Internal::Fail(message) => out.push_str(&format!(
+                    "{pad}call {}\n{pad}unreachable\n",
+                    failure_function(message)
+                )),
+                Internal::TupleField(i) => {
+                    let Some(Type::Tuple(fields)) = &arg else {
+                        unreachable!("result_type wants a tuple")
+                    };
+                    let offset: usize = fields[..*i].iter().map(type_size).sum();
+                    let load = match &ty {
+                        Type::S64 | Type::U64 => "i64.load",
+                        Type::F32 => "f32.load",
+                        Type::F64 => "f64.load",
+                        _ => "i32.load",
+                    };
+                    let tuple = env.declare_local(Type::S32);
+                    out.push_str(&format!(
+                        "{pad}local.tee {tuple}\n{pad}{load} offset={offset}\n"
+                    ));
+                    if rc_on() {
+                        if is_counted(&ty) {
+                            emit_dup(out, &pad);
+                        }
+                        emit_drop_local(out, &pad, tuple, &Type::Tuple(fields.clone()));
+                    }
+                }
+                Internal::Retype(_) | Internal::Unit => {}
+            }
+            ty
+        }
         Expr::At { .. } => unreachable!("strip_locations ran before codegen"),
         Expr::Int { value, ty } => {
             let instr = match ty {
@@ -3411,6 +3485,7 @@ pub(crate) fn generate_wat_pack_denying(
     let _rc = rc.then(|| RcModuleScope::enter(debug_heap));
     rc_infer_borrowed(&prog.functions);
     let _static_strings = StaticStringsScope::enter();
+    FAILURES.take();
     let mut out = String::new();
     out.push_str("(module\n");
 
@@ -3597,6 +3672,8 @@ pub(crate) fn generate_wat_pack_denying(
         out.push_str(&body);
         out.push_str("  )\n");
     }
+
+    emit_failure_functions(&mut out);
 
     // Validators for the exports' inputs (cgrf_validate.rs), then the wrappers
     let mut validators = super::cgrf_validate::Validators::new(&records_map, &variants_map);
@@ -6770,9 +6847,10 @@ pub fn compile_repl_expr_pack(
     };
 
     // Type check
-    let full_signatures = collect_signatures(&prog)?;
+    let mut full_signatures = collect_signatures(&prog)?;
     type_check(&prog, &full_signatures, &ctx)?;
     prog.strip_locations();
+    add_contract_checks(&mut prog, &mut full_signatures, Contracts::default())?;
 
     // Generate Pack/Graph ABI WAT
     let wat = generate_wat_pack(&prog, &full_signatures, &EmitOptions::default());
@@ -6854,9 +6932,10 @@ pub fn compile_repl_expr_pack_wat(
         data_segments: vec![],
     };
 
-    let full_signatures = collect_signatures(&prog)?;
+    let mut full_signatures = collect_signatures(&prog)?;
     type_check(&prog, &full_signatures, &ctx)?;
     prog.strip_locations();
+    add_contract_checks(&mut prog, &mut full_signatures, Contracts::default())?;
 
     Ok(generate_wat_pack(
         &prog,

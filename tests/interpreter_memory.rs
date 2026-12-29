@@ -83,6 +83,67 @@ fn packed_bytes_are_read_without_unpacking_them() {
     );
 }
 
+/// A pack's bytes travel as 64 KiB pieces, the last one what's left (ticket t-fd7df3).
+#[test]
+fn bytes_are_cut_and_joined_without_unpacking_them() {
+    let mut s = session();
+    for (source, expected) in [
+        // 1.1 MiB, which unpacked would be 31.
+        (
+            "(define b (bytes-concat (list (string->bytes (text 20)) (string->bytes (text 17)) (string->bytes \"end\")))) (length b)",
+            "1179651",
+        ),
+        (
+            "(define cut (lambda (data from out)
+               (let (to (+ from 65536))
+                 (if (< to (length data)) (cut data to (list-push out (bytes-slice data from to)))
+                   (list-push out (bytes-slice data from (length data)))))))",
+            "#<closure>",
+        ),
+        ("(define pieces (cut b 0 (list))) (length pieces)", "19"),
+        ("(bytes->string (list-get pieces 18))", "\"end\""),
+        ("(equal? (bytes-concat pieces) b)", "1"),
+        // What they give is packed: unpacked, 32 MiB is 896, past the limit.
+        ("(define big (string->bytes (text 25))) 1", "1"),
+        ("(length (bytes-slice big 1 33554432))", "33554431"),
+        ("(length (bytes-concat (list big big)))", "67108864"),
+    ] {
+        assert_eq!(s.evaluate(source).unwrap(), expected, "{source}");
+    }
+}
+
+/// Each slice or join is one call, but a loop of them ends as any that copies does.
+#[test]
+fn slicing_and_joining_charge_for_what_they_copy() {
+    let mut s = session();
+    for source in [
+        "(define b (string->bytes (text 25)))",
+        "(define typed (list-push (bytes-slice b 0 640000) 1))",
+        "(step-limit 100000)",
+    ] {
+        let answer = s.evaluate(source).unwrap();
+        assert!(!answer.starts_with("error"), "{source}: {answer}");
+    }
+    // Each costs some 8,000 or 10,000 steps.
+    for call in [
+        "(bytes-slice b 0 33554432)",
+        "(bytes-concat (list b))",
+        "(bytes-slice typed 0 640000)",
+        "(bytes-concat (list typed))",
+    ] {
+        s.evaluate(&format!(
+            "(define spin (lambda (n) (if (= n 0) 0 (begin {call} (spin (- n 1))))))"
+        ))
+        .unwrap();
+        assert_eq!(s.evaluate("(spin 5)").unwrap(), "0", "{call}");
+        let answer = s.evaluate("(spin 20)").unwrap();
+        assert!(
+            answer.starts_with("error: evaluation step limit"),
+            "{call}: {answer}"
+        );
+    }
+}
+
 /// Each source ends with the error EXPECTED starts, and its session still answers.
 fn fails(cases: &[(&str, &str)]) {
     let mut wrong = String::new();
@@ -133,6 +194,17 @@ fn one_call_that_needs_too_much_is_refused() {
         ("(make-vector 2000000000 0)", LIMIT),
         (
             "(define t (text 25)) (string-append t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t)",
+            LIMIT,
+        ),
+        (
+            "(define b (string->bytes (text 26))) (bytes-concat (list b b b b))",
+            LIMIT,
+        ),
+        // 2^32 bytes and one: a length an s32 can't hold.
+        (
+            "(define b (string->bytes (text 26)))
+             (define times (lambda (n out) (if (= n 0) out (times (- n 1) (list-push out b)))))
+             (bytes-concat (times 64 (list (string->bytes \"x\"))))",
             LIMIT,
         ),
         // Packed bytes take a byte each; unpacked, 28.

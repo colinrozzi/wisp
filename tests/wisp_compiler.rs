@@ -597,6 +597,19 @@ fn m2_contracted_provides_are_typed_exports() {
         ok(call(&mut pkg, "classify", vec![b.clone(), Value::S32(0)])),
         Value::String("zero".into())
     );
+    // bytes are cut and joined packed (t-fd7df3): 1.2 MB in 64 KiB pieces, in 1000 steps
+    let text: String = ('a'..='z').cycle().take(1_200_000).collect();
+    let args = vec![
+        Value::S32(1000),
+        Value::String(text.clone()),
+        Value::S32(65536),
+    ];
+    assert_eq!(ok(call(&mut pkg, "rejoin", args)), Value::String(text));
+    let args = vec![b.clone(), Value::String("abc".into())];
+    assert_eq!(
+        err(call(&mut pkg, "cut-past", args)),
+        "bytes-slice bounds out of range"
+    );
     // a result outside its contract is refused, blaming the module
     let why = err(call(&mut pkg, "liar", vec![b.clone(), Value::S32(7)]));
     assert!(
