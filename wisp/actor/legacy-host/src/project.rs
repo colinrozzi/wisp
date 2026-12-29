@@ -4,11 +4,11 @@
 //! may read and write (the folder, by default), and which session a command means
 //! when it names none.
 //!
-//! The daemon starts itself: [`Project::ready`] runs before every client command,
-//! and starts `serve` in the project folder when nothing listens on the port. A
-//! daemon knows its project's folder and is asked for it first, so a command never
-//! reaches a daemon that happens to have the same port. It stops itself when the
-//! project is [`gone`]: nobody can run `down` in a deleted folder.
+//! A command starts no daemon: one belongs to the terminal that runs `serve`, or to the
+//! MCP server that started it, and ends with it. [`Project::running`] runs before every
+//! client command. A daemon knows its project's folder and is asked for it first, so a
+//! command never reaches a daemon that happens to have the same port. It also stops when
+//! the project is [`gone`].
 //!
 //! `-p` or `$THEATER_REPL_PORT` names a daemon outright, and then no project file is
 //! used, as `GIT_DIR` does for git.
@@ -16,16 +16,15 @@ use crate::{ReplConfig, parse_config};
 use anyhow::{Context, Result};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use wisp_interpreter_actor::transport;
 
 pub const FILE: &str = ".theater-repl.toml";
 
-/// How long a daemon may take to start, and to say which project it is.
-const START_LIMIT: Duration = Duration::from_secs(60);
+/// How long a daemon may take to say which project it is.
+const ANSWER_LIMIT: Duration = Duration::from_secs(60);
 
 /// How often a daemon looks whether its project is still there.
 const CHECK: Duration = Duration::from_secs(5);
@@ -112,56 +111,28 @@ impl Project {
         self.dir.display().to_string()
     }
 
-    /// Make sure this project's own daemon is on its port. Without `start`, it is
-    /// an error if it isn't running.
-    pub async fn ready(&self, start: Option<&[String]>) -> Result<()> {
-        let deadline = Instant::now() + START_LIMIT;
-        let mut started: Option<Started> = None;
+    /// Check that this project's own daemon is on its port.
+    pub async fn running(&self) -> Result<()> {
+        let deadline = Instant::now() + ANSWER_LIMIT;
         loop {
             match self.ask().await? {
-                Answer::Ours => {
-                    if let Some(started) = started {
-                        eprintln!(
-                            "theater-repl: started this project's daemon on 127.0.0.1:{} (log: {})",
-                            self.port,
-                            started.log.display()
-                        );
-                    }
-                    return Ok(());
-                }
-                Answer::NotRunning => match (&mut started, start) {
-                    (_, None) => anyhow::bail!(
-                        "no theater-repl daemon is running for this project ({}, port {})",
-                        self.name(),
-                        self.port
-                    ),
-                    (None, Some(args)) => started = Some(self.start(args)?),
-                    // Two first commands at once start two daemons, and the one that
-                    // finds the port taken exits. So an exit is a failure only while
-                    // nothing listens, which was just seen; ask once more, in case the
-                    // other bound the port in between.
-                    (Some(started), _) => {
-                        if let Some(status) = started.child.try_wait()?
-                            && matches!(self.ask().await?, Answer::NotRunning)
-                        {
-                            anyhow::bail!(
-                                "this project's daemon did not start ({status}):\n{}",
-                                started.said()
-                            );
-                        }
-                    }
-                },
+                Answer::Ours => return Ok(()),
+                Answer::NotRunning => anyhow::bail!(
+                    "no theater-repl daemon is running for this project ({}, port {})\n\
+                     start one with: theater-repl serve (it runs in that terminal, and ends \
+                     with it)\n\
+                     or use the MCP server, theater-repl-mcp, which runs its own",
+                    self.name(),
+                    self.port
+                ),
                 // A daemon going down: wait until its port is free.
                 Answer::Closed => {}
             }
             anyhow::ensure!(
                 Instant::now() < deadline,
-                "this project's daemon did not answer on 127.0.0.1:{} in {}s{}",
+                "this project's daemon did not answer on 127.0.0.1:{} in {}s",
                 self.port,
-                START_LIMIT.as_secs(),
-                started
-                    .map(|s| format!(" (log: {})", s.log.display()))
-                    .unwrap_or_default()
+                ANSWER_LIMIT.as_secs(),
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -178,7 +149,7 @@ impl Project {
             }
         };
         let answer = tokio::time::timeout(
-            START_LIMIT,
+            ANSWER_LIMIT,
             transport::exchange(stream, json!({ "op": "project" })),
         )
         .await
@@ -200,39 +171,6 @@ impl Project {
             file = self.dir.join(FILE).display(),
         )
     }
-
-    /// Start `serve` in the project folder, in a session of its own so that it
-    /// outlives this command, its shell and its terminal, logging to a file.
-    fn start(&self, args: &[String]) -> Result<Started> {
-        use std::os::unix::process::CommandExt;
-        let log = log_path(self.port)?;
-        if let Some(dir) = log.parent() {
-            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        }
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log)
-            .with_context(|| format!("opening the daemon's log {}", log.display()))?;
-        let before = file.metadata()?.len();
-        let mut command = Command::new(std::env::current_exe()?);
-        command
-            .args(args)
-            .arg("serve")
-            .current_dir(&self.dir)
-            .stdin(Stdio::null())
-            .stdout(file.try_clone()?)
-            .stderr(file);
-        // SAFETY: setsid is async-signal-safe, and touches nothing of the parent's.
-        unsafe {
-            command.pre_exec(|| match libc::setsid() {
-                -1 => Err(std::io::Error::last_os_error()),
-                _ => Ok(()),
-            });
-        }
-        let child = command.spawn().context("starting this project's daemon")?;
-        Ok(Started { child, log, before })
-    }
 }
 
 enum Answer {
@@ -240,37 +178,6 @@ enum Answer {
     NotRunning,
     /// Accepted, then closed without an answer.
     Closed,
-}
-
-struct Started {
-    child: Child,
-    log: PathBuf,
-    /// The log's length before this start.
-    before: u64,
-}
-
-impl Started {
-    /// What the daemon has logged since it was started.
-    fn said(&self) -> String {
-        let read = || {
-            let mut file = std::fs::File::open(&self.log)?;
-            file.seek(SeekFrom::Start(self.before))?;
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes)?;
-            Ok::<_, std::io::Error>(String::from_utf8_lossy(&bytes).trim().to_string())
-        };
-        read().unwrap_or_else(|error| format!("(can't read {}: {error})", self.log.display()))
-    }
-}
-
-/// `$XDG_STATE_HOME/theater-repl/PORT.log`, by default under ~/.local/state.
-fn log_path(port: u16) -> Result<PathBuf> {
-    let state = match std::env::var_os("XDG_STATE_HOME").filter(|dir| !dir.is_empty()) {
-        Some(dir) => PathBuf::from(dir),
-        None => PathBuf::from(std::env::var_os("HOME").context("no $HOME for the daemon's log")?)
-            .join(".local/state"),
-    };
-    Ok(state.join(format!("theater-repl/{port}.log")))
 }
 
 /// The port of a project whose file names none: 20000 to 31999, from its folder's

@@ -16,8 +16,10 @@ use wisp_interpreter_actor::{
 mod boot;
 mod check;
 mod inspect;
+mod owner;
 mod project;
 
+use owner::Owner;
 use project::Project;
 
 /// The actor built into the binary (compiled by build.rs). A released
@@ -70,8 +72,8 @@ struct Args {
     /// Path to a theater-repl config file (TOML). Without one, the default config
     /// path (~/.config/theater-repl/config.toml) is used if it exists; otherwise the
     /// REPL's filesystem capability is an ephemeral sandbox. In a project, its
-    /// .theater-repl.toml takes the default config's place. Only starting a daemon
-    /// (or `repl`) uses it.
+    /// .theater-repl.toml takes the default config's place. Only `serve` and `repl`
+    /// use it.
     #[arg(long, global = true)]
     config: Option<PathBuf>,
     /// Which daemon to talk to (loopback port). Resolves: this flag, then
@@ -86,8 +88,16 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run the daemon: a long-running Theater runtime that holds sessions (default).
-    Serve,
+    /// Run the daemon: a Theater runtime that holds sessions (default). It runs in this
+    /// terminal and ends with it, or on Ctrl-C or `down`; its sessions end with it.
+    Serve {
+        /// For a program that starts the daemon as its child and owns it: the daemon ends
+        /// when its stdin does. It writes one line to stdout, {"port":N,"log":"PATH"} once
+        /// it listens, or {"error":"..."}. If the project's port is taken it uses a free
+        /// one, so each owner has a daemon of its own.
+        #[arg(long)]
+        owned: bool,
+    },
     /// Spawn an interpreter actor (a session) named NAME and print its id. In a
     /// project, a NAME that is already running is left as it is and its id printed.
     New {
@@ -161,7 +171,7 @@ enum Command {
     /// Print, as JSON, the daemon and session a command here means: the project's folder,
     /// its port and its default session ("dir" and "session" are null when a port was
     /// given outright or there is no project). For a program that speaks the daemon's
-    /// protocol itself. Starts the project's daemon if it isn't running, as any command.
+    /// protocol itself. The daemon needn't be running.
     Project,
     /// Show a session (with id) or the daemon (without).
     Status { id: Option<String> },
@@ -288,17 +298,26 @@ async fn main() -> Result<()> {
         )
         .with_writer(std::io::stderr)
         .try_init();
-    match args.command.unwrap_or(Command::Serve) {
-        Command::Serve => {
-            let (port, project) = which_daemon(args.port)?;
-            let name = project.as_ref().map(Project::name);
-            serve(
-                load(&args.actor_dir, &args.bundle)?,
-                load_config(&args.config, project)?,
-                port,
-                name,
-            )
-            .await
+    match args.command.unwrap_or(Command::Serve { owned: false }) {
+        Command::Serve { owned } => {
+            let mut owner = owned.then(Owner::take).transpose()?;
+            let served = async {
+                let (port, project) = which_daemon(args.port)?;
+                let name = project.as_ref().map(Project::name);
+                serve(
+                    load(&args.actor_dir, &args.bundle)?,
+                    load_config(&args.config, project)?,
+                    port,
+                    name,
+                    &mut owner,
+                )
+                .await
+            }
+            .await;
+            if let (Some(owner), Err(error)) = (&mut owner, &served) {
+                owner.failed(error);
+            }
+            served
         }
         Command::Repl => {
             let (_, project) = which_daemon(args.port)?;
@@ -362,20 +381,10 @@ async fn main() -> Result<()> {
         }
         client => {
             let (port, project) = which_daemon(args.port)?;
-            if let Some(project) = &project {
-                // What the daemon starts from, if this command has to start it.
-                let mut serve_args = Vec::new();
-                for (flag, path) in [
-                    ("--actor-dir", &args.actor_dir),
-                    ("--bundle", &args.bundle),
-                    ("--config", &args.config),
-                ] {
-                    if let Some(path) = path {
-                        serve_args.extend([flag.to_string(), absolute("file", path)?]);
-                    }
-                }
-                let start = !matches!(client, Command::Down);
-                project.ready(start.then_some(&serve_args[..])).await?;
+            if let Some(project) = &project
+                && !matches!(client, Command::Project)
+            {
+                project.running().await?;
             }
             run_client(client, port, project).await
         }
@@ -818,6 +827,7 @@ async fn serve(
     config: ReplConfig,
     port: u16,
     project: Option<String>,
+    owner: &mut Option<Owner>,
 ) -> Result<()> {
     // said at start, so a daemon that trusts only its own CA is plain to see (lux, field 0268)
     if let Some(ca) = config.tcp.as_ref().and_then(|t| t.client_tls.as_ref()) {
@@ -828,17 +838,44 @@ async fn serve(
     }
     let runtime = new_runtime(&loaded, &config).await?;
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    let listener = tokio::net::TcpListener::bind(address)
-        .await
-        .with_context(|| format!("binding {address} (is a daemon already on this port?)"))?;
+    let taken = |error: &std::io::Error| error.kind() == std::io::ErrorKind::AddrInUse;
+    let listener = match tokio::net::TcpListener::bind(address).await {
+        // Another owner's daemon, or a terminal's, has the project's port. This owner
+        // learns the port from `listening` below.
+        Err(error) if taken(&error) && owner.is_some() && project.is_some() => {
+            tokio::net::TcpListener::bind(("127.0.0.1", 0)).await
+        }
+        bound => bound,
+    }
+    .with_context(|| format!("binding {address} (is a daemon already on this port?)"))?;
+    let address = listener.local_addr()?;
+    let port = address.port();
+    let log = match &owner {
+        Some(owner) => {
+            let log = owner::log_path(port)?;
+            owner.log_to(&log)?;
+            Some(log)
+        }
+        None => None,
+    };
     let reports = match &config.inspect {
         Some(inspect) => {
             let address = std::net::SocketAddr::from(([127, 0, 0, 1], inspect.port));
-            let listener = tokio::net::TcpListener::bind(address)
-                .await
-                .with_context(|| format!("binding the [inspect] port {address}"))?;
-            eprintln!("theater-repl inspect port (read-only) on {address}");
-            Some(listener)
+            match tokio::net::TcpListener::bind(address).await {
+                Ok(listener) => {
+                    eprintln!("theater-repl inspect port (read-only) on {address}");
+                    Some(listener)
+                }
+                // The file names one port, and each of its owners has a daemon.
+                Err(error) if taken(&error) && owner.is_some() => {
+                    eprintln!("theater-repl: no inspect port, as {address} is taken");
+                    None
+                }
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("binding the [inspect] port {address}"));
+                }
+            }
         }
         None => None,
     };
@@ -861,16 +898,30 @@ async fn serve(
         None => eprintln!("create a session:  theater-repl new -p {port}"),
     }
 
+    if let (Some(owner), Some(log)) = (&mut *owner, &log) {
+        owner.listening(port, log);
+    }
+
     // Triggered by the `shutdown` op (the `theater-repl down` client command), so
     // the daemon can be brought down cleanly over the socket — no pid-hunting.
     let mut connections = tokio::task::JoinSet::new();
     let (mut control, mut inspect) = (AcceptBackoff::default(), AcceptBackoff::default());
     let stop = tokio::signal::ctrl_c();
     let gone = project::gone(daemon.project.as_deref());
-    tokio::pin!(stop, gone);
+    let owner_gone = async {
+        match &*owner {
+            Some(owner) => owner.gone().await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::pin!(stop, gone, owner_gone);
     loop {
         tokio::select! {
             _ = &mut stop => break,
+            _ = &mut owner_gone => {
+                eprintln!("theater-repl daemon going down: the program that started it ended");
+                break;
+            }
             _ = &mut gone => {
                 let dir = Path::new(daemon.project.as_deref().unwrap_or_default());
                 let file = dir.join(project::FILE);
@@ -911,6 +962,7 @@ async fn serve(
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
         }
     }
+    owner::exit_in_time();
     daemon.services.close();
     let _ = daemon
         .runtime
@@ -1683,7 +1735,7 @@ async fn run_client(command: Command, port: u16, project: Option<Project>) -> Re
             let id = session(port, &project, id).await?;
             send(port, json!({ "op": "cursors", "id": id })).await
         }
-        Command::Serve
+        Command::Serve { .. }
         | Command::Repl
         | Command::Version
         | Command::Check { .. }

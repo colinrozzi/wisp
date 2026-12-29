@@ -247,8 +247,9 @@ varargs/`apply`, or numeric tower (fixed-width numerics only). It is closures + 
 
 The [Wisp Theater actor](wisp/actor/README.md) runs the same evaluator through a real
 actor mailbox, with a local socket REPL and RPC discovery — the `theater-repl` daemon
-drives it. In a folder with a `.theater-repl.toml` (it may be empty),
-`theater-repl eval '(+ 1 2)'` is all it takes. See [wisp/interpreter/README.md](wisp/interpreter/README.md).
+drives it. In a folder with a `.theater-repl.toml` (it may be empty), run
+`theater-repl serve` in one terminal and `theater-repl eval '(+ 1 2)'` in another; an agent
+uses `theater-repl-mcp`, which runs the daemon for as long as the agent does. See [wisp/interpreter/README.md](wisp/interpreter/README.md).
 
 ## Execution and ABI status
 
