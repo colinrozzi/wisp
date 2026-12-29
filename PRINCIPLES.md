@@ -57,6 +57,10 @@ These parts were decided in building it (ticket t-50cd6a):
   git, so scripts that name a daemon work the same in any folder.
 - **Only the project's own session is made on demand.** Another name nobody made is an
   error, so a typo isn't a new, empty session.
+- **A project's daemon ends with its project.** Once the `.theater-repl.toml` is gone, no
+  command finds the daemon from the folder, so it stops itself: an agent's worktree is
+  deleted without a `down`. A daemon named by its port belongs to no folder, and stays.
+  (Decided in building, ticket t-bf961c.)
 
 ## An agent uses the REPL through MCP, on top of the daemon
 

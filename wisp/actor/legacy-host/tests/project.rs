@@ -5,6 +5,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_theater-repl");
 const FILE: &str = ".theater-repl.toml";
@@ -13,6 +14,7 @@ const FILE: &str = ".theater-repl.toml";
 struct Project {
     home: PathBuf,
     dir: PathBuf,
+    file: String,
 }
 
 impl Project {
@@ -25,7 +27,8 @@ impl Project {
         let home = std::fs::canonicalize(home).unwrap();
         let dir = home.join("app");
         std::fs::write(dir.join(FILE), file).unwrap();
-        Self { home, dir }
+        let file = file.to_string();
+        Self { home, dir, file }
     }
 
     fn command(&self, dir: &Path, args: &[&str]) -> Command {
@@ -72,6 +75,9 @@ impl Project {
 
 impl Drop for Project {
     fn drop(&mut self) {
+        // A test may have deleted the project: `down` needs it.
+        let _ = std::fs::create_dir_all(&self.dir);
+        let _ = std::fs::write(self.dir.join(FILE), &self.file);
         let _ = self.cli(&["down"]);
     }
 }
@@ -295,5 +301,87 @@ fn the_default_session_can_be_a_service() {
         project
             .fails(&["eval", "(+ served 0)"])
             .contains("service web is stopped")
+    );
+}
+
+fn listening(port: u16) -> bool {
+    std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+}
+
+/// Long enough for a daemon to notice that its project is gone, and to stop.
+const NOTICE: Duration = Duration::from_secs(60);
+
+fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + NOTICE;
+    while !done() {
+        assert!(Instant::now() < deadline, "not in {NOTICE:?}: {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// An agent's worktree is removed when it is done, with nothing left in it to run
+/// `down` from (ticket t-bf961c). A busy session doesn't keep the daemon either.
+#[test]
+fn a_daemon_stops_when_its_folder_is_deleted() {
+    let port = free_port();
+    let project = Project::new("deleted", &format!("port = {port}\n"));
+    project.ok(&["eval", "(define spin (lambda (n) (spin (+ n 1))))"]);
+    let mut busy = project
+        .command(&project.dir, &["eval", "(spin 0)"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(listening(port));
+
+    std::fs::remove_dir_all(&project.dir).unwrap();
+    eventually("the daemon stops", || !listening(port));
+    eventually("the busy eval ends", || busy.try_wait().unwrap().is_some());
+    let log = project
+        .home
+        .join(format!(".local/state/theater-repl/{port}.log"));
+    let log = std::fs::read_to_string(log).unwrap();
+    let file = project.dir.join(FILE);
+    assert!(
+        log.contains(&format!("{} is gone", file.display())),
+        "{log}"
+    );
+}
+
+/// Killed when dropped, so a failing test leaves nothing running.
+struct Running(std::process::Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The file makes the folder a project, so it is enough that the file goes. A daemon
+/// named by its port is nobody's project, and stays.
+#[test]
+fn only_a_projects_daemon_stops_without_the_file() {
+    let (port, plain_port) = (free_port(), free_port());
+    let project = Project::new("unmade", &format!("port = {port}\n"));
+    let serve = |args: &[&str]| {
+        let mut command = project.command(&project.dir, args);
+        Running(command.stderr(Stdio::null()).spawn().unwrap())
+    };
+    let mut plain = serve(&["-p", &plain_port.to_string(), "serve"]);
+    let mut own = serve(&["serve"]);
+    eventually("both listen", || listening(port) && listening(plain_port));
+
+    std::fs::remove_file(project.dir.join(FILE)).unwrap();
+    let mut status = None;
+    eventually("the project's daemon exits", || {
+        status = own.0.try_wait().unwrap();
+        status.is_some()
+    });
+    assert!(status.unwrap().success(), "{status:?}");
+    assert!(
+        plain.0.try_wait().unwrap().is_none() && listening(plain_port),
+        "a plain daemon stopped too"
     );
 }

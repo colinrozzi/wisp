@@ -7,7 +7,8 @@
 //! The daemon starts itself: [`Project::ready`] runs before every client command,
 //! and starts `serve` in the project folder when nothing listens on the port. A
 //! daemon knows its project's folder and is asked for it first, so a command never
-//! reaches a daemon that happens to have the same port.
+//! reaches a daemon that happens to have the same port. It stops itself when the
+//! project is [`gone`]: nobody can run `down` in a deleted folder.
 //!
 //! `-p` or `$THEATER_REPL_PORT` names a daemon outright, and then no project file is
 //! used, as `GIT_DIR` does for git.
@@ -26,6 +27,9 @@ pub const FILE: &str = ".theater-repl.toml";
 /// How long a daemon may take to start, and to say which project it is.
 const START_LIMIT: Duration = Duration::from_secs(60);
 
+/// How often a daemon looks whether its project is still there.
+const CHECK: Duration = Duration::from_secs(5);
+
 pub struct Project {
     pub dir: PathBuf,
     pub port: u16,
@@ -41,6 +45,35 @@ pub fn find(start: &Path) -> Option<PathBuf> {
         .ancestors()
         .map(|dir| dir.join(FILE))
         .find(|file| file.is_file())
+}
+
+/// Return once the project in `dir` is gone: its [`FILE`] was missing twice in a row,
+/// `every` apart. Once isn't enough, as an editor or git may replace the file by
+/// removing it first. Not being able to look (no permission, an I/O error) isn't
+/// gone either.
+async fn gone_checking(dir: &Path, every: Duration) {
+    let file = dir.join(FILE);
+    let mut missing = false;
+    loop {
+        tokio::time::sleep(every).await;
+        let now = match tokio::fs::metadata(&file).await {
+            Ok(found) => !found.is_file(),
+            Err(error) => matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+        };
+        if missing && now {
+            return;
+        }
+        missing = now;
+    }
+}
+
+/// For a daemon: return once its project is gone. Never, for a daemon that is no
+/// project's.
+pub async fn gone(dir: Option<&str>) {
+    match dir {
+        Some(dir) => gone_checking(Path::new(dir), CHECK).await,
+        None => std::future::pending().await,
+    }
 }
 
 impl Project {
@@ -277,6 +310,29 @@ mod tests {
         assert_eq!(find(&dir.join("a/b")), Some(dir.join("a").join(FILE)));
         assert_eq!(find(&dir), Some(dir.join(FILE)));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_project_is_gone_when_its_file_stays_missing() {
+        let dir = scratch("gone");
+        let file = dir.join(FILE);
+        std::fs::write(&file, "").unwrap();
+        let every = Duration::from_secs(2);
+        let gone = gone_checking(&dir, every);
+        tokio::pin!(gone);
+        // there; then missing at one check only (at 4 s); then there again
+        let there = tokio::time::timeout(Duration::from_secs(3), &mut gone).await;
+        assert!(there.is_err());
+        std::fs::remove_file(&file).unwrap();
+        let once = tokio::time::timeout(Duration::from_secs(2), &mut gone).await;
+        assert!(once.is_err());
+        std::fs::write(&file, "").unwrap();
+        let back = tokio::time::timeout(every * 3, &mut gone).await;
+        assert!(back.is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+        tokio::time::timeout(Duration::from_secs(30), &mut gone)
+            .await
+            .expect("the folder was deleted");
     }
 
     #[test]
