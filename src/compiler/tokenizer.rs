@@ -98,6 +98,27 @@ fn raw_string(mut chars: Peekable<Chars>) -> Option<(usize, Option<String>)> {
     Some((hashes, None))
 }
 
+/// The character that the escape `\` `escaped` stands for; `\xHH` takes its two digits from
+/// `chars`. Wisp's reader has the same escapes (reader.wisp, simple-escape).
+fn escape(escaped: char, chars: &mut Peekable<Chars>) -> Result<char, &'static str> {
+    Ok(match escaped {
+        'n' => '\n',
+        't' => '\t',
+        'r' => '\r',
+        'e' => '\x1b',
+        '0' => '\0',
+        '"' | '\\' => escaped,
+        'x' => {
+            let mut digit = || chars.next_if(char::is_ascii_hexdigit)?.to_digit(16);
+            let (Some(high), Some(low)) = (digit(), digit()) else {
+                return Err("\\x escape needs two hex digits");
+            };
+            char::from((high * 16 + low) as u8)
+        }
+        _ => return Err("unknown string escape"),
+    })
+}
+
 pub fn tokenize(input: &str) -> Vec<Token> {
     let mut tokens = Vec::new();
     let mut chars = input.chars().peekable();
@@ -280,64 +301,48 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                 column += 1;
                 let mut content = String::new();
                 let mut first_line_length = None;
-                while let Some(&c) = chars.peek() {
-                    chars.next();
+                let mut closed = false;
+                while let Some(c) = chars.next() {
                     column += 1;
-                    if c == '"' {
-                        break;
-                    } else if c == '\\' {
-                        // Handle escape sequences
-                        if let Some(&escaped) = chars.peek() {
-                            chars.next();
+                    match c {
+                        '"' => {
+                            closed = true;
+                            break;
+                        }
+                        '\\' => {
+                            // At the end of the text, the string isn't closed either.
+                            let Some(escaped) = chars.next() else { break };
                             column += 1;
-                            match escaped {
-                                'n' => content.push('\n'),
-                                't' => content.push('\t'),
-                                'r' => content.push('\r'),
-                                '"' => content.push('"'),
-                                '\\' => content.push('\\'),
-                                'e' => content.push('\x1b'),
-                                '0' => content.push('\0'),
-                                'x' => {
-                                    // \xHH hex escape
-                                    let mut hex = String::new();
-                                    for _ in 0..2 {
-                                        if let Some(&h) = chars.peek()
-                                            && h.is_ascii_hexdigit()
-                                        {
-                                            hex.push(h);
-                                            chars.next();
-                                            column += 1;
-                                        }
-                                    }
-                                    if hex.len() == 2 {
-                                        let byte = u8::from_str_radix(&hex, 16).unwrap();
-                                        content.push(byte as char);
-                                    } else {
-                                        content.push('\\');
-                                        content.push('x');
-                                        content.push_str(&hex);
-                                    }
+                            match escape(escaped, &mut chars) {
+                                Ok(c) => {
+                                    content.push(c);
+                                    column += if escaped == 'x' { 2 } else { 0 };
                                 }
-                                _ => {
-                                    content.push('\\');
-                                    content.push(escaped);
-                                }
+                                Err(message) => tokens.push(Token {
+                                    kind: TokenKind::Invalid(message.into()),
+                                    span: Span::new(line, column - 2, 2),
+                                }),
                             }
                         }
-                    } else if c == '\n' {
-                        content.push(c);
-                        // up to the newline, which `column` is already past
-                        first_line_length.get_or_insert_with(|| column - 1 - start_col);
-                        line += 1;
-                        column = 1;
-                    } else {
-                        content.push(c);
+                        '\n' => {
+                            content.push(c);
+                            // up to the newline, which `column` is already past
+                            first_line_length.get_or_insert_with(|| column - 1 - start_col);
+                            line += 1;
+                            column = 1;
+                        }
+                        c => content.push(c),
                     }
                 }
                 let length = first_line_length.unwrap_or_else(|| column - start_col);
+                let (kind, length) = if closed {
+                    (TokenKind::String(content), length)
+                } else {
+                    let message = "unterminated string: the one that opens here is never closed";
+                    (TokenKind::Invalid(message.into()), 1)
+                };
                 tokens.push(Token {
-                    kind: TokenKind::String(content),
+                    kind,
                     span: Span::new(start_line, start_col, length),
                 });
             }

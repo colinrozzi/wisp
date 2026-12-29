@@ -477,3 +477,14 @@
   (if (digit? c) (i32.sub c 48)
     (if (i32.and (i32.ge_s c 97) (i32.le_s c 102)) (i32.sub c 87)
       (if (i32.and (i32.ge_s c 65) (i32.le_s c 70)) (i32.sub c 55) -1))))
+
+; A one-byte string holding `code` (0-255). A string is a [len:u32][bytes]
+; buffer, so build that buffer in a raw block, copy it into a string with
+; string-from-addr, and free the raw block.
+(fn byte->string ((code s32)) string
+  (let (buf (heap-alloc 5))
+    (begin
+      (i32.store buf 1)
+      (i32.store8 (i32.add buf 4) code)
+      (let (s (string-from-addr buf))
+        (begin (heap-free buf) s)))))
