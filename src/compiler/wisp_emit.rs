@@ -642,9 +642,10 @@ fn direct_builtin(name: &str) -> Option<String> {
 /// same one) and the file beside runtime.wisp that holds it with its interface's imports.
 /// A package that calls one includes that file, so its wasm imports are exactly the
 /// interfaces it uses; every check the interpreter makes on the arguments runs in it too.
-/// The interpreter's track-verb does nothing for these (it tracks timers, sockets,
-/// processes and channels, which no host file here offers: the message channels and the
-/// timer's intervals stay interpreter-only, in rpc.wisp).
+/// None of these opens a handle (a timer, a socket, a process, a channel, a monitor), which
+/// a failed evaluation has to release: rpc.wisp's track-verb records those as the interpreter
+/// calls them, and a package's calls don't pass through it. A verb that opens one can only
+/// come here once what a package opens is released too (the test below names them).
 fn host_builtin(name: &str) -> Option<(String, &'static str)> {
     let file = match name {
         "fs-read" | "fs-read-text" | "fs-exists" | "fs-list" | "fs-meta" | "fs-delete"
@@ -2003,4 +2004,26 @@ pub(crate) fn emit_wisp_shared(
         out.insert_str(at, &host);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A failed evaluation releases what it opened (rpc.wisp's finish-evaluation), which it
+    /// knows from track-verb. A package's host calls don't pass through that, so a compiled
+    /// module may not have a verb that opens a handle until it does.
+    #[test]
+    fn a_compiled_module_has_no_verb_that_opens_a_handle() {
+        let rpc = include_str!("../../wisp/interpreter/rpc.wisp");
+        let opening: Vec<&str> = rpc
+            .lines()
+            .filter(|line| line.contains("(acquire-handle "))
+            .filter_map(|line| line.split("(string=? verb \"").nth(1)?.split('"').next())
+            .collect();
+        assert!(opening.contains(&"tcp-connect"), "{opening:?}");
+        for verb in opening {
+            assert!(host_builtin(verb).is_none(), "{verb}");
+        }
+    }
 }

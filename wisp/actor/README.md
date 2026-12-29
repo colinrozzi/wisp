@@ -815,7 +815,8 @@ connections and sends the replies:
   head alone), or the ones given to `http-server-with`. Parsing counts against the step
   limit, so a much larger `max-head` can reach it.
 - **A handler that fails**, or runs out of steps, is answered 500 from `on-tick`, so define
-  it. The module runs the timer `"http"` for this itself.
+  it. The module runs the timer `"http"` for this itself, while a connection is open; a tick
+  that finds nothing to answer isn't recorded (it calls `(event-skip)`).
 - **One request per connection.** `Content-Length` and `Connection: close` are added to
   every reply. A chunked request body is refused (411).
 
@@ -1045,13 +1046,24 @@ A handler that calls `(event-skip)` and doesn't fail isn't recorded at all: no f
 seq. Use it in a timer that polls, so that finding nothing doesn't wake `theater-repl wait`
 or push real news out of the buffer.
 
-`(handles)` lists the timers, listeners, connections, processes and channels the
-session holds open, as `(kind id)`; the open and close verbs and the
-`on-close`/`on-exit`/`on-channel-close` events keep it current. An evaluation
-or handler call that fails (the step limit or any other error) closes the
-connections it opened with `tcp-connect` and left open; ones it closed or
-transferred, and ones earlier evaluations opened, are untouched, so a handler
-that keeps failing cannot pile up connections (0341). `(memory-stats)`
+`(handles)` lists what the session holds open, as `(kind id)`: `timer`, `listener`,
+`connection`, `socket` (udp), `process`, `channel`, `monitor`, `link` and
+`subscription` (`(subscribe-spawns)`). The open and close verbs keep it current, and
+so do the `on-close`/`on-exit`/`on-channel-close` events and a monitored actor's end.
+
+An evaluation or handler call that fails (the step limit or any other error)
+releases every one of these that it opened and still holds, so a handler that
+keeps failing cannot pile them up. A `define` doesn't keep one: after
+`(define c (tcp-connect …)) (car 1)` in one source, `c` is closed. What it closed or
+transferred, and what was open before it, are untouched; so is a connection a peer
+opened. A timer that must outlive a failure is one that an earlier evaluation or
+event set. Compiled modules open none of these themselves, and one that fails fails
+the evaluation that called it, so the rule is the same. A trap ends the actor, and
+Theater then releases all it held. Actors and containers it started have lives of
+their own, and stay (`(stop-actor id)`, `(podman-rm name force)`); so does a
+`(chain-watch id)`, which is the daemon's, for every session.
+
+`(memory-stats)`
 returns `(("heap-bytes" n) ("heap-pages" n) ("bindings" n) ("modules" n)
 ("types" n) ("macros" n) ("events" n) ("events-dropped" n) ("handles" n)
 ("event-seq" n) ("cursors" n))`; `heap-bytes` is the allocator's live bytes
