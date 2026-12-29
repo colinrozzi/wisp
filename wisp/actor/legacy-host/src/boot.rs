@@ -134,7 +134,7 @@ pub const BUILT_IN_PACKAGE: &str = wisp_interpreter_actor::BUILT_IN_PACKAGE;
 /// daemon's own where config.toml isn't. Daemon code that could rewrite it
 /// could give the service, and everything it spawns, wider rights at its next
 /// start (lux, 0156).
-fn check_manifest(manifest: &Path) -> Result<()> {
+fn check_manifest(manifest: &Path, packages: &crate::Packages) -> Result<()> {
     let text = std::fs::read_to_string(manifest)
         .with_context(|| format!("reading manifest {}", manifest.display()))?;
     let parsed = theater::ManifestConfig::from_toml_str(&text)
@@ -143,7 +143,9 @@ fn check_manifest(manifest: &Path) -> Result<()> {
     for path in [manifest, dir] {
         check_protected(path)?;
     }
-    if parsed.package != BUILT_IN_PACKAGE {
+    if let Some(named) = packages.get(&parsed.package) {
+        check_protected(&named.path)?;
+    } else if parsed.package != BUILT_IN_PACKAGE {
         check_protected(&dir.join(&parsed.package))?;
     }
     Ok(())
@@ -697,8 +699,8 @@ async fn try_launch(
     let roster = roster.as_deref().map(read_roster).transpose()?;
     let actor = match &manifest {
         Some(path) => {
-            check_manifest(path)?;
-            crate::ActorSource::from_manifest(path)?
+            check_manifest(path, &daemon.packages)?;
+            crate::ActorSource::from_manifest(path, &daemon.packages)?
         }
         None => daemon.default.lock().await.clone(),
     };

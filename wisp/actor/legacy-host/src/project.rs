@@ -300,6 +300,7 @@ mod tests {
         std::fs::write(
             &file,
             "port = 7801\nsession = \"dev\"\n[filesystem]\nroot = \"a\"\n[keys]\ndir = \"/k\"\n\
+             [packages]\ncore = \"build/core.wasm\"\n\
              [tcp.client_tls]\nca_cert = \"ca.pem\"\n\
              [[service]]\nname = \"web\"\nstart = \"web.wisp\"\nmanifest = \"web.toml\"\n",
         )
@@ -309,6 +310,7 @@ mod tests {
         let config = project.config;
         assert_eq!(config.filesystem.root, Some(dir.join("a")));
         assert_eq!(config.keys.unwrap().dir, PathBuf::from("/k"));
+        assert_eq!(config.packages["core"], dir.join("build/core.wasm"));
         assert_eq!(
             config.tcp.unwrap().client_tls.unwrap().ca_cert,
             dir.join("ca.pem")

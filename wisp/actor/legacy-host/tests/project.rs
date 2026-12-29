@@ -5,6 +5,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_theater-repl");
 const FILE: &str = ".theater-repl.toml";
@@ -296,4 +297,148 @@ fn the_default_session_can_be_a_service() {
             .fails(&["eval", "(+ served 0)"])
             .contains("service web is stopped")
     );
+}
+
+/// ntwk-tickets' own packages (see the fixture's README), set out in a project as the
+/// README's "Running an app" says.
+fn tickets_app(project: &Project) {
+    let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tickets-app");
+    let build = project.dir.join("build");
+    std::fs::create_dir_all(&build).unwrap();
+    for name in ["tickets-app.wasm", "tickets-core.wasm", "ntwk-node.wasm"] {
+        std::fs::copy(packages.join(name), build.join(name)).unwrap();
+    }
+    std::fs::copy(
+        packages.join("ntwk-node.toml"),
+        project.dir.join("ntwk-node.toml"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(project.dir.join("home/node")).unwrap();
+    let manifest = r#"
+name = "tickets-app"
+version = "0.1.0"
+package = "tickets-app"
+[permission_policy.runtime]
+type = "restrict"
+config = { children = true, built_in_only = true }
+[[handler]]
+type = "self"
+[[handler]]
+type = "rpc"
+[[handler]]
+type = "message-server"
+[[handler]]
+type = "random"
+[[handler]]
+type = "lifecycle"
+[[handler]]
+type = "runtime"
+[[handler]]
+type = "filesystem"
+path = "DIR/home"
+[[handler]]
+type = "keys"
+keys = ["ntwk-me", "ntwk-node-*"]
+[[handler]]
+type = "tcp"
+allowed_listen = ["127.0.0.1:0"]
+"#
+    .replace("DIR", &project.dir.display().to_string());
+    std::fs::write(project.dir.join("tickets.toml"), manifest).unwrap();
+}
+
+/// An app of several packages runs in a project as a keeper runs it: its root's
+/// manifest, and the ones its root spawns, name packages, and `[packages]` says which
+/// files those are.
+#[test]
+fn packages_named_in_the_file_run_an_app() {
+    let project = Project::new(
+        "packages",
+        "[keys]\ndir = \"keys\"\n[packages]\n\
+         tickets-app = \"build/tickets-app.wasm\"\n\
+         tickets-core = \"build/tickets-core.wasm\"\n\
+         ntwk-node = \"build/ntwk-node.wasm\"\n",
+    );
+    std::fs::create_dir_all(project.dir.join("keys")).unwrap();
+    tickets_app(&project);
+    let dir = project.dir.display();
+    let form = format!(
+        r#"(define its (lambda (r) (match r ((ok v) v))))
+(define app (its (spawn-actor "{dir}/tickets.toml")))
+(define set-up (call app "ntwk:tickets/app.setup" "{dir}/home" "127.0.0.1:0"
+  (its (fs-read-text "ntwk-node.toml"))))
+set-up"#
+    );
+    let set_up = ok(project.piped(&["eval", "-"], &form));
+    assert!(set_up.starts_with("(ok "), "{set_up}");
+
+    project.ok(&["eval", "(define core (its set-up))"]);
+    let tickets = "(call core \"ntwk:tickets/core.tickets\")";
+    assert_eq!(project.ok(&["eval", tickets]), "(ok #<list ticket ()>)");
+
+    let form = r#"(define p (its (call core "ntwk:tickets/core.start" "demo" (list-new string))))
+(call core "ntwk:tickets/core.open" p "Fix it" "It's broken." "" false)"#;
+    let opened = ok(project.piped(&["eval", "-"], form));
+    assert!(opened.starts_with("(ok "), "{opened}");
+    // the core hears of its own events from its node, a moment later
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let listed = project.ok(&["eval", tickets]);
+        if listed.contains("\"Fix it\"") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{listed}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The daemon's own spawns read the names too: `new --manifest`, and a service.
+#[test]
+fn a_session_and_a_service_can_name_a_package() {
+    let project = Project::new(
+        "named",
+        "[packages]\nmine = \"mine.wasm\"\n\
+         [[service]]\nname = \"web\"\nstart = \"web.wisp\"\nmanifest = \"mine.toml\"\n",
+    );
+    let actor = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    std::fs::copy(actor.join("actor.wasm"), project.dir.join("mine.wasm")).unwrap();
+    let manifest = std::fs::read_to_string(actor.join("manifest.toml")).unwrap();
+    let package = (manifest.lines())
+        .find(|line| line.starts_with("package"))
+        .unwrap();
+    std::fs::write(
+        project.dir.join("mine.toml"),
+        manifest.replace(package, "package = \"mine\""),
+    )
+    .unwrap();
+    std::fs::write(project.dir.join("web.wisp"), "(define served 9)").unwrap();
+
+    project.ok(&["new", "work", "--manifest", "mine.toml"]);
+    assert_eq!(project.ok(&["eval", "work", "(+ 1 2)"]), "3");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !project.cli(&["eval", "web", "served"]).status.success() {
+        let services = project.ok(&["services"]);
+        assert!(Instant::now() < deadline, "{services}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(project.ok(&["list"]).contains("mine.wasm"));
+}
+
+#[test]
+fn a_package_that_cannot_be_named_stops_the_daemon() {
+    let project = Project::new("unbuilt", "[packages]\ncore = \"build/core.wasm\"\n");
+    let error = project.fails(&["eval", "1"]);
+    let path = project.dir.join("build/core.wasm");
+    assert!(
+        error.contains("did not start")
+            && error.contains(&format!("[packages] core: reading {}", path.display())),
+        "{error}"
+    );
+    std::fs::write(
+        project.dir.join(FILE),
+        "[packages]\nbuilt-in = \"other.wasm\"\n",
+    )
+    .unwrap();
+    let error = project.fails(&["eval", "1"]);
+    assert!(error.contains("the daemon's own interpreter"), "{error}");
 }

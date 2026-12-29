@@ -447,9 +447,9 @@ impl ActorSource {
     }
 
     /// Read a manifest and the package it names, resolved against the manifest's
-    /// directory (so `package = "./actor.wasm"` means the file beside it), or
-    /// `package = "built-in"` for this daemon's own interpreter.
-    fn from_manifest(path: &Path) -> Result<Self> {
+    /// directory (so `package = "./actor.wasm"` means the file beside it), unless it
+    /// is one of `packages`' names, or "built-in", this daemon's own interpreter.
+    fn from_manifest(path: &Path, packages: &Packages) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading manifest {}", path.display()))?;
         let manifest = theater::ManifestConfig::from_toml_str(&text)
@@ -459,6 +459,13 @@ impl ActorSource {
                 manifest,
                 wasm: Arc::new(EMBEDDED_WASM.to_vec()),
                 origin: format!("{} (built-in {VERSION})", path.display()),
+            });
+        }
+        if let Some(package) = packages.get(&manifest.package) {
+            return Ok(Self {
+                manifest,
+                wasm: package.wasm.clone(),
+                origin: format!("{} ({})", path.display(), package.path.display()),
             });
         }
         let package = path
@@ -475,6 +482,32 @@ impl ActorSource {
     }
 }
 
+/// The config's `[packages]`, by name.
+type Packages = BTreeMap<String, Package>;
+
+/// A named package: its file, as it was when the daemon started.
+struct Package {
+    path: PathBuf,
+    wasm: Arc<Vec<u8>>,
+}
+
+/// Read every named package, so that a missing one stops the daemon's start instead
+/// of an app's.
+fn read_packages(config: &ReplConfig) -> Result<Packages> {
+    (config.packages.iter())
+        .map(|(name, path)| {
+            let wasm = std::fs::read(path).with_context(|| {
+                format!(
+                    "[packages] {name}: reading {} (is it built?)",
+                    path.display()
+                )
+            })?;
+            let (path, wasm) = (path.clone(), Arc::new(wasm));
+            Ok((name.clone(), Package { path, wasm }))
+        })
+        .collect()
+}
+
 struct Loaded {
     actor: ActorSource,
     bundle_json: String,
@@ -484,7 +517,7 @@ struct Loaded {
 fn load(actor_dir: &Option<PathBuf>, bundle: &Option<PathBuf>) -> Result<Loaded> {
     let (actor, mut bundle_json) = match actor_dir {
         Some(dir) => (
-            ActorSource::from_manifest(&dir.join("manifest.toml"))?,
+            ActorSource::from_manifest(&dir.join("manifest.toml"), &Packages::new())?,
             std::fs::read_to_string(dir.join("sources.json"))?,
         ),
         None => (ActorSource::built_in()?, EMBEDDED_SOURCES.to_string()),
@@ -503,7 +536,8 @@ fn load(actor_dir: &Option<PathBuf>, bundle: &Option<PathBuf>) -> Result<Loaded>
 /// and the hosts its http-client may reach (`[http]`), says which actors may call it
 /// (`[rpc]`), names the directory of signing
 /// keys the daemon holds for it (`[keys]`), gives its TCP listeners a certificate
-/// (`[tcp.server_tls]`), and lists the services `serve` starts and keeps running (`[[service]]`, see
+/// (`[tcp.server_tls]`), names packages for manifests (`[packages]`), and lists the
+/// services `serve` starts and keeps running (`[[service]]`, see
 /// `boot`). A project's file (see `project`) is one too, and may also have `port` and
 /// `session`.
 #[derive(Debug, Default, serde::Deserialize)]
@@ -518,6 +552,10 @@ struct ReplConfig {
     rpc: Option<RpcConfig>,
     inspect: Option<InspectConfig>,
     podman: Option<PodmanConfig>,
+    /// `[packages]`, `name = "path to a .wasm"`: a manifest whose `package` is the
+    /// name runs that file. An app spawns its actors by such names, and its host says
+    /// what they are, as ntwk's keeper does with an app's `spawns`.
+    packages: BTreeMap<String, PathBuf>,
     #[serde(rename = "service")]
     services: Vec<boot::ServiceConfig>,
 }
@@ -655,6 +693,7 @@ impl ReplConfig {
         });
         let paths = (self.filesystem.root.iter_mut())
             .chain(self.keys.iter_mut().map(|keys| &mut keys.dir))
+            .chain(self.packages.values_mut())
             .chain(
                 server
                     .into_iter()
@@ -711,6 +750,15 @@ fn parse_config(path: &Path) -> Result<ReplConfig> {
     if let Some(keys) = &mut config.keys {
         keys.dir = expand_tilde(std::mem::take(&mut keys.dir));
     }
+    for path in config.packages.values_mut() {
+        *path = expand_tilde(std::mem::take(path));
+    }
+    anyhow::ensure!(
+        !config.packages.contains_key(boot::BUILT_IN_PACKAGE),
+        "in config {}: [packages] can't name one {:?}: that is the daemon's own interpreter",
+        path.display(),
+        boot::BUILT_IN_PACKAGE
+    );
     if let Some(rpc) = &config.rpc {
         rpc.validate()
             .with_context(|| format!("in config {}", path.display()))?;
@@ -732,7 +780,7 @@ fn fs_access(config: &ReplConfig) -> Result<wisp_interpreter_actor::FsAccess> {
     })
 }
 
-async fn new_runtime(loaded: &Loaded, config: &ReplConfig) -> Result<Runtime> {
+async fn new_runtime(loaded: &Loaded, config: &ReplConfig, packages: &Packages) -> Result<Runtime> {
     // The standard library is in every bundle; a bundle's own entry for the same
     // path wins.
     let mut sources: BTreeMap<String, String> = STD_SOURCES
@@ -788,7 +836,13 @@ async fn new_runtime(loaded: &Loaded, config: &ReplConfig) -> Result<Runtime> {
         },
         podman: config.podman.is_some(),
         // a child spawned with package = "built-in" runs this daemon's interpreter
-        built_in: Some(Arc::new(EMBEDDED_WASM.to_vec())),
+        packages: (packages.iter())
+            .map(|(name, package)| (name.clone(), package.wasm.clone()))
+            .chain([(
+                boot::BUILT_IN_PACKAGE.to_string(),
+                Arc::new(EMBEDDED_WASM.to_vec()),
+            )])
+            .collect(),
     };
     Runtime::new(SourceBundle::new(sources)?, grants).await
 }
@@ -804,6 +858,7 @@ struct Daemon {
     default: Mutex<ActorSource>,
     startup: ActorSource,
     services: boot::Services,
+    packages: Packages,
     /// The folder of the project whose daemon this is.
     project: Option<String>,
     /// Held while `new` looks for a name and takes it, so two at once can't both.
@@ -826,7 +881,8 @@ async fn serve(
             ca.ca_cert.display()
         );
     }
-    let runtime = new_runtime(&loaded, &config).await?;
+    let packages = read_packages(&config)?;
+    let runtime = new_runtime(&loaded, &config, &packages).await?;
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(address)
         .await
@@ -847,6 +903,7 @@ async fn serve(
         default: Mutex::new(loaded.actor.clone()),
         startup: loaded.actor,
         services: boot::Services::new(config.services, config.filesystem.root),
+        packages,
         project,
         naming: Mutex::new(()),
         port,
@@ -1023,7 +1080,7 @@ fn field<'a>(request: &'a Value, key: &str) -> &'a str {
 /// The actor a request names with `manifest`, or the daemon's current default.
 async fn requested_actor(request: &Value, daemon: &Daemon) -> Result<ActorSource> {
     match request.get("manifest").and_then(Value::as_str) {
-        Some(path) => ActorSource::from_manifest(Path::new(path)),
+        Some(path) => ActorSource::from_manifest(Path::new(path), &daemon.packages),
         None => Ok(daemon.default.lock().await.clone()),
     }
 }
@@ -1985,7 +2042,7 @@ async fn legacy_follow(port: u16, id: String, full: bool) -> Result<()> {
 
 /// Interactive stdin/stdout prompt against one private session.
 async fn repl(loaded: Loaded, config: ReplConfig) -> Result<()> {
-    let runtime = new_runtime(&loaded, &config).await?;
+    let runtime = new_runtime(&loaded, &config, &read_packages(&config)?).await?;
     let session = runtime
         .spawn_with_manifest((*loaded.actor.wasm).clone(), loaded.actor.manifest)
         .await?;

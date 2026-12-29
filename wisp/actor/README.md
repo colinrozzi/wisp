@@ -56,6 +56,9 @@ session = "main"             # the session a command uses when it names none
 
 [filesystem]
 root = "."                   # what sessions read and write; the project folder by default
+
+[packages]                   # what a manifest's `package` may name (see Running an app)
+my-core = "build/my-core.wasm"
 ```
 
 - **The daemon starts itself** on the first command in the project (any but `down`), and
@@ -73,7 +76,7 @@ root = "."                   # what sessions read and write; the project folder 
   name.
 - **It is the daemon's config too,** with every section
   [the config file](#services-a-boot-list-restarted-when-they-die) has (`[http]`, `[rpc]`,
-  `[keys]`, `[[service]]`, …), used instead of `~/.config/theater-repl/config.toml`.
+  `[keys]`, `[packages]`, `[[service]]`, …), used instead of `~/.config/theater-repl/config.toml`.
   Relative paths in it start at the project folder (a service's `start`, at the filesystem
   root). It is read when the daemon starts, so after a change, `theater-repl down`
   (before changing `port`: the old daemon stays on the old one).
@@ -82,6 +85,92 @@ root = "."                   # what sessions read and write; the project folder 
   nothing.
 - **`-p PORT` or `$THEATER_REPL_PORT` names a daemon outright,** and then the project file
   isn't used at all: everything is as in the next section.
+
+### Running an app
+
+An app made of several actors, such as ntwk's, has a root that spawns the others from
+manifests of its own, and those name their packages (`package = "tickets-core"`). The host
+says what the names mean: a keeper with an app's `spawns`, a project with `[packages]`. Then
+a session can spawn the app that ships and call it, instead of going through its commands.
+
+Any manifest whose `package` is exactly one of the names runs that file: one a session or an
+app spawns, `new --manifest`'s, and a service's. A name comes before a file called the same;
+`built-in` stays the daemon's own interpreter. The files are read when the daemon starts, and
+one that isn't there stops it, so after building one again, `theater-repl down`.
+
+[ntwk-tickets](https://github.com/colinrozzi/ntwk-tickets), for example. In a project folder,
+here `/home/me/tickets`:
+
+```sh
+nix build github:colinrozzi/ntwk-tickets#app -o build   # the wasms, and ntwk-node.toml
+cp build/ntwk-node.toml .                               # a session reads it, and not through a link out
+mkdir -p home/node keys
+```
+
+```toml
+# .theater-repl.toml
+[keys]
+dir = "keys"                 # keys of its own, not yours
+
+[packages]
+tickets-app = "build/tickets-app.wasm"
+tickets-core = "build/tickets-core.wasm"
+ntwk-node = "build/ntwk-node.wasm"
+```
+
+The root's manifest grants it what the app may reach, as the app's entry in a keeper's list
+does (`examples/keep.toml` there). Its runtime policy is what lets it spawn: `children`, and
+with `built_in_only`, only packages that have a name here.
+
+```toml
+# tickets.toml
+name = "tickets-app"
+version = "0.1.0"
+package = "tickets-app"
+
+[permission_policy.runtime]
+type = "restrict"
+config = { children = true, built_in_only = true }
+
+[[handler]]
+type = "self"
+[[handler]]
+type = "rpc"
+[[handler]]
+type = "message-server"
+[[handler]]
+type = "random"
+[[handler]]
+type = "lifecycle"
+[[handler]]
+type = "runtime"
+[[handler]]
+type = "filesystem"
+path = "/home/me/tickets/home"
+[[handler]]
+type = "keys"
+keys = ["ntwk-me", "ntwk-node-*"]
+[[handler]]
+type = "tcp"
+allowed_listen = ["127.0.0.1:0"]
+```
+
+Then spawn it, set it up as its host would, and call its core:
+
+```sh
+theater-repl eval - <<'LISP'
+(define its (lambda (r) (match r ((ok v) v))))
+(define app (its (spawn-actor "/home/me/tickets/tickets.toml")))
+(define core (its (call app "ntwk:tickets/app.setup" "/home/me/tickets/home" "127.0.0.1:0"
+  (its (fs-read-text "ntwk-node.toml")))))
+(define project (its (call core "ntwk:tickets/core.start" "demo" (list-new string))))
+(call core "ntwk:tickets/core.open" project "Fix it" "It's broken." "" false)
+LISP
+theater-repl eval '(call core "ntwk:tickets/core.tickets")'
+```
+
+`(list-new string)` is an empty list that says what it's a list of, which a call needs: a
+plain `(list)` doesn't say.
 
 ### For an agent: the MCP server
 

@@ -24,6 +24,7 @@ pub const EVALUATE_DATA: &str = "theater:simple/wisp.evaluate-data";
 pub const START_OUTCOME: &str = "theater:simple/wisp.start-outcome";
 
 use anyhow::{Context, Result};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use theater::actor::handle::ActorHandle;
 use theater::actor::types::ActorError;
@@ -103,11 +104,11 @@ pub struct Grants {
     pub rpc: theater_handler_rpc::RpcHandlerConfig,
     /// Whether actors may use podman (config.toml `[podman]`); off by default.
     pub podman: bool,
-    /// The daemon's own interpreter wasm. When set, an actor that spawns a child
-    /// whose manifest says `package = "built-in"` gets these bytes (theater
-    /// #263's `with_built_in`), not a file: the child runs the interpreter this
-    /// daemon was built with. Only the host sets it.
-    pub built_in: Option<Arc<Vec<u8>>>,
+    /// Packages by name: an actor that spawns a child whose manifest's `package` is
+    /// one of these names gets these bytes (theater #263's `with_built_in`), not a
+    /// file. The daemon gives its own interpreter, as [`BUILT_IN_PACKAGE`], and its
+    /// config's `[packages]`. Only the host sets it.
+    pub packages: BTreeMap<String, Arc<Vec<u8>>>,
 }
 
 /// A manifest's `package` that means the daemon's own interpreter: for a
@@ -162,7 +163,7 @@ impl Runtime {
             tcp,
             rpc,
             podman,
-            built_in,
+            packages,
         } = grants;
         let (commands, rx) = mpsc::unbounded_channel();
         let mut handlers = HandlerRegistry::new();
@@ -205,8 +206,8 @@ impl Runtime {
                 built_in_only: false,
             }),
         );
-        if let Some(wasm) = built_in {
-            runtime_handler = runtime_handler.with_built_in(BUILT_IN_PACKAGE, wasm);
+        for (name, wasm) in packages {
+            runtime_handler = runtime_handler.with_built_in(name, wasm);
         }
         handlers.register(runtime_handler);
         // Inter-actor messaging (shares one background router across actors).
