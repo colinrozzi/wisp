@@ -43,7 +43,9 @@ bytes**, one `[len][data]` buffer in the layout of a string (values.wisp
 data, message payloads), what `string->bytes` and `marshal` return, and what
 marshals back out as one CGRF Array node in a single copy. Every list primitive,
 `equal?` (across the two forms), map keys, the printer and type checks treat
-them alike; `list-push` and `list->vector` unpack. A boxed value per byte cost
+them alike; `list-push` and `list->vector` unpack. `(bytes-slice data start end)` and
+`(bytes-concat parts)`, `parts` a list of `list<u8>`, cut and join bytes without unpacking
+them: bounds out of range, or a part that isn't bytes, is an error. A boxed value per byte cost
 about 47 times the data in wasm memory, kept for the session's life (ticket 0157,
 tests/daemon.rs `packed_bytes_behave_like_a_typed_list_of_u8`). `fs-read-text`
 reads a file straight into a string, with no byte list at all.
@@ -639,7 +641,8 @@ load graph. Include nesting and reader nesting are limited to 64, evaluator
 nesting to 4096 (non-tail levels; tail calls run flat), and each evaluation or handler call to 20,000,000 steps. `(step-limit)` returns
 that limit and `(step-limit N)` sets it for the session, from the next evaluation or handler
 call, between 1,000 and 20,000,000. A restarted session starts at the default again. A form
-evaluated is a step, and so is copying 64 items of a list, or 4096 bytes of a string, in one
+evaluated is a step, and so is copying 64 items of a list, or 4096 bytes of a string or of
+packed bytes, in one
 builtin call: `list-push`, `cdr` and `cons` copy the list, so a loop that grows a long one
 pays for its length each time. An evaluation or handler call may add 256 MiB to what the
 session holds, and a session may hold 1 GiB: past that it ends with `evaluation memory limit
