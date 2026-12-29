@@ -3,9 +3,10 @@
 //! It is a program on top of the daemon, as the `theater-repl` command is: it speaks the
 //! daemon's protocol ([`transport`]). Which project and which session come from
 //! `theater-repl project`, asked before every call: that command finds the
-//! `.theater-repl.toml` above the current folder, so those rules live in one place.
+//! `.theater-repl.toml` above the current folder, or takes the folder itself, so those
+//! rules live in one place.
 //!
-//! In a project the daemon is this program's own child ([`Daemon`]), started at the first
+//! The daemon is this program's own child ([`Daemon`]), started at the first
 //! call that needs it, and again, with empty sessions, if it has gone down since. It ends
 //! when this program does, which is when the client does, and is shared with no other
 //! server. Where `$THEATER_REPL_PORT` names a daemon, that one is used and none is started.
@@ -38,14 +39,14 @@ const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2024-11-05"];
 const USAGE: &str = "\
 theater-repl-mcp: an MCP server for theater-repl, on stdin and stdout
 
-An MCP client starts it, in a project (a folder with a .theater-repl.toml, which may be
-empty). For Claude Code, in the project's folder:
+An MCP client starts it, in the folder it works in: that is what sessions read and write. A
+.theater-repl.toml there, or in a folder above, is settings and is optional. For Claude Code:
 
   claude mcp add theater-repl -- theater-repl-mcp
 
-It starts the project's daemon (theater-repl serve) as its own child, at the first call, and
+It starts the folder's daemon (theater-repl serve) as its own child, at the first call, and
 the daemon and its sessions end when it does. Two clients in one folder each have their own:
-the first gets the project's port, where the theater-repl command looks, and the next a free
+the first gets the folder's port, where the theater-repl command looks, and the next a free
 one, which the sessions tool gives.
 
 Tools: eval, help, sessions, inspect, reload.
@@ -56,7 +57,7 @@ A live Wisp session (a small Lisp) that runs as a Theater actor and drives the T
 runtime. What eval defines stays for the next eval, until this server ends: the sessions are \
 its own and end with it, and the next one starts empty, so keep what matters in files. It is \
 a workspace, not a host: anything that has to stay up has to run outside it. Files are read from the project's \
-folder: (require NAME \"path.wisp\") loads a module, and reload re-reads it after an edit. \
+folder, which is the one this runs in unless a .theater-repl.toml above says otherwise: (require NAME \"path.wisp\") loads a module, and reload re-reads it after an edit. \
 Wisp isn't Scheme: ask help for a name's signature before guessing.";
 
 fn tools() -> Value {
@@ -280,7 +281,7 @@ impl Daemon {
 
 /// The daemon and session a call means.
 struct Project {
-    /// None when a port was given outright, or there is no project file.
+    /// None when a port was given outright.
     dir: Option<String>,
     port: u16,
     /// The log of the daemon, when it is ours.
@@ -322,8 +323,8 @@ struct Server {
 }
 
 impl Server {
-    /// Which daemon and session this folder means. In a project the daemon is ours, and
-    /// runs once this returns.
+    /// Which daemon and session this folder means. Unless a port was given outright, the
+    /// daemon is ours, and runs once this returns.
     async fn project(&self) -> Result<Project> {
         let mut project = project().await?;
         let Some(dir) = &project.dir else {
@@ -636,8 +637,8 @@ async fn find_session(project: &Project, given: Option<String>) -> Result<Sessio
         }
         (_, Some(own)) => own.clone(),
         (_, None) => bail!(
-            "which session? This folder is in no project, so there is no default: name a \
-             session, or put a .theater-repl.toml (it may be empty) in the project's folder"
+            "which session? $THEATER_REPL_PORT names the daemon, so there is no default: name \
+             a session"
         ),
     };
     let request = json!({ "op": "session", "name": name, "reuse": true });

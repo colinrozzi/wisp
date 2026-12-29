@@ -68,8 +68,7 @@ two files:
 
 ```sh
 granite compile theater-actor.wisp    # writes compiled/theater-actor.wasm
-touch .theater-repl.toml              # makes the folder a project
-theater-repl serve                    # its daemon, which runs here until Ctrl-C
+theater-repl serve                    # the folder's daemon, which runs here until Ctrl-C
 ```
 
 From another terminal, in the same folder:

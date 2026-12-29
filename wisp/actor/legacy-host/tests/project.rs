@@ -1,5 +1,5 @@
-//! A project folder (one with a `.theater-repl.toml`) carries the daemon's port, its
-//! filesystem root and the default session. Here a terminal runs the daemon
+//! A folder carries the daemon's port, its filesystem root and the default session, with
+//! or without a `.theater-repl.toml` to set them. Here a terminal runs the daemon
 //! (`theater-repl serve`); mcp.rs has the one an MCP server runs. Driven through the real
 //! `theater-repl` binary, with no variables set.
 
@@ -93,6 +93,7 @@ impl Project {
             .current_dir(dir)
             .env("HOME", &self.home)
             .env_remove("XDG_STATE_HOME")
+            .env_remove("XDG_DATA_HOME")
             .env_remove("THEATER_REPL_PORT")
             .stdin(Stdio::null());
         command
@@ -205,6 +206,43 @@ fn an_empty_project_file_is_enough_to_evaluate() {
             .fails(&["eval", "(+ n 1)"])
             .contains("unbound symbol: n")
     );
+}
+
+/// With no file at all (ticket t-967ce8), the current folder is the project.
+#[test]
+fn a_folder_needs_no_file() {
+    let mut project = Project::new("plain", "");
+    std::fs::remove_file(project.dir.join(FILE)).unwrap();
+    project.serve();
+    project.ok(&["eval", "(fs-write \"out.txt\" \"hi\")"]);
+    assert!(project.dir.join("out.txt").is_file());
+    let here: serde_json::Value = serde_json::from_str(&project.ok(&["project"])).unwrap();
+    assert_eq!(here["dir"], project.dir.to_str().unwrap());
+    assert_eq!(here["session"], "main");
+
+    // Nothing says that a folder below belongs to it; a file would.
+    let below = project.dir.join("src");
+    let error = fails(project.command(&below, &["list"]).output().unwrap());
+    for part in ["app/src", FILE, "-p PORT"] {
+        assert!(error.contains(part), "doesn't say {part}: {error}");
+    }
+
+    std::fs::remove_dir_all(&project.dir).unwrap();
+    assert!(project.ended().success());
+    let gone = format!("{} is gone", project.dir.display());
+    assert!(project.logged().contains(&gone), "{}", project.logged());
+}
+
+/// A project's file is all of its daemon's config, and the user's isn't added to it.
+#[test]
+fn a_project_file_replaces_the_users_config() {
+    let mut project = Project::new("replaces", "");
+    let config = project.home.join(".config/theater-repl");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.toml"), "[keys]\ndir = \"/k\"\n").unwrap();
+    project.serve();
+    let answer = project.ok(&["eval", "(key-list)"]);
+    assert!(answer.contains("no key directory configured"), "{answer}");
 }
 
 /// A daemon belongs to who started it, and a command that ends at once can own none
@@ -335,7 +373,7 @@ fn a_port_given_outright_skips_the_project() {
             && error.contains(&format!("no theater-repl daemon on 127.0.0.1:{port}")),
         "{error}"
     );
-    // outside a project, eval without a session is a usage error, as it was
+    // and it has no default session, so eval without one is a usage error
     let out = project
         .command(&project.home, &["eval"])
         .env("THEATER_REPL_PORT", &port)

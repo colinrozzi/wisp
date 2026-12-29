@@ -69,30 +69,54 @@ An agent's shell forgets everything between calls, so a port, a session id and a
 held in variables are set again on every call, and a typo talks to the wrong daemon. The
 project folder carries them, the way it does for git and cargo.
 
-**So:** in a folder with a `.theater-repl.toml` whose daemon runs, a command needs no
-variables, flags or setup: `theater-repl eval -` is enough. Without the file, nothing changes.
+**So:** in a folder whose daemon runs, a command needs no variables, flags or setup:
+`theater-repl eval -` is enough.
 
 *Colin, 2026-12-27 (ticket t-50cd6a).*
+
+And any folder will do: "`.theater-repl.toml` should totally be optional". The file is
+settings. With none, the current folder is the working directory: it has its own daemon and
+default session, and sessions read and write it.
+
+*Colin, 2026-12-29 (ticket t-967ce8).*
+
+These parts were decided in building that (ticket t-967ce8):
+
+- **One rule for the MCP server and the command.** `theater-repl serve` and `eval` in a folder
+  mean the daemon that `theater-repl-mcp` would run there, so an agent and a person in one
+  folder share its sessions. So 7777 is no longer the port of a command outside a project:
+  `-p 7777` is.
+- **Without a file, settings come from the user's config,** `~/.config/theater-repl/config.toml`:
+  `[http] allowed_hosts`, `[keys] dir` and the rest that hold for all of a user's work. It
+  was there already, so there is no new file to learn. Its `[filesystem]`, `[[service]]` and
+  `[inspect]` describe one daemon, not each folder's: every agent would start the services
+  again. A folder's daemon leaves them out and says so in its log.
+- **Keys work with nothing configured,** in `~/.local/share/theater-repl/keys`: a session may
+  already use every key its daemon holds, so asking for a directory first guarded nothing.
+- **A project file still replaces the user's config,** and isn't added to it, so what a
+  project's daemon may do can be read in one place.
+- **A file is what makes folders below belong to a project.** Without one, a folder below is
+  its own, as nothing says otherwise.
 
 These parts were decided in building it (ticket t-50cd6a):
 
 - **A command checks whose daemon it reached,** and does nothing if it is another
   project's: two folders can be given one port.
 - **An unset port comes from the folder's path,** so that each checkout or worktree of a repo
-  that has the file in git gets a daemon of its own.
-- **`-p` and `$THEATER_REPL_PORT` skip the project file altogether,** as `GIT_DIR` does for
+  gets a daemon of its own.
+- **`-p` and `$THEATER_REPL_PORT` skip the folder and its file altogether,** as `GIT_DIR` does for
   git, so scripts that name a daemon work the same in any folder.
 - **Only the project's own session is made on demand.** Another name nobody made is an
   error, so a typo isn't a new, empty session.
-- **A project's daemon ends with its project.** Once the `.theater-repl.toml` is gone, no
-  command finds the daemon from the folder, so it stops itself, whether or not its owner is
-  still there. A daemon named by its port belongs to no folder, and stays.
+- **A project's daemon ends with its project.** Once the folder is gone, or the
+  `.theater-repl.toml` the daemon was started with, the daemon stops itself, whether or not
+  its owner is still there. A daemon named by its port belongs to no folder, and stays.
   (Decided in building, ticket t-bf961c.)
 
 ## An agent uses the REPL through MCP, on top of the daemon
 
 `theater-repl-mcp` is a separate program that speaks the daemon's protocol, as the CLI does,
-and is no part of the daemon. It is set up once per project, so an agent has no shell, quoting
+and is no part of the daemon. It is set up once, so an agent has no shell, quoting
 or ports to get wrong.
 
 **So:** what an agent needs to know is given as data: a value with its type, an error with its
