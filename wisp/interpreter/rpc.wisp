@@ -111,10 +111,13 @@
   (if (failed? result) (string-append "error: " (failure-message result)) "ok"))
 
 ; --- handles ---------------------------------------------------------------
-; Host resources this session holds open, by kind ("timer", "listener",
-; "connection", "process", "channel") and id. The open verbs add an entry on
-; success; the close verbs and the close/exit events remove it. Bounded by the
-; number of open handles. (handles) lists them.
+; Host resources this session holds open, by kind and id: "timer", "listener",
+; "connection", "socket" (udp), "process", "channel", "monitor" and "link" (the id is the
+; other actor's), and "subscription" ("spawns"). The open verbs add an entry on success;
+; the close verbs and the close/exit events remove it. Nothing tells of a link's end, so
+; one to an actor that completed stays until unlink. (handles) lists them.
+; An actor or a container the session started isn't one: it has a life of its own. Nor is
+; a chain-watch: the daemon keeps one recording of an actor, for every session.
 (record host-handle (kind string) (id string))
 (global $handles (list host-handle) mut 0)
 
@@ -137,29 +140,55 @@
   (if (i32.lt_s (handle-index (global.get $handles) 0 kind id) 0) 0
     (begin (global.set $handles (drop-handle (global.get $handles) 0 kind id (list-new host-handle))) 0)))
 
-; Connections the running evaluation or handler call opened with tcp-connect
-; (start-steps empties it). When the evaluation fails (the step limit or any other
-; error), finish-evaluation closes those still open: one it closed, transferred or
-; saw closed is out of (handles) already. So a handler that keeps failing cannot
-; pile up connections (0341).
-(global $evaluation-connections (list string) mut 0)
+; What the running evaluation or handler call opened (start-steps empties it). When it
+; fails (the step limit or any other error), finish-evaluation releases what is still held:
+; a handle it closed or gave away, or that ended, is out of (handles) already, and one held
+; before it began was never put here. So a handler that keeps failing cannot pile them up
+; (0341, t-79b90a).
+(global $opened (list host-handle) mut 0)
 
-(fn close-connections ((ids (list string)) (index s32)) s32
-  (if (i32.ge_s index (list-len ids)) 0
+; A handle a verb opened. Monitoring an actor twice opens nothing new.
+(fn acquire-handle ((kind string) (id string)) s32
+  (if (i32.or (i32.eq (string-len id) 0) (i32.ge_s (handle-index (global.get $handles) 0 kind id) 0)) 0
     (begin
-      (if (i32.ge_s (handle-index (global.get $handles) 0 "connection" (list-get ids index)) 0)
-        (begin (apply-host-builtin "tcp-close" (list-push (list-new value) (text (list-get ids index)))) 0)
-        0)
-      (close-connections ids (i32.add index 1)))))
+      (global.set $opened (list-push (global.get $opened) (host-handle kind id)))
+      (open-handle kind id))))
 
-; The end of an evaluation or handler call: RESULT back, after closing the
-; connections a failed one left open.
+; The verb that lets go of a handle of KIND. Every kind a verb opens has one.
+(fn release-verb ((kind string)) string
+  (cond
+    ((string=? kind "timer") "clear-interval")
+    ((string=? kind "listener") "tcp-close-listener")
+    ((string=? kind "connection") "tcp-close")
+    ((string=? kind "socket") "udp-close")
+    ((string=? kind "process") "process-close")
+    ((string=? kind "channel") "msg-close-channel")
+    ((string=? kind "monitor") "unmonitor")
+    ((string=? kind "link") "unlink")
+    (else "unsubscribe-spawns")))
+
+; Release those of HS up to INDEX that are still held, the newest first.
+(fn release-handles ((hs (list host-handle)) (index s32)) s32
+  (if (i32.lt_s index 0) 0
+    (let (kind (host-handle.kind (list-get hs index)))
+      (let (id (host-handle.id (list-get hs index)))
+        (begin
+          (if (i32.ge_s (handle-index (global.get $handles) 0 kind id) 0)
+            (begin
+              (apply-host-builtin (release-verb kind)
+                (if (string=? kind "subscription") (list-new value) (list-push (list-new value) (text id))))
+              0)
+            0)
+          (release-handles hs (i32.sub index 1)))))))
+
+; The end of an evaluation or handler call: RESULT back, after releasing what a failed one
+; opened.
 (fn finish-evaluation ((made value)) value
  (let (result (within-limits made))
-  (let (ids (global.get $evaluation-connections))
+  (let (opened (global.get $opened))
     (begin
-      (global.set $evaluation-connections (list-new string))
-      (if (failed? result) (close-connections ids 0) 0)
+      (global.set $opened (list-new host-handle))
+      (if (failed? result) (release-handles opened (i32.sub (list-len opened) 1)) 0)
       result))))
 
 ; The string payload of an (ok id) host result, or "".
@@ -169,6 +198,12 @@
       (if (i32.and (string=? case-name "ok") (i32.ge_s (list-len fields) 1)) (as-string (list-get fields 0)) ""))
     (else "")))
 
+; ID if the host answered ok, else "".
+(fn if-ok ((result value) (id string)) string
+  (value-case result
+    ((compound ty case-name fields) (if (string=? case-name "ok") id ""))
+    (else "")))
+
 ; The id an event is about: the event itself, or its first element.
 (fn event-id ((event value)) string
   (value-case event
@@ -176,34 +211,47 @@
     ((sequence items) (if (list-len items) (as-string (list-get items 0)) ""))
     (else "")))
 
+; An on-actor-event event is (subject event-type): its type.
+(fn event-type ((event value)) string
+  (value-case event
+    ((sequence items) (if (i32.ge_s (list-len items) 2) (as-string (list-get items 1)) ""))
+    (else "")))
+
 (fn first-arg ((args (list value))) string
   (if (list-len args) (as-string (list-get args 0)) ""))
 
 ; After a host verb ran: record the handle it opened, or forget the one it closed.
-; A close forgets the handle whatever the host answered: the caller is done with it.
+; A close forgets the handle whatever the host answered: the caller is done with it. A
+; transfer that failed left it here, still to be closed.
 (fn track-verb ((verb string) (args (list value)) (result value)) s32
   (cond
-    ((string=? verb "set-interval") (open-handle "timer" (ok-id result)))
+    ((string=? verb "set-interval") (acquire-handle "timer" (ok-id result)))
     ((string=? verb "clear-interval") (close-handle "timer" (first-arg args)))
-    ((string=? verb "tcp-listen") (open-handle "listener" (ok-id result)))
+    ((string=? verb "tcp-listen") (acquire-handle "listener" (ok-id result)))
     ((string=? verb "tcp-close-listener") (close-handle "listener" (first-arg args)))
-    ((string=? verb "tcp-connect")
-      (let (id (ok-id result))
-        (begin
-          (if (string-len id) (begin (global.set $evaluation-connections (list-push (global.get $evaluation-connections) id)) 0) 0)
-          (open-handle "connection" id))))
+    ((string=? verb "tcp-connect") (acquire-handle "connection" (ok-id result)))
+    ((string=? verb "tcp-accept") (acquire-handle "connection" (ok-id result)))
     ((string=? verb "tcp-close") (close-handle "connection" (first-arg args)))
-    ((string=? verb "tcp-transfer") (close-handle "connection" (first-arg args)))
-    ((string=? verb "tcp-transfer-async") (close-handle "connection" (first-arg args)))
-    ((string=? verb "process-spawn") (open-handle "process" (ok-id result)))
-    ((string=? verb "process-spawn-pty") (open-handle "process" (ok-id result)))
+    ((string=? verb "tcp-transfer") (close-handle "connection" (if-ok result (first-arg args))))
+    ((string=? verb "tcp-transfer-async") (close-handle "connection" (if-ok result (first-arg args))))
+    ((string=? verb "udp-bind") (acquire-handle "socket" (ok-id result)))
+    ((string=? verb "udp-close") (close-handle "socket" (first-arg args)))
+    ((string=? verb "process-spawn") (acquire-handle "process" (ok-id result)))
+    ((string=? verb "process-spawn-pty") (acquire-handle "process" (ok-id result)))
     ((string=? verb "process-close") (close-handle "process" (first-arg args)))
-    ((string=? verb "process-transfer") (close-handle "process" (first-arg args)))
-    ((string=? verb "msg-open") (open-handle "channel" (ok-id result)))
+    ((string=? verb "process-transfer") (close-handle "process" (if-ok result (first-arg args))))
+    ((string=? verb "msg-open") (acquire-handle "channel" (ok-id result)))
     ((string=? verb "msg-close-channel") (close-handle "channel" (first-arg args)))
+    ((string=? verb "monitor") (acquire-handle "monitor" (if-ok result (first-arg args))))
+    ((string=? verb "unmonitor") (close-handle "monitor" (first-arg args)))
+    ((string=? verb "link") (acquire-handle "link" (if-ok result (first-arg args))))
+    ((string=? verb "unlink") (close-handle "link" (first-arg args)))
+    ((string=? verb "subscribe-spawns") (acquire-handle "subscription" (if-ok result "spawns")))
+    ((string=? verb "unsubscribe-spawns") (close-handle "subscription" "spawns"))
     (else 0)))
 
 ; Before an inbound event is dispatched: the same, for handles the peer opened or closed.
+; A monitored actor's end is the end of the monitor, and of a link to it.
 (fn track-event ((handler string) (event value)) s32
   (cond
     ((string=? handler "on-connection") (open-handle "connection" (event-id event)))
@@ -212,6 +260,9 @@
     ((string=? handler "on-process-transfer") (open-handle "process" (event-id event)))
     ((string=? handler "on-channel-open") (open-handle "channel" (event-id event)))
     ((string=? handler "on-channel-close") (close-handle "channel" (event-id event)))
+    ((string=? handler "on-actor-event")
+      (if (string=? (event-type event) "terminated")
+        (begin (close-handle "monitor" (event-id event)) (close-handle "link" (event-id event))) 0))
     (else 0)))
 
 (fn show-handles ((hs (list host-handle)) (index s32) (out (list value))) value
@@ -1726,7 +1777,7 @@
 (fn help-topic ((topic string)) string
   (cond
     ((string=? topic "tcp")
-      "TCP (theater:simple/tcp) — works both directions.\n\nCLIENT (outbound):\n  (tcp-connect \"host:port\")    -> (ok ... conn-id)\n  (tcp-send conn \"text\")       -> bytes sent\n  (tcp-receive conn max-bytes) -> (ok (list u8) ...)   ; pull\n  (tcp-set-read-timeout ms)    ; pull receives give up after ms (0: never); this actor's only\n  (tcp-set-write-timeout ms)   ; a send not written in full within ms errs and closes (0: never)\n  (tcp-close conn)\n  An evaluation or handler call that fails closes the connections it opened and left open.\n\nSERVER (inbound, event-driven — you do NOT call tcp-accept):\n  Define handlers, then listen:\n    (define on-connection (lambda (cid) cid))   ; a new PENDING connection id\n    (define on-data       (lambda (e) e))       ; e = (conn-id bytes): (car e), (car (cdr e))\n    (define on-close      (lambda (e) e))       ; e = (conn-id reason): (car e), (car (cdr e))\n    (tcp-listen \"127.0.0.1:9000\")             ; starts a background accept loop\n  Theater calls on-connection when a client connects. To read that connection:\n    (tcp-activate cid)              ; PENDING -> active (required first)\n    (tcp-set-active cid \"active\")  ; push mode: on-data fires per read\n    ;; or leave it activated and (tcp-receive cid max) to pull.\n  Drain firings with (poll-events).  See also: (help \"triggers\")")
+      "TCP (theater:simple/tcp) — works both directions.\n\nCLIENT (outbound):\n  (tcp-connect \"host:port\")    -> (ok ... conn-id)\n  (tcp-send conn \"text\")       -> bytes sent\n  (tcp-receive conn max-bytes) -> (ok (list u8) ...)   ; pull\n  (tcp-set-read-timeout ms)    ; pull receives give up after ms (0: never); this actor's only\n  (tcp-set-write-timeout ms)   ; a send not written in full within ms errs and closes (0: never)\n  (tcp-close conn)\n  An evaluation or handler call that fails closes the connections and listeners it opened and left open.\n\nSERVER (inbound, event-driven — you do NOT call tcp-accept):\n  Define handlers, then listen:\n    (define on-connection (lambda (cid) cid))   ; a new PENDING connection id\n    (define on-data       (lambda (e) e))       ; e = (conn-id bytes): (car e), (car (cdr e))\n    (define on-close      (lambda (e) e))       ; e = (conn-id reason): (car e), (car (cdr e))\n    (tcp-listen \"127.0.0.1:9000\")             ; starts a background accept loop\n  Theater calls on-connection when a client connects. To read that connection:\n    (tcp-activate cid)              ; PENDING -> active (required first)\n    (tcp-set-active cid \"active\")  ; push mode: on-data fires per read\n    ;; or leave it activated and (tcp-receive cid max) to pull.\n  Drain firings with (poll-events).  See also: (help \"triggers\")")
     ((string=? topic "triggers")
       "Inbound triggers — Theater calls back into this live session by invoking a\nhandler you DEFINE by name. Defining it is all it takes; firings buffer and are\nread with theater-repl read / follow / wait <id> (or (events-after N) here).\n\n  on-tick       (lambda (name) ...)   after (set-interval name ms)\n  on-spawn      (lambda (e) ...)      after (subscribe-spawns); e=(seq id name parent)\n  on-message    (lambda (e) ...)      after (msg-register); e=(bytes) 1-elt list: (bytes->string (car e))\n  on-request    (lambda (e) ...)      after (msg-register); e=(request-id bytes); its answer, a string or bytes,\n                                      is the requester's reply (anything else, or no handler: an error saying why)\n  on-connection (lambda (cid) ...)    after (tcp-listen ...)\n  on-data       (lambda (e) ...)      TCP active mode; e=(conn-id bytes) 2-elt list, use car/cdr\n  on-close      (lambda (e) ...)      TCP closed; e=(conn-id reason) 2-elt list, use car/cdr\n  on-actor-event (lambda (e) ...)     after (monitor id); e=(id event-type) 2-elt list, use car/cdr\n\nEach firing records (handler-name handler-result), or (handler-name event\nhandler-result) when the event was not handled (no handler, or it failed);\n(poll-events) returns those lists. (poll-events \"text\") returns one\n\"handler: result\" line per firing instead (event left out, a string result raw);\ntheater-repl read/follow print that, and read --full / follow --full print the\nlists. Scripts should parse --full: a raw result can span lines.\nBytes that are not UTF-8 show as \\xHH, in any result; in --full they read back as the byte.\n\nThe buffer keeps the newest 256 firings and drops older ones. After drops,\n(poll-events) puts the count first, (N firing ...), and the text form starts with\n\"(N earlier firings dropped)\". (event-buffer N) sets the limit (0 = keep none;\nhandlers still run) and returns the old one. A handler that calls (event-skip)\nand doesn't fail isn't recorded, so a timer that found nothing wakes no reader.\n\nReading never removes firings. Each has a seq (1, 2, 3, ...):\n  (events-after N [max] [\"text\"])  firings after seq N: (next lost (seq handler result) ...)\n  (event-read NAME [max] [\"text\"])  the same, after cursor NAME (new cursors start at 0)\n  (event-ack NAME SEQ)    NAME has handled up to SEQ (never moves back)\n  (event-cursors) (event-cursor NAME) (event-cursor-drop NAME) (event-head)\nlost counts firings after N that the limit dropped. Acknowledge NEXT once handled.\ntheater-repl read, follow and wait use cursors \"read\", \"follow\" and \"wait\";\n(poll-events) uses \"poll\", so none of them takes firings from another. Redefine any handler mid-stream to change behavior.  See also: (help \"tcp\")")
     ((string=? topic "modules")
@@ -1761,7 +1812,7 @@
                         (string-append "lists:     (list a ...) (car xs) (cdr xs) (length xs) (null? xs) (cons x quoted-xs)   errors: (error msg) aborts with msg, (error-text e) an (err e) as text\n           (list-len xs) (list-get xs i) (list-push xs x) take (list ...) and (list-new T) lists alike;\n           list-push returns the new list (use the result; do not count on xs changing)\n"
                         (string-append "vectors:   (vector a ...) (make-vector n fill) (list->vector xs) (vector-ref v i) (vector-set! v i x) (vector-push! v x) (vector-pop! v) (vector-length v) (vector->list v) (vector-copy v)\nmaps:      (hash-map k v ...) (map-get m k) -> (some v)/(none) (map-has? m k) (map-set! m k v) (map-delete! m k) (map-count m) (map-keys m) (map-values m) (map->list m) (map-copy m)\n           vectors and maps change in place and are shared (! verbs); keys: integers, strings, symbols, bytes, bools, lists of these   (equal? a b) compares structure\n"
                         (string-append "triggers:  define on-tick/on-spawn/on-message/on-request/on-connection/on-data/on-close/on-actor-event; (events-after N) (event-read cursor) (event-ack cursor seq) (poll-events)   (event-buffer N) keep N (256)   (event-skip) don't record this firing   see (help \"triggers\")\n"
-                        (string-append "session:   (handles) open timers/listeners/connections/processes/channels as (kind id)   (modules) loaded, as (name source)   (memory-stats) heap bytes + table sizes   (step-limit [N]) steps per evaluation or handler call (default and most 20000000), from the next one\n"
+                        (string-append "session:   (handles) what it holds open as (kind id): timers, listeners, connections, udp sockets, processes, channels, monitors, links, subscriptions; a failed evaluation or handler call releases those it opened   (modules) loaded, as (name source)   (memory-stats) heap bytes + table sizes   (step-limit [N]) steps per evaluation or handler call (default and most 20000000), from the next one\n"
                         (string-append "modules:   (require NAME \"path\") load once, bind provides unqualified   (reload NAME) re-read an edited module   see (help \"modules\")\n"
                           "topics:    (help \"tcp\")   (help \"triggers\")   (help \"modules\")\nnames:     (help \"fs-read\") a name's argument and result types and its module; your own names too   (help \"signatures\") all of them")))))))))))))))))))
     (if (string-arg? (list-get args 0))

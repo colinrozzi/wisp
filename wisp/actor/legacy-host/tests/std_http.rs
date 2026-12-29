@@ -355,6 +355,18 @@ fn a_failed_handler_is_answered_500() {
     daemon.run("(step-limit 1000000)");
     // The most that the default head limit lets in fits in a twentieth of the default steps.
     status(port, &many, "200 OK");
+    // Its timer runs only while there is a connection, and its idle ticks aren't recorded.
+    let idle = connect(port);
+    std::thread::sleep(Duration::from_millis(1500));
+    let (_, held) = daemon.cli(&["eval", "t", "(handles)"]);
+    assert!(held.contains(r#"("timer" "http")"#), "{held}");
+    drop(idle);
+    std::thread::sleep(Duration::from_millis(500));
+    let (_, held) = daemon.cli(&["eval", "t", "(handles)"]);
+    assert!(!held.contains("timer"), "{held}");
+    let (_, fired) = daemon.cli(&["eval", "t", "(events-after 0)"]);
+    assert!(!fired.contains("idle"), "{fired}");
+    assert!(fired.contains("- ? 500"), "{fired}");
 }
 
 #[test]

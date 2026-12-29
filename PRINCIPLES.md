@@ -296,6 +296,28 @@ fixed in the same PR.
 
 *Decided 2026-12-25 (ticket t-67784594fb8c).*
 
+## A failed evaluation keeps nothing it opened
+
+An evaluation or handler call that fails releases every handle it opened and still holds:
+timers, listeners, connections, udp sockets, processes, channels, monitors, links and the
+spawn subscription.
+
+**Why:** a handler that fails on every tick left one more connection open each time, until a
+server ran out of descriptors (0341), and the same goes for every other kind. The caller of a
+failed evaluation often has no id to close it by. That any error counts, and not only the step
+limit, is from PR #204; that it covers every kind is what ticket t-79b90a asks.
+
+These parts were decided in building it (ticket t-79b90a):
+
+- **What was held before stays,** also when the failed evaluation asked for it again.
+- **An actor or a container it started stays.** It has a life of its own, as in Theater, where
+  a child outlives its parent, and killing one could lose work.
+- **Code that must run after a failure sets its timer in an earlier event.** `std/http` starts
+  its timer when a connection opens, not in the event that runs the handler.
+
+**So:** a verb that opens something is recorded in `track-verb` with the verb that releases it,
+and compiled modules don't get such a verb until their calls are recorded too.
+
 ## The step limit is for loops that never end
 
 An evaluation or handler call has 20,000,000 steps by default, which is also the most that

@@ -77,7 +77,7 @@
   (define on-close (lambda (e) (http-closed server e)))
   ; std/http has a timer of its own here
   (define on-tick (lambda (name)
-    (if (string=? name "sync") (begin (http-tick server) (core-sync (the-core)) "synced") (http-tick server))))
+    (if (string=? name "sync") (begin (core-sync (the-core)) "synced") (http-tick server))))
 
   ; (viewer-start addr packages home peers): serve on addr; the rest is core-start's.
   (define viewer-start (lambda (addr packages home peers)
