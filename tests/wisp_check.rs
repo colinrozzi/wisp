@@ -65,12 +65,26 @@ fn unbalanced_files_are_errors_placed_by_the_reader() {
     for (source, why) in [
         ("(define a \"\\q\")", "unknown string escape"),
         ("(define a \"b)", "unterminated string"),
+        ("(define a #\"b\")", "unterminated raw string"),
         (&"(".repeat(70), "reader nesting limit"),
     ] {
         let found = check(source);
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].contains(why), "{found:?}");
     }
+}
+
+#[test]
+fn raw_strings_are_read_and_calls_after_them_placed() {
+    let source = "(define page #\"<p class=\"a\">)\n\\\"#)\n";
+    assert_eq!(check(source), [""; 0]);
+    let source = "(define (f n)\n  (list ##\"(\"#\n\"## (f n)))";
+    let found = check(source);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("warning: line 3, column 5: f calls itself"),
+        "{found:?}"
+    );
 }
 
 /// Two branches each add an `if` to one chain and a `)` to its closing line. Git merges

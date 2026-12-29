@@ -1265,6 +1265,61 @@ fn compiled_provides_are_the_interpreters() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `#"..."#` is the same string compiled as interpreted (t-898007).
+#[test]
+fn compiled_raw_strings_are_their_text() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dir = module_files(
+        "raw_strings",
+        &[
+            (
+                "raw.wisp",
+                "(module raw (provide manifest ends quoted)
+                   (define manifest (lambda () #\"name = \"x\"\n\\n = 'é'\n\"#))
+                   (define ends (lambda () ##\"a \"# b\\\"##))
+                   (define quoted (lambda () (quote (#\"\"\"# b)))))",
+            ),
+            ("open.wisp", "(module open\n  (define s #\"abc\"))\n"),
+        ],
+    );
+    let emit = |file: &str| {
+        compiler::emit_wisp_module(
+            &dir.join(file),
+            &[root.join("wisp")],
+            &root.join("wisp/interpreter/runtime.wisp"),
+        )
+    };
+    let exports = r#"
+(fn shown ((v value)) string (begin (wisp-start) (show v)))
+(fn budget () s32 (begin (wisp-start) (global.set $wisp-steps 1000000) 0))
+(export (fn t-manifest () string (begin (budget) (shown (w--raw--manifest)))))
+(export (fn t-ends () string (begin (budget) (shown (w--raw--ends)))))
+(export (fn t-quoted () string (begin (budget) (shown (w--raw--quoted)))))
+"#;
+    let mut pkg = Package::compile(
+        &format!("{}\n{exports}", emit("raw.wisp").unwrap()),
+        "raw_strings",
+    );
+    for (f, want) in [
+        ("t-manifest", r#""name = \"x\"\n\\n = 'é'\n""#),
+        ("t-ends", r##""a \"# b\\""##),
+        ("t-quoted", r#"("\"" b)"#),
+    ] {
+        assert_eq!(
+            pkg.call(f, pack::abi::Value::Tuple(vec![])),
+            pack::abi::Value::String(want.into()),
+            "{f}"
+        );
+    }
+    let error = emit("open.wisp").unwrap_err();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(
+        error.contains("unterminated raw string: no '\"#' closes the one that opens here"),
+        "{error}"
+    );
+    assert!(error.contains("open.wisp:2:13"), "{error}");
+}
+
 /// A compiled module's provide that the interpreted code requiring it couldn't be given is
 /// refused as the bundle is built, not left an unbound symbol when it runs (t-060483).
 #[test]

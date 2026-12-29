@@ -1224,6 +1224,46 @@ fn a_bundled_package_runs_from_its_own_sources_only() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A raw string holds a manifest, and a program for the actor it starts, as they are
+/// (t-898007).
+#[test]
+fn a_raw_string_holds_a_manifest_and_a_program() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/daemon-test")
+        .join(format!("{}-raw-string", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let daemon = Daemon::start(&root);
+    daemon.ok(&["new", "s"]);
+    daemon.ok(&[
+        "eval",
+        "s",
+        r###"(define child (match (spawn-actor #"inline:
+name = "child"
+version = "0.1.0"
+package = "built-in"
+[[handler]]
+type = "runtime"
+[[handler]]
+type = "rpc"
+"#) ((ok id) id) ((err e) (error e))))"###,
+    ]);
+    let out = daemon.ok(&[
+        "eval",
+        "s",
+        r####"(call child "theater:simple/wisp.evaluate" ##"(string-append #"{"a": "\n"}"# "!")"##)"####,
+    ]);
+    // the string the child printed, printed again
+    assert_eq!(out, r#"(ok "\"{\\\"a\\\": \\\"\\\\n\\\"}!\"")"#);
+    let out = daemon.cli(&["eval", "s", "(log\n #\"never closed\")"]);
+    let error = format!("{}{}", text(&out.stdout), text(&out.stderr));
+    assert!(
+        error.contains("line 2, column 2: unterminated raw string"),
+        "{error}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// `spawn-actor` of a manifest's text without `inline:` says so, and `error-text` makes one
 /// helper serve its error, a file's and a call's (t-b9d779).
 #[test]

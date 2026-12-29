@@ -1,4 +1,6 @@
 use super::*;
+use std::iter::Peekable;
+use std::str::Chars;
 
 // Lexer: source text -> tokens. The token types and the numeric-literal
 // helpers live here with `tokenize`.
@@ -14,7 +16,7 @@ pub enum TokenKind {
     RParen,
     Symbol(String),
     Number(NumericToken),
-    String(String), // String literal
+    String(String), // String literal, "..." or #"..."#
     Quasiquote,     // `
     Unquote,        // ,
     UnquoteSplice,  // ,@
@@ -66,6 +68,34 @@ fn follows_argument(tokens: &[Token], line: usize, column: usize) -> bool {
 pub enum NumericToken {
     Int { value: i64, ty: Type },
     Float { value: f64, ty: Type },
+}
+
+/// The raw string that starts here, if one does: how many `#` open it, and its text, or
+/// `None` when nothing closes it. `#"..."#` holds everything up to the first `"#`, with no
+/// escapes; more `#`, as many at both ends, are for text that contains that. Wisp's reader
+/// has the same rule (reader.wisp, raw-hashes).
+fn raw_string(mut chars: Peekable<Chars>) -> Option<(usize, Option<String>)> {
+    fn skip_hashes(chars: &mut Peekable<Chars>) -> usize {
+        std::iter::from_fn(|| chars.next_if_eq(&'#')).count()
+    }
+    let hashes = skip_hashes(&mut chars);
+    if hashes == 0 || chars.next() != Some('"') {
+        return None;
+    }
+    let mut text = String::new();
+    while let Some(c) = chars.next() {
+        if c != '"' {
+            text.push(c);
+            continue;
+        }
+        let after = skip_hashes(&mut chars);
+        if after >= hashes {
+            return Some((hashes, Some(text)));
+        }
+        text.push('"');
+        text.extend(std::iter::repeat_n('#', after));
+    }
+    Some((hashes, None))
 }
 
 pub fn tokenize(input: &str) -> Vec<Token> {
@@ -135,6 +165,37 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                 }
             }
             '#' => {
+                if let Some((hashes, text)) = raw_string(chars.clone()) {
+                    let Some(text) = text else {
+                        let close = "#".repeat(hashes);
+                        tokens.push(Token {
+                            kind: TokenKind::Invalid(format!(
+                                "unterminated raw string: no '\"{close}' closes the one that opens here"
+                            )),
+                            span: Span::new(line, column, hashes + 1),
+                        });
+                        break;
+                    };
+                    // Like a string's, its span ends with the line it opens on.
+                    let size = text.chars().count() + 2 * (hashes + 1);
+                    let length = match text.split_once('\n') {
+                        Some((first, _)) => hashes + 1 + first.chars().count(),
+                        None => size,
+                    };
+                    tokens.push(Token {
+                        kind: TokenKind::String(text),
+                        span: Span::new(line, column, length),
+                    });
+                    for c in chars.by_ref().take(size) {
+                        if c == '\n' {
+                            line += 1;
+                            column = 1;
+                        } else {
+                            column += 1;
+                        }
+                    }
+                    continue;
+                }
                 let start_col = column;
                 chars.next();
                 column += 1;

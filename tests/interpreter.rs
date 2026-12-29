@@ -635,6 +635,43 @@ fn test_interpreter_control_character_escapes() {
     }
 }
 
+/// `#"..."#` is the text between the quotes, exactly (t-898007).
+#[test]
+fn test_interpreter_raw_strings() {
+    let mut s = session();
+    for (source, expected) in [
+        (r###"#""#"###, r#""""#),
+        (r###"#"name = "x""#"###, r#""name = \"x\"""#),
+        (r###"#"\n \q \"#"###, r#""\\n \\q \\""#),
+        (r###"(string-len #"\xff"#)"###, "4"),
+        (
+            "#\"<p class=\"a\">\n  hi\n</p>\"#",
+            r#""<p class=\"a\">\n  hi\n</p>""#,
+        ),
+        (r###"##"a "# b"##"###, r##""a \"# b""##),
+        // An ordinary string from there on.
+        (r###"(string=? #"a"b"# "a\"b")"###, "1"),
+        (r###"'(#"a"# #"b"#)"###, r#"("a" "b")"#),
+        // The other things a `#` starts.
+        ("(list #t #f)", "(true false)"),
+        ("(lambda (x) x)", "#<closure>"),
+        (
+            r###"(define-syntax q (syntax-case-lambda (stx) ((_ x) #'(list x #"""#)))) (q 1)"###,
+            r#"(1 "\"")"#,
+        ),
+        (
+            "(define a 1)\n(define s\n  #\"abc\n\")",
+            "error: line 3, column 3: unterminated raw string: no '\"#' closes the one that opens here (in the form at line 2, column 1)",
+        ),
+        (
+            "##\"abc\"#",
+            "error: line 1, column 1: unterminated raw string: no '\"##' closes the one that opens here",
+        ),
+    ] {
+        eval(&mut s, source, expected);
+    }
+}
+
 #[test]
 fn test_interpreter_bytes_string_bridge() {
     let mut s = session();
@@ -1788,6 +1825,10 @@ fn test_interpreter_unclosed_module_names_the_define() {
         (
             "(module m\n  (define s \"(define \\\" (\") ; (define (\n  (define q '(define x 1))\n  (define-syntax d (syntax-rules () ((_ n) (define n 1))))\n  (define a (list 1 2)\n  (define b 3))",
             "error: line 1, column 1: UNCLOSED; define b (line 6, column 3) is inside define a (line 5, column 3), so a ')' is missing between them",
+        ),
+        (
+            "(module m\n  (define s ##\"(define \"# (\\\"##)\n  (define a (list 1 2)\n  (define b 3))",
+            "error: line 1, column 1: UNCLOSED; define b (line 4, column 3) is inside define a (line 3, column 3), so a ')' is missing between them",
         ),
         // Only the module's own ')' is missing: there is nothing more to say.
         (
