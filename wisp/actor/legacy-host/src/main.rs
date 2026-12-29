@@ -866,10 +866,20 @@ async fn serve(
     let mut connections = tokio::task::JoinSet::new();
     let (mut control, mut inspect) = (AcceptBackoff::default(), AcceptBackoff::default());
     let stop = tokio::signal::ctrl_c();
-    tokio::pin!(stop);
+    let gone = project::gone(daemon.project.as_deref());
+    tokio::pin!(stop, gone);
     loop {
         tokio::select! {
             _ = &mut stop => break,
+            _ = &mut gone => {
+                let dir = Path::new(daemon.project.as_deref().unwrap_or_default());
+                let file = dir.join(project::FILE);
+                eprintln!(
+                    "theater-repl daemon going down: its project {} is gone",
+                    file.display()
+                );
+                break;
+            }
             _ = daemon.shutdown.notified() => {
                 eprintln!("theater-repl daemon going down");
                 break;

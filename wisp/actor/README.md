@@ -59,9 +59,12 @@ root = "."                   # what sessions read and write; the project folder 
 ```
 
 - **The daemon starts itself** on the first command in the project (any but `down`), and
-  runs until `theater-repl down`. It outlives the shell that started it, and logs to
-  `~/.local/state/theater-repl/PORT.log` (`$XDG_STATE_HOME`). `theater-repl serve` runs it
-  in the foreground instead.
+  runs until `theater-repl down`, or until the project is gone. It outlives the shell that
+  started it, and logs to `~/.local/state/theater-repl/PORT.log` (`$XDG_STATE_HOME`).
+  `theater-repl serve` runs it in the foreground instead.
+- **It stops when its project is gone:** the folder was deleted or moved, or the file was
+  taken out of it. The daemon looks every few seconds, stops as `down` would, ending its
+  sessions, and says why in its log. So a deleted worktree leaves no daemon behind.
 - **The project's session** is made when a command needs it and it isn't there, which the
   command says on stderr: whatever an earlier one had defined is gone. `eval`, `read`,
   `follow`, `wait`, `cursors` and `chain-tail` use it when no session is named.
