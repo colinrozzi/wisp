@@ -1,7 +1,7 @@
 ; Exact integer values and safe Wasm arithmetic. Memory instructions are excluded.
 (fn integer-type? ((name string)) s32
   (i32.or (string=? name "s32") (string=? name "s64")))
-; The unsigned casts. Not in numeric-type?, which also says what declarations accept.
+; The unsigned types and their casts. Not in numeric-type?, whose casts keep a sign.
 (fn unsigned-type? ((name string)) s32
   (i32.or (i32.or (string=? name "u8") (string=? name "u16"))
     (i32.or (string=? name "u32") (string=? name "u64"))))
@@ -136,7 +136,7 @@
   (failure (string-append "expected matching integer types, got "
     (string-append (operand-type-name left) (string-append " and " (string-append (operand-type-name right)
       (mismatch-advice (operand-type-name left) (operand-type-name right))))))))
-; A byte has no literal suffix, and is usually meant as a number of the other type.
+; A byte usually came from a string, and is meant as a number of the other type.
 (fn mismatch-advice ((left string) (right string)) string
   (if (string=? left "u8") (byte-advice right)
     (if (string=? right "u8") (byte-advice left)
@@ -145,9 +145,7 @@
   (string-append "; cast the byte with ("
     (string-append (if (cast-type? other) other "s32") " x)")))
 (fn operand-type-name ((v value)) string
-  (value-case v
-    ((u16-value n) "u16")
-    (else (let (ty (value-type v)) (if (failed? ty) "a non-number" (show ty))))))
+  (let (ty (value-type v)) (if (failed? ty) "a non-number" (show ty))))
 
 ; Unsigned arithmetic, done in 64 bits on zero-extended operands. A result wraps
 ; to its width (MASK); KIND 0 is u64, 1 u32, 2 u16, 3 u8. Comparisons give s32 0/1.

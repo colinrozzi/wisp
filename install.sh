@@ -5,11 +5,13 @@
 #   ... | sh -s -- v0.1.50                  # a named release instead of the latest
 #   ... | sh -s -- v0.1.50 SHA256 [SIZE]    # and check it against this sha256 (and size)
 #   ... | sh -s -- --check v0.1.50 SHA256   # only say whether it's the one installed
+#   ... | sh -s -- --mcp                    # theater-repl-mcp, the MCP server for agents,
+#                                           # in place of theater-repl (with any of these)
 #
 # Downloads a prebuilt, self-contained `theater-repl` into ~/.local/bin (or
 # $THEATER_REPL_BIN), for Linux x86_64 or macOS (Apple silicon or Intel). The binary
-# carries its own actor + Theater runtime, so nothing else is needed: run
-# `theater-repl` and it serves a live REPL on 127.0.0.1:7777.
+# carries its own actor + Theater runtime, so nothing else is needed: in a folder with a
+# `.theater-repl.toml` (it may be empty), `theater-repl eval '(+ 1 2)'` starts its daemon.
 #
 # Releases are kept side by side as theater-repl-vX.Y.Z, and `theater-repl` is a symlink
 # to the one in use, swapped in one rename. Rolling back is installing an older version:
@@ -37,6 +39,7 @@ runas=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) check=1; shift ;;
+    --mcp) BIN="theater-repl-mcp"; shift ;;
     --run-as) [ $# -ge 2 ] || die "--run-as needs a user"; runas="$2"; shift 2 ;;
     --) shift; break ;;
     -*) die "unknown option $1" ;;
@@ -59,11 +62,11 @@ case "$SIZE" in *[!0-9]*) die "size: a number of bytes, not '$SIZE'" ;; esac
 os="$(uname -s)"
 arch="$(uname -m)"
 case "$os-$arch" in
-  Linux-x86_64 | Linux-amd64) asset="theater-repl-linux-x86_64" ;;
-  Darwin-arm64 | Darwin-aarch64) asset="theater-repl-darwin-aarch64" ;;
-  Darwin-x86_64) asset="theater-repl-darwin-x86_64" ;;
+  Linux-x86_64 | Linux-amd64) asset="$BIN-linux-x86_64" ;;
+  Darwin-arm64 | Darwin-aarch64) asset="$BIN-darwin-aarch64" ;;
+  Darwin-x86_64) asset="$BIN-darwin-x86_64" ;;
   *)
-    echo "no prebuilt theater-repl for $os-$arch." >&2
+    echo "no prebuilt $BIN for $os-$arch." >&2
     echo "build from source: https://github.com/$REPO (wisp/actor)" >&2
     exit 1
     ;;
@@ -166,16 +169,35 @@ case ":$PATH:" in
   *) echo "note: $DEST is not on your PATH — add it:  export PATH=\"$DEST:\$PATH\"" ;;
 esac
 
+if [ "$BIN" = theater-repl-mcp ]; then
+  [ -x "$DEST/theater-repl" ] || command -v theater-repl >/dev/null 2>&1 ||
+    echo "note: it needs theater-repl too: run this again without --mcp"
+  cat <<EOF
+
+done. to add it to Claude Code, in a project (a folder with a .theater-repl.toml):
+
+  claude mcp add theater-repl -- theater-repl-mcp
+
+more: https://github.com/$REPO/blob/main/wisp/actor/README.md
+EOF
+  exit 0
+fi
+
 cat <<EOF
 
 done. usage:
 
-  $BIN serve &                     # start the daemon (holds sessions) on :7777
-  id=\$($BIN new)                   # create a session, capture its id
-  $BIN eval \$id '(i32.add (i32.const 40) (i32.const 2))'   # => 42
-  $BIN eval \$id -  <<'LISP'        # or pipe a form on stdin (no quoting)
-  (define greet (lambda (who) (string-append "hi " who)))
-  LISP
-  $BIN list                        # sessions on the daemon
-  $BIN eval \$id '(help)'           # catalog of Theater host verbs
+  cd my-project
+  touch .theater-repl.toml                 # makes the folder a project; empty is enough
+
+  $BIN eval - <<'LISP'             # starts the project's daemon if it isn't running
+(define greet (lambda (who) (string-append "hi " who)))
+(greet "theater")
+LISP
+  $BIN eval '(greet "again")'      # the same live session
+  $BIN eval '(help)'               # catalog of Theater host verbs
+  $BIN down                        # stop the project's daemon
+
+without a project: $BIN serve, then new and eval ID, on 127.0.0.1:7777.
+more: https://github.com/$REPO/blob/main/wisp/actor/README.md
 EOF

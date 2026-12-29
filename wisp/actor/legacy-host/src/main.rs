@@ -9,13 +9,16 @@ use theater::messages::TheaterCommand;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
 use wisp_interpreter_actor::{
-    MANIFEST, Runtime, SessionEnded, resolve, sessions::Note, short_id, source::SourceBundle,
-    transport,
+    Evaluation, MANIFEST, Runtime, SessionEnded, resolve, sessions::Note, short_id,
+    source::SourceBundle, transport,
 };
 
 mod boot;
 mod check;
 mod inspect;
+mod project;
+
+use project::Project;
 
 /// The actor built into the binary (compiled by build.rs). A released
 /// theater-repl is self-contained: it carries its own actor + bundle.
@@ -66,19 +69,17 @@ struct Args {
     bundle: Option<PathBuf>,
     /// Path to a theater-repl config file (TOML). Without one, the default config
     /// path (~/.config/theater-repl/config.toml) is used if it exists; otherwise the
-    /// REPL's filesystem capability is an ephemeral sandbox. Only `serve`/`repl` use it.
+    /// REPL's filesystem capability is an ephemeral sandbox. In a project, its
+    /// .theater-repl.toml takes the default config's place. Only starting a daemon
+    /// (or `repl`) uses it.
     #[arg(long, global = true)]
     config: Option<PathBuf>,
     /// Which daemon to talk to (loopback port). Resolves: this flag, then
-    /// $THEATER_REPL_PORT, then 7777.
-    #[arg(
-        short = 'p',
-        long,
-        global = true,
-        env = "THEATER_REPL_PORT",
-        default_value_t = 7777
-    )]
-    port: u16,
+    /// $THEATER_REPL_PORT, then the project's (the nearest .theater-repl.toml going
+    /// up from the current folder), then 7777. With the flag or the variable, the
+    /// project file isn't used at all.
+    #[arg(short = 'p', long, global = true)]
+    port: Option<u16>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -87,7 +88,8 @@ struct Args {
 enum Command {
     /// Run the daemon: a long-running Theater runtime that holds sessions (default).
     Serve,
-    /// Spawn an interpreter actor (a session) named NAME and print its id.
+    /// Spawn an interpreter actor (a session) named NAME and print its id. In a
+    /// project, a NAME that is already running is left as it is and its id printed.
     New {
         name: Option<String>,
         /// Start this session from the actor this manifest names, instead of the
@@ -108,11 +110,13 @@ enum Command {
     },
     /// List every interpreter actor in the runtime.
     List,
-    /// Evaluate a form in a session. FORM may be omitted or "-" to read stdin.
+    /// Evaluate a form in a session, by name or id. FORM may be omitted or "-" to
+    /// read stdin. In a project (.theater-repl.toml), the session may be omitted too:
+    /// `eval -` and `eval '(f 1)'` use the project's.
     /// A string result prints raw (its text, real newlines); other values print
     /// as Wisp. For scripts, parse --literal output.
     Eval {
-        id: String,
+        id: Option<String>,
         form: Option<String>,
         /// Print every result as a Wisp literal, strings quoted and escaped.
         #[arg(short, long)]
@@ -124,14 +128,14 @@ enum Command {
     /// them. Prints "handler: result" per firing, a string result raw. For
     /// scripts, parse --full output.
     Read {
-        id: String,
+        id: Option<String>,
         #[command(flatten)]
         from: ReadFrom,
     },
     /// Stream a session's firings until Ctrl-C (same format as read), resuming
     /// from where the last follow with this cursor stopped.
     Follow {
-        id: String,
+        id: Option<String>,
         #[command(flatten)]
         from: ReadFrom,
         /// Start at the newest firing: skip what is already buffered.
@@ -143,7 +147,7 @@ enum Command {
     /// monitor: run it in the background and start it again after each wake.
     /// Nothing it did not print is acknowledged, so nothing is lost.
     Wait {
-        id: String,
+        id: Option<String>,
         #[command(flatten)]
         from: ReadFrom,
         /// Give up after this many seconds: exit 2 with nothing printed.
@@ -153,7 +157,12 @@ enum Command {
     /// List a session's event cursors: NAME, the seq it has acknowledged, how
     /// many firings it is behind, and how many `wait`s (or follows) are parked on
     /// it now. A running wake-on-message monitor shows as WAITING 1 on `wait`.
-    Cursors { id: String },
+    Cursors { id: Option<String> },
+    /// Print, as JSON, the daemon and session a command here means: the project's folder,
+    /// its port and its default session ("dir" and "session" are null when a port was
+    /// given outright or there is no project). For a program that speaks the daemon's
+    /// protocol itself. Starts the project's daemon if it isn't running, as any command.
+    Project,
     /// Show a session (with id) or the daemon (without).
     Status { id: Option<String> },
     /// What a session runs and how it is doing: start file and the sha256 of
@@ -169,7 +178,7 @@ enum Command {
     /// and paths under private/ redacted. --kind picks
     /// fs, tcp, http, timer, msg or process.
     ChainTail {
-        id: String,
+        id: Option<String>,
         /// At most this many calls.
         #[arg(short, default_value_t = 20)]
         n: usize,
@@ -279,20 +288,23 @@ async fn main() -> Result<()> {
         )
         .with_writer(std::io::stderr)
         .try_init();
-    let port = args.port;
     match args.command.unwrap_or(Command::Serve) {
         Command::Serve => {
+            let (port, project) = which_daemon(args.port)?;
+            let name = project.as_ref().map(Project::name);
             serve(
                 load(&args.actor_dir, &args.bundle)?,
-                load_config(&args.config)?,
+                load_config(&args.config, project)?,
                 port,
+                name,
             )
             .await
         }
         Command::Repl => {
+            let (_, project) = which_daemon(args.port)?;
             repl(
                 load(&args.actor_dir, &args.bundle)?,
-                load_config(&args.config)?,
+                load_config(&args.config, project)?,
             )
             .await
         }
@@ -348,8 +360,53 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
-        client => run_client(client, port).await,
+        client => {
+            let (port, project) = which_daemon(args.port)?;
+            if let Some(project) = &project {
+                // What the daemon starts from, if this command has to start it.
+                let mut serve_args = Vec::new();
+                for (flag, path) in [
+                    ("--actor-dir", &args.actor_dir),
+                    ("--bundle", &args.bundle),
+                    ("--config", &args.config),
+                ] {
+                    if let Some(path) = path {
+                        serve_args.extend([flag.to_string(), absolute("file", path)?]);
+                    }
+                }
+                let start = !matches!(client, Command::Down);
+                project.ready(start.then_some(&serve_args[..])).await?;
+            }
+            run_client(client, port, project).await
+        }
     }
+}
+
+/// The daemon a command means, and the project it is in. `-p` and
+/// $THEATER_REPL_PORT name a daemon outright, so then there is no project.
+fn which_daemon(flag: Option<u16>) -> Result<(u16, Option<Project>)> {
+    if let Some(port) = flag {
+        return Ok((port, None));
+    }
+    if let Some(value) = std::env::var_os("THEATER_REPL_PORT") {
+        let port = value
+            .to_str()
+            .and_then(|value| value.parse().ok())
+            .with_context(|| format!("$THEATER_REPL_PORT is no port: {value:?}"))?;
+        // Left over in a shell, it would quietly send a project's commands elsewhere.
+        if let Some(file) = std::env::current_dir()
+            .ok()
+            .and_then(|cwd| project::find(&cwd))
+        {
+            eprintln!(
+                "theater-repl: using port {port} from $THEATER_REPL_PORT, not the project's {}",
+                file.display()
+            );
+        }
+        return Ok((port, None));
+    }
+    let project = Project::here()?;
+    Ok((project.as_ref().map_or(7777, |p| p.port), project))
 }
 
 /// Re-run the installer, targeting this binary's own location so the running
@@ -443,17 +500,22 @@ fn load(actor_dir: &Option<PathBuf>, bundle: &Option<PathBuf>) -> Result<Loaded>
 
 /// theater-repl config (TOML). It grants the REPL actor's filesystem capability —
 /// a root directory it may read/write, the human's slice of the actor manifest —
-/// and the hosts its http-client may reach (`[http]`), names the directory of signing
+/// and the hosts its http-client may reach (`[http]`), says which actors may call it
+/// (`[rpc]`), names the directory of signing
 /// keys the daemon holds for it (`[keys]`), gives its TCP listeners a certificate
 /// (`[tcp.server_tls]`), and lists the services `serve` starts and keeps running (`[[service]]`, see
-/// `boot`).
+/// `boot`). A project's file (see `project`) is one too, and may also have `port` and
+/// `session`.
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct ReplConfig {
+    port: Option<u16>,
+    session: Option<String>,
     filesystem: FilesystemConfig,
     http: Option<HttpConfig>,
     keys: Option<KeysConfig>,
     tcp: Option<TcpConfig>,
+    rpc: Option<RpcConfig>,
     inspect: Option<InspectConfig>,
     podman: Option<PodmanConfig>,
     #[serde(rename = "service")]
@@ -495,6 +557,33 @@ struct HttpConfig {
 #[serde(deny_unknown_fields)]
 struct KeysConfig {
     dir: PathBuf,
+}
+
+/// `[rpc]`: which actors may `call` a session, and the actors it spawns, unless their
+/// manifests say: "any", "spawner", "children" or an actor id, as in a manifest's rpc
+/// block. No section: any actor. `callers = []` is no actor, only the daemon (its CLI)
+/// and an actor's own spawner.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RpcConfig {
+    callers: Vec<String>,
+}
+
+impl RpcConfig {
+    /// Theater takes any text here and lets in nobody it doesn't name, so a
+    /// misspelled caller would show only as refused calls.
+    fn validate(&self) -> Result<()> {
+        for caller in &self.callers {
+            if !matches!(caller.as_str(), "any" | "spawner" | "children")
+                && caller.parse::<theater::id::TheaterId>().is_err()
+            {
+                anyhow::bail!(
+                    "[rpc] callers: {caller:?} is not \"any\", \"spawner\", \"children\" or an actor id"
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 /// `[inspect]`: a second port, on 127.0.0.1 only, that answers just the ops
@@ -556,18 +645,65 @@ fn expand_tilde(path: PathBuf) -> PathBuf {
     }
 }
 
-/// Resolve config: an explicit `--config`, else the default path if it exists, else
-/// the default (ephemeral filesystem). An explicit path that is missing is an error;
-/// a missing default path is not.
-fn load_config(explicit: &Option<PathBuf>) -> Result<ReplConfig> {
-    let path = match explicit {
-        Some(p) => Some(p.clone()),
-        None => default_config_path().filter(|p| p.exists()),
+impl ReplConfig {
+    /// Read the config's relative paths from `dir`. (A service's `start` stays
+    /// relative to the filesystem root.)
+    fn paths_from(&mut self, dir: &Path) {
+        let tcp = self.tcp.as_mut();
+        let (server, client) = tcp.map_or((None, None), |tcp| {
+            (tcp.server_tls.as_mut(), tcp.client_tls.as_mut())
+        });
+        let paths = (self.filesystem.root.iter_mut())
+            .chain(self.keys.iter_mut().map(|keys| &mut keys.dir))
+            .chain(
+                server
+                    .into_iter()
+                    .flat_map(|tls| [&mut tls.cert, &mut tls.key]),
+            )
+            .chain(client.into_iter().map(|tls| &mut tls.ca_cert))
+            .chain(
+                (self.services.iter_mut())
+                    .flat_map(|s| s.manifest.iter_mut().chain(s.roster.iter_mut())),
+            );
+        for path in paths {
+            // through components, so that "." is `dir` itself
+            *path = dir.join(&*path).components().collect();
+        }
+    }
+}
+
+/// Resolve config: an explicit `--config`, else the project's file, else the default
+/// path if it exists, else the default (ephemeral filesystem). An explicit path that is
+/// missing is an error; a missing default path is not.
+fn load_config(explicit: &Option<PathBuf>, project: Option<Project>) -> Result<ReplConfig> {
+    let (path, config) = match (explicit, project) {
+        (None, Some(project)) => (project.dir.join(project::FILE), project.config),
+        (explicit, _) => {
+            let path = match explicit {
+                Some(p) => Some(p.clone()),
+                None => default_config_path().filter(|p| p.exists()),
+            };
+            let Some(path) = path else {
+                return Ok(ReplConfig::default());
+            };
+            let config = parse_config(&path)?;
+            anyhow::ensure!(
+                config.port.is_none() && config.session.is_none(),
+                "in config {}: port and session belong in a project's {}",
+                path.display(),
+                project::FILE
+            );
+            (path, config)
+        }
     };
-    let Some(path) = path else {
-        return Ok(ReplConfig::default());
-    };
-    let text = std::fs::read_to_string(&path)
+    boot::validate(&config.services, config.filesystem.root.as_deref())
+        .with_context(|| format!("in config {}", path.display()))?;
+    boot::note_config(&path);
+    Ok(config)
+}
+
+fn parse_config(path: &Path) -> Result<ReplConfig> {
+    let text = std::fs::read_to_string(path)
         .with_context(|| format!("reading config {}", path.display()))?;
     let mut config: ReplConfig =
         toml::from_str(&text).with_context(|| format!("parsing config {}", path.display()))?;
@@ -575,9 +711,10 @@ fn load_config(explicit: &Option<PathBuf>) -> Result<ReplConfig> {
     if let Some(keys) = &mut config.keys {
         keys.dir = expand_tilde(std::mem::take(&mut keys.dir));
     }
-    boot::validate(&config.services, config.filesystem.root.as_deref())
-        .with_context(|| format!("in config {}", path.display()))?;
-    boot::note_config(&path);
+    if let Some(rpc) = &config.rpc {
+        rpc.validate()
+            .with_context(|| format!("in config {}", path.display()))?;
+    }
     Ok(config)
 }
 
@@ -646,6 +783,9 @@ async fn new_runtime(loaded: &Loaded, config: &ReplConfig) -> Result<Runtime> {
             }),
             ..Default::default()
         },
+        rpc: theater_handler_rpc::RpcHandlerConfig {
+            callers: config.rpc.as_ref().map(|rpc| rpc.callers.clone()),
+        },
         podman: config.podman.is_some(),
         // a child spawned with package = "built-in" runs this daemon's interpreter
         built_in: Some(Arc::new(EMBEDDED_WASM.to_vec())),
@@ -664,11 +804,21 @@ struct Daemon {
     default: Mutex<ActorSource>,
     startup: ActorSource,
     services: boot::Services,
+    /// The folder of the project whose daemon this is.
+    project: Option<String>,
+    /// Held while `new` looks for a name and takes it, so two at once can't both.
+    naming: Mutex<()>,
+    port: u16,
     shutdown: tokio::sync::Notify,
     started: Instant,
 }
 
-async fn serve(loaded: Loaded, config: ReplConfig, port: u16) -> Result<()> {
+async fn serve(
+    loaded: Loaded,
+    config: ReplConfig,
+    port: u16,
+    project: Option<String>,
+) -> Result<()> {
     // said at start, so a daemon that trusts only its own CA is plain to see (lux, field 0268)
     if let Some(ca) = config.tcp.as_ref().and_then(|t| t.client_tls.as_ref()) {
         eprintln!(
@@ -697,17 +847,19 @@ async fn serve(loaded: Loaded, config: ReplConfig, port: u16) -> Result<()> {
         default: Mutex::new(loaded.actor.clone()),
         startup: loaded.actor,
         services: boot::Services::new(config.services, config.filesystem.root),
+        project,
+        naming: Mutex::new(()),
+        port,
         shutdown: tokio::sync::Notify::new(),
         started: Instant::now(),
     });
     boot::boot(&daemon);
-    let hint = if port == 7777 {
-        String::new()
-    } else {
-        format!(" -p {port}")
-    };
     eprintln!("theater-repl daemon on {address}");
-    eprintln!("create a session:  theater-repl new{hint}");
+    match &daemon.project {
+        Some(dir) => eprintln!("evaluate, anywhere in {dir}:  theater-repl eval '(+ 1 2)'"),
+        None if port == 7777 => eprintln!("create a session:  theater-repl new"),
+        None => eprintln!("create a session:  theater-repl new -p {port}"),
+    }
 
     // Triggered by the `shutdown` op (the `theater-repl down` client command), so
     // the daemon can be brought down cleanly over the socket — no pid-hunting.
@@ -831,6 +983,7 @@ async fn handle(
     };
     let request: Value = serde_json::from_str(&line).unwrap_or_else(|_| json!({}));
     let op = request.get("op").and_then(Value::as_str).unwrap_or("");
+    let mut data = None;
     let (ok, text) = if read_only && !READ_ONLY_OPS.contains(&op) {
         (
             false,
@@ -846,12 +999,19 @@ async fn handle(
             answer = dispatch(&request, daemon) => answer,
             _ = reader.read(&mut probe) => return Ok(()),
         }
+    } else if request.get("data").and_then(Value::as_bool) == Some(true) {
+        let (ok, text, found) = dispatch_data(&request, daemon).await;
+        data = found;
+        (ok, text)
     } else {
         dispatch(&request, daemon).await
     };
     let mut stream = reader.into_inner();
-    let response = json!({ "ok": ok, "text": text }).to_string();
-    stream.write_all(response.as_bytes()).await?;
+    let mut response = json!({ "ok": ok, "text": text });
+    if let Some(data) = data {
+        response["data"] = data;
+    }
+    stream.write_all(response.to_string().as_bytes()).await?;
     stream.write_all(b"\n").await?;
     Ok(())
 }
@@ -882,6 +1042,66 @@ async fn probe(runtime: &Runtime, actor: &ActorSource) -> Result<()> {
     }
 }
 
+/// [`dispatch`] for a client that is a program: the text, and for the ops that have it the
+/// result as data. A failure that isn't the code's own (no such session) has only text.
+async fn dispatch_data(request: &Value, daemon: &Arc<Daemon>) -> (bool, String, Option<Value>) {
+    let (ok, text) = match field(request, "op") {
+        "eval" => {
+            let session = match daemon.runtime.find(field(request, "id")).await {
+                Ok(session) => session,
+                Err(error) => return (false, error.to_string(), None),
+            };
+            match session.evaluate_data(field(request, "form")).await {
+                Ok(found) => {
+                    let data = evaluation_data(&found);
+                    return (!found.failed, found.text, Some(data));
+                }
+                Err(error) => (false, format!("error: {error}")),
+            }
+        }
+        "list" => {
+            let (ok, text) = dispatch(request, daemon).await;
+            match daemon.runtime.sessions.list().await {
+                Ok(sessions) if ok => {
+                    let data = sessions
+                        .iter()
+                        .map(|session| {
+                            let note = daemon.runtime.sessions.noted(&session.id);
+                            json!({
+                                "id": short_id(&sessions, &session.id),
+                                "name": session.name,
+                                "actor": session.id.to_string(),
+                                "age_seconds": note.as_ref().map(|n| n.since.elapsed().as_secs()),
+                                "source": note.as_ref().map(|n| &n.source),
+                            })
+                        })
+                        .collect();
+                    return (true, text, Some(Value::Array(data)));
+                }
+                _ => (ok, text),
+            }
+        }
+        _ => dispatch(request, daemon).await,
+    };
+    (ok, text, None)
+}
+
+/// {"value","type"}, a string's value being its text, or {"error": {"message", ...}} with
+/// what is known of its place.
+fn evaluation_data(found: &Evaluation) -> Value {
+    if found.failed {
+        let mut error = json!(found.place);
+        let message = found.text.strip_prefix("error:").unwrap_or(&found.text);
+        error["message"] = json!(message.trim_start());
+        return json!({ "error": error });
+    }
+    let value = match found.ty.as_deref() {
+        Some("string") => unquote(&found.text),
+        _ => None,
+    };
+    json!({ "value": value.as_ref().unwrap_or(&found.text), "type": found.ty })
+}
+
 async fn dispatch(request: &Value, daemon: &Arc<Daemon>) -> (bool, String) {
     match field(request, "op") {
         // `theater-repl down`: reply first, then wake the serve loop to exit.
@@ -889,8 +1109,16 @@ async fn dispatch(request: &Value, daemon: &Arc<Daemon>) -> (bool, String) {
             daemon.shutdown.notify_one();
             (true, "daemon going down".to_string())
         }
+        // Which project's daemon is this? A client in a project asks first.
+        "project" => (true, daemon.project.clone().unwrap_or_default()),
         "new" => match new_session(request, daemon).await {
-            Ok(id) => (true, id),
+            Ok((id, _)) => (true, id),
+            Err(error) => (false, format!("error: {error:#}")),
+        },
+        // The session of this name, made if it's missing: "ID made" or "ID running".
+        "session" => match new_session(request, daemon).await {
+            Ok((id, true)) => (true, format!("{id} made")),
+            Ok((id, false)) => (true, format!("{id} running")),
             Err(error) => (false, format!("error: {error:#}")),
         },
         "set-default" => {
@@ -996,6 +1224,9 @@ async fn dispatch(request: &Value, daemon: &Arc<Daemon>) -> (bool, String) {
                         interpreters.len(),
                         daemon.default.lock().await.origin
                     );
+                    if let Some(project) = &daemon.project {
+                        out.push_str(&format!("\n  project: {project} (port {})", daemon.port));
+                    }
                     if !daemon.services.is_empty() {
                         out.push_str("\nservices:");
                         for line in daemon.services.render(&interpreters).lines() {
@@ -1056,20 +1287,33 @@ async fn dispatch(request: &Value, daemon: &Arc<Daemon>) -> (bool, String) {
 
 /// `new`: spawn an interpreter actor under the requested name, and print its id.
 /// The runtime holds the name, so it is the address from now on; a name another
-/// interpreter already has is refused rather than made ambiguous.
-async fn new_session(request: &Value, daemon: &Daemon) -> Result<String> {
+/// interpreter already has is refused rather than made ambiguous, or, with `reuse`,
+/// is the answer. Also says whether the session was made.
+async fn new_session(request: &Value, daemon: &Daemon) -> Result<(String, bool)> {
+    let reuse = request.get("reuse").and_then(Value::as_bool) == Some(true);
+    if let (true, Some(name)) = (reuse, request.get("name").and_then(Value::as_str)) {
+        daemon.services.settled(name).await?;
+    }
+    let _naming = daemon.naming.lock().await;
     let actor = requested_actor(request, daemon)
         .await
         .context("could not load actor")?;
     let name = match request.get("name").and_then(Value::as_str) {
         Some(name) => {
-            if let Some(taken) = daemon
-                .runtime
-                .interpreters()
-                .await?
-                .into_iter()
-                .find(|interpreter| interpreter.name == name)
-            {
+            let interpreters = daemon.runtime.interpreters().await?;
+            if let Some(taken) = interpreters.iter().find(|i| i.name == name) {
+                if reuse {
+                    // An error if several have the name.
+                    let id = resolve(&interpreters, name)?.id;
+                    let (_, source) = shown(daemon.runtime.sessions.noted(&id).as_ref());
+                    anyhow::ensure!(
+                        request.get("manifest").and_then(Value::as_str).is_none()
+                            || source == actor.origin,
+                        "the session {name} already runs another actor ({source}); \
+                         stop it first: theater-repl stop {name}"
+                    );
+                    return Ok((short_id(&interpreters, &id), false));
+                }
                 anyhow::bail!("a session named {name} already exists: {}", taken.id);
             }
             name.to_string()
@@ -1090,7 +1334,7 @@ async fn new_session(request: &Value, daemon: &Daemon) -> Result<String> {
         },
     );
     let interpreters = daemon.runtime.interpreters().await?;
-    Ok(short_id(&interpreters, &session.id))
+    Ok((short_id(&interpreters, &session.id), true))
 }
 
 /// A note's age and source as `list`/`status` show them; "-" when there is none.
@@ -1323,18 +1567,55 @@ async fn cursors(daemon: &Daemon, target: &str) -> (bool, String) {
 
 // ---- the client -----------------------------------------------------------
 
-async fn run_client(command: Command, port: u16) -> Result<()> {
+/// The session a command means: the one it names, or in a project, the project's when
+/// it names none. The project's session is made if it isn't there.
+async fn session(port: u16, project: &Option<Project>, id: Option<String>) -> Result<String> {
+    let name = match (id, project) {
+        (None, Some(project)) => project.session.clone(),
+        (Some(id), Some(project)) if id == project.session => id,
+        (Some(id), _) => return Ok(id),
+        (None, None) => {
+            use clap::{CommandFactory, error::ErrorKind};
+            Args::command()
+                .error(
+                    ErrorKind::MissingRequiredArgument,
+                    format!(
+                        "which session? Name one, or run this in a project (a folder with a {})",
+                        project::FILE
+                    ),
+                )
+                .exit()
+        }
+    };
+    let request = json!({ "op": "session", "name": name, "reuse": true });
+    let (ok, answer) = transport::request(port, request).await?;
+    match answer.split_once(' ') {
+        Some((id, "running")) if ok => Ok(id.to_string()),
+        Some((id, "made")) if ok => {
+            // Said, because definitions made in an earlier one are gone.
+            eprintln!("theater-repl: new session {name} ({id})");
+            Ok(id.to_string())
+        }
+        _ => anyhow::bail!("{answer}"),
+    }
+}
+
+async fn run_client(command: Command, port: u16, project: Option<Project>) -> Result<()> {
     match command {
         Command::New { name, manifest } => {
-            let manifest = manifest.map(|path| absolute(&path)).transpose()?;
+            let manifest = manifest
+                .map(|path| absolute("manifest", &path))
+                .transpose()?;
             send(
                 port,
-                json!({ "op": "new", "name": name, "manifest": manifest }),
+                json!({ "op": "new", "name": name, "manifest": manifest, "reuse": project.is_some() }),
             )
             .await
         }
         Command::SetDefault { manifest, reset } => {
-            let manifest = manifest.map(|path| absolute(&path)).transpose()?;
+            let manifest = manifest
+                .map(|path| absolute("manifest", &path))
+                .transpose()?;
             send(
                 port,
                 json!({ "op": "set-default", "manifest": manifest, "reset": reset }),
@@ -1342,7 +1623,23 @@ async fn run_client(command: Command, port: u16) -> Result<()> {
             .await
         }
         Command::List => send(port, json!({ "op": "list" })).await,
+        Command::Project => {
+            let here = json!({
+                "dir": project.as_ref().map(Project::name),
+                "port": port,
+                "session": project.as_ref().map(|p| &p.session),
+            });
+            println!("{here}");
+            Ok(())
+        }
         Command::Eval { id, form, literal } => {
+            let (id, form) = match (id, form) {
+                (Some(form), None) if project.is_some() && project::is_form(&form) => {
+                    (None, Some(form))
+                }
+                given => given,
+            };
+            let id = session(port, &project, id).await?;
             let form = read_form(form).await?;
             let request = json!({ "op": "eval", "id": id, "form": form });
             if literal {
@@ -1351,10 +1648,11 @@ async fn run_client(command: Command, port: u16) -> Result<()> {
                 send_raw(port, request).await
             }
         }
-        Command::Read { id, from } => read(port, id, from).await,
+        Command::Read { id, from } => read(port, session(port, &project, id).await?, from).await,
         Command::Status { id } => send(port, json!({ "op": "status", "id": id })).await,
         Command::Inspect { id } => send(port, json!({ "op": "inspect", "id": id })).await,
         Command::ChainTail { id, n, kind } => {
+            let id = session(port, &project, id).await?;
             send(
                 port,
                 json!({ "op": "chain-tail", "id": id, "n": n, "kind": kind }),
@@ -1365,9 +1663,16 @@ async fn run_client(command: Command, port: u16) -> Result<()> {
         Command::Services => send(port, json!({ "op": "services" })).await,
         Command::Start { name } => send(port, json!({ "op": "start", "name": name })).await,
         Command::Down => send(port, json!({ "op": "shutdown" })).await,
-        Command::Follow { id, from, from_now } => follow(port, id, from, from_now).await,
-        Command::Wait { id, from, timeout } => wait_once(port, id, from, timeout).await,
-        Command::Cursors { id } => send(port, json!({ "op": "cursors", "id": id })).await,
+        Command::Follow { id, from, from_now } => {
+            follow(port, session(port, &project, id).await?, from, from_now).await
+        }
+        Command::Wait { id, from, timeout } => {
+            wait_once(port, session(port, &project, id).await?, from, timeout).await
+        }
+        Command::Cursors { id } => {
+            let id = session(port, &project, id).await?;
+            send(port, json!({ "op": "cursors", "id": id })).await
+        }
         Command::Serve
         | Command::Repl
         | Command::Version
@@ -1381,9 +1686,9 @@ async fn run_client(command: Command, port: u16) -> Result<()> {
 
 /// The daemon has its own working directory, so send it an absolute path. A
 /// missing file fails here, before anything reaches the daemon.
-fn absolute(path: &Path) -> Result<String> {
+fn absolute(what: &str, path: &Path) -> Result<String> {
     let path = std::fs::canonicalize(path)
-        .with_context(|| format!("no such manifest: {}", path.display()))?;
+        .with_context(|| format!("no such {what}: {}", path.display()))?;
     Ok(path.display().to_string())
 }
 

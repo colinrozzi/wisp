@@ -24,6 +24,113 @@ or macOS on Apple silicon or Intel) — it carries its own actor + Theater runti
 curl -fsSL https://raw.githubusercontent.com/colinrozzi/wisp/main/install.sh | sh
 ```
 
+Then make a folder a project, once, and evaluate in it:
+
+```sh
+cd my-project
+touch .theater-repl.toml             # an empty one is enough
+theater-repl eval - <<'LISP'
+(define double (lambda (x) (* x 2)))
+(double 21)
+LISP
+# => 42
+theater-repl eval '(double 4)'       # => 8  (the same live session)
+theater-repl eval '(help)'           # catalog of Theater host verbs
+theater-repl down                    # stop the project's daemon, and its sessions
+```
+
+There is nothing to start, and nothing to remember between commands: no port, no session
+id, no variables. The form goes on **stdin**, which the shell leaves untouched, or in one
+quoted argument.
+
+### Projects
+
+A command looks for `.theater-repl.toml` in the current folder, then in each one above it,
+as git and cargo do. The nearest one is the project, and says:
+
+```toml
+# every line is optional
+port = 7801                  # the project's daemon; left out, one is worked out from the
+                             #   folder's path, so two checkouts of a repo don't share it
+session = "main"             # the session a command uses when it names none
+
+[filesystem]
+root = "."                   # what sessions read and write; the project folder by default
+```
+
+- **The daemon starts itself** on the first command in the project (any but `down`), and
+  runs until `theater-repl down`. It outlives the shell that started it, and logs to
+  `~/.local/state/theater-repl/PORT.log` (`$XDG_STATE_HOME`). `theater-repl serve` runs it
+  in the foreground instead.
+- **The project's session** is made when a command needs it and it isn't there, which the
+  command says on stderr: whatever an earlier one had defined is gone. `eval`, `read`,
+  `follow`, `wait`, `cursors` and `chain-tail` use it when no session is named.
+- **Other sessions by name:** `theater-repl new scratch`, then
+  `theater-repl eval scratch '(+ 1 2)'`. In a project `new NAME` is safe to repeat: if the
+  session is there, it only prints its id. A name nobody made is an error, so a typo
+  doesn't start a session. With one argument, `eval` takes `-`, or text that starts with
+  `(`, a quote or `#` or has a space in it, as the form, and anything else as a session's
+  name.
+- **It is the daemon's config too,** with every section
+  [the config file](#services-a-boot-list-restarted-when-they-die) has (`[http]`, `[rpc]`,
+  `[keys]`, `[[service]]`, …), used instead of `~/.config/theater-repl/config.toml`.
+  Relative paths in it start at the project folder (a service's `start`, at the filesystem
+  root). It is read when the daemon starts, so after a change, `theater-repl down`
+  (before changing `port`: the old daemon stays on the old one).
+- **Never another project's daemon.** The daemon knows its folder, and a command checks it
+  first. If something else is on the project's port, the command says what, and does
+  nothing.
+- **`-p PORT` or `$THEATER_REPL_PORT` names a daemon outright,** and then the project file
+  isn't used at all: everything is as in the next section.
+
+### For an agent: the MCP server
+
+`theater-repl-mcp` gives an agent the REPL as tools, with no shell, quoting or ports. It is a
+separate program on top of the daemon, as the CLI is, and uses the project above: started in
+the project's folder or below it, it finds `.theater-repl.toml`, starts the daemon if it
+isn't running, and evaluates in the project's session. Install it beside `theater-repl`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/colinrozzi/wisp/main/install.sh | sh -s -- --mcp
+```
+
+(run it again to upgrade: `theater-repl upgrade` replaces only `theater-repl`)
+
+and add it to Claude Code, once per project, in the project's folder:
+
+```sh
+claude mcp add theater-repl -- theater-repl-mcp                   # for you, in this project
+claude mcp add --scope project theater-repl -- theater-repl-mcp   # in .mcp.json, for everyone
+```
+
+Any other MCP client runs the command `theater-repl-mcp`, with no arguments, in the
+project's folder.
+
+| Tool | Arguments | Answer |
+| --- | --- | --- |
+| `eval` | `code`, `session?` | `value` (a string as its text, anything else as printed) and `type`, or an `error` |
+| `help` | `name?`, `module?`, `session?` | one name: its `signature`, `arguments` with their types, what it `returns` and the `module` that provides it. No name: every host verb and builtin, or one module's |
+| `sessions` | | the daemon's sessions, the project's folder and its `default` session |
+| `inspect` | `session?` | the text of `theater-repl inspect`, also while the session is busy |
+| `reload` | `module`, `session?` | `(reload module)`: the names it no longer provides |
+
+An `error` has a `message` and, as far as they are known, `line` and `column` (in `file` if
+it has one, else in `code`; for an error in running the code, they are where the top-level
+form that failed starts), and the `function` and `module` it happened in:
+
+```json
+{ "error": { "message": "unbound symbol: totl", "line": 3, "column": 1, "module": "main" },
+  "session": "main" }
+```
+
+- **`new_session: true`** in an answer means the project's session was made for that call, so
+  nothing from before is defined. Another session has to exist already
+  (`theater-repl new NAME`).
+- **Calls to one session take turns,** in the order they came; the rest don't wait for them.
+- **Outside a project,** `$THEATER_REPL_PORT` names a daemon, and each call its session.
+
+### Without a project
+
 `theater-repl serve` runs a **daemon**: a long-running Theater runtime that holds
 **sessions**. Each session is a persistent live image — bindings, closures, types,
 macros, and any actors you spawn survive between commands, because the daemon keeps
@@ -51,10 +158,13 @@ LISP
 
 ### The command surface
 
+In a project, `<s>` may be left out of `eval`, `read`, `follow`, `wait`, `cursors` and
+`chain-tail`.
+
 | Command | Does |
 | --- | --- |
 | `serve` | run the daemon (default when no subcommand is given) |
-| `new [name] [--manifest M]` | spawn an interpreter actor named `name`, print its id; with `--manifest`, it runs the actor `M` names |
+| `new [name] [--manifest M]` | spawn an interpreter actor named `name`, print its id (in a project, a session that already has the name is left as it is); with `--manifest`, it runs the actor `M` names |
 | `set-default <M>` / `set-default --reset` | change the actor later `new` sessions start from (checked first; running sessions keep theirs) |
 | `list` | list every interpreter actor in the runtime, however it was spawned |
 | `eval [-l] <s> [form]` | evaluate a form (omit `form` or pass `-` to read stdin); exits non-zero on an `error:` result. A string result prints raw (its text); `--literal`/`-l` prints it as a Wisp literal |
@@ -71,6 +181,7 @@ LISP
 | `repl` | interactive stdin/stdout prompt against a private session (for a human) |
 | `check <path>...` | check Wisp files, or every `*.wisp` under a directory, without running them (below); needs no daemon |
 | `version` | print the installed version (also `--version`) |
+| `project` | print, as JSON, the folder, port and default session a command here uses (for programs that speak the daemon's protocol) |
 | `upgrade` | download the latest release and replace this binary in place |
 
 **When a session ends by itself.** An `error:` answer is only an answer, and the session
@@ -116,7 +227,8 @@ with `(spawn-actor …)`. The daemon asks the runtime each time and keeps no ses
 table, so `<s>` can be a full actor id, an id prefix (what `list` and `new` print),
 or the actor's name (the name `new` gave it, or for `spawn-actor` the manifest's
 `name`). A name or prefix that matches several sessions is an error that lists them,
-and `new` refuses a name another session already has. `spawn-actor` cannot be
+and `new` refuses a name another session already has (in a project, it prints that
+session's id). `spawn-actor` cannot be
 told a name: the runtime names the actor after its manifest, so every spawn of the
 stock `manifest.toml` is called `wisp-interpreter`. To reach a spawned interpreter
 by name, give its manifest its own `name`; otherwise use its id. `list` shows AGE
@@ -211,10 +323,9 @@ same one-JSON-line protocol, and answers only `inspect`, `chain-tail`,
 port = 7778
 ```
 
-Every command takes **`-p PORT`** to pick a daemon (default `7777`, or
-`$THEATER_REPL_PORT`). Run `theater-repl serve -p 3333` for a second, isolated
-runtime and pass `-p 3333` to the others — nothing is remembered between commands,
-so the port (or the default) is how a command finds its daemon.
+Every command takes **`-p PORT`** to pick a daemon (else `$THEATER_REPL_PORT`, else the
+[project's](#projects), else `7777`). Outside a project, run `theater-repl serve -p 3333`
+for a second, isolated runtime and pass `-p 3333` to the others.
 
 ### Running new Wisp without a restart
 
@@ -235,7 +346,8 @@ Changes to the host itself (this crate) still need a daemon restart.
 
 ### Services: a boot list, restarted when they die
 
-The config file (`--config PATH`, else `~/.config/theater-repl/config.toml`)
+The config file (`--config PATH`, else the [project's](#projects) `.theater-repl.toml`,
+else `~/.config/theater-repl/config.toml`)
 grants the sessions' filesystem root and the hosts they may reach over HTTP, names
 the directory of private keys the daemon holds for them, and can list **services**: sessions that `serve` creates at start and keeps running.
 
@@ -245,6 +357,9 @@ root = "~/srv/fs"            # sessions' filesystem; start files live under it
 
 [http]
 allowed_hosts = ["api.weather.gov", "gbfs.citibikenyc.com"]
+
+# [rpc]                      # optional: which actors may call a session, and what it
+# callers = []               #   spawns; without it, any actor may
 
 [keys]
 dir = "/var/lib/theater-repl/keys"
@@ -285,6 +400,24 @@ Theater's handler checks it. A request to any other host fails with
 the built-in list applies (example.com, api.github.com, httpbin.org,
 raw.githubusercontent.com); a section replaces it, and `[http]` with no
 `allowed_hosts` allows none. The daemon reads it at start.
+
+**Who may `(call …)` a session** is any actor in the daemon, unless something narrows it,
+so an app whose actors call each other works in a plain `theater-repl new` session. A
+session's `evaluate` is one of the things a call can reach: an actor that may call a
+session can run code in it, with all that session may do. There are three places to
+narrow it, each a list of `"any"`, `"spawner"`, `"children"` (actors the callee spawned) or
+actor ids:
+
+- **Every session at once:** `[rpc] callers` in the config, read at start. `callers = []`
+  lets in no actor. A name that is none of these stops `serve`.
+- **One session or service:** `callers` in its manifest's `[[handler]] type = "rpc"` block,
+  which replaces the config's, wider or narrower.
+- **An actor you spawn:** `callers` in its own manifest's rpc block. It may only narrow its
+  spawner's; left out, it is its spawner's. Do this for an actor that signs with a key
+  ([the ticket viewer](../examples/tickets/core.wisp) does).
+
+The daemon itself (`eval`, and the other commands) and an actor's own spawner may always
+call it.
 
 `[keys] dir` is where the daemon keeps private keys, one file per key. Theater's key
 handler, `theater:simple/keys` (theater#277), holds them: a session names a key and
@@ -495,8 +628,10 @@ With `--manifest M` (0305), the package imports exactly the host interfaces M's
 With `--compile F` (one of the bundle's files, repeatable), the module F is **compiled**
 to a package and composed into the actor (compiled Wisp, docs/changes/WISP-COMPILER.md):
 - **F provides with contracts:** `(provide (contract-out (f fn<string s32 -> list<string>>)))`.
-  The contracts are its interface: s32, s64, bool, string, `list<c>`, `option<c>`,
-  `result<c e>` and records so far.
+  The contracts are its interface: s32, s64, u16, u32, u64, bool, string, `list<c>`,
+  `option<c>`, `result<c e>` and records so far. F's records are provided by name, and bring
+  their accessors. Anything else it provides (a value, a function with no contract) is refused
+  when the bundle is built.
 - **require binds it to the package:** interpreted code in the bundle requires F as
   usual and its calls go to the compiled code. A wrong-typed argument is refused before
   the call, blaming the caller; a result outside its contract is refused, blaming F.
@@ -516,7 +651,11 @@ wasm as the manifest's `package`, with `initial_state = "start field/node.wisp\n
 Such an actor reads only its own sources: its start file and every `require` come
 from the package, never the disk, a URL or the daemon's bundle, so a file in its
 fs root can't shadow one of its modules, and a source the package doesn't hold
-is refused (`source is not in this package: …`). Paths are as `require` resolves
+is refused (`source is not in this package: …`). That holds for a session started from a
+package too. To develop an app from files on disk under a manifest of your own, name the
+interpreter instead of a package: `package = "built-in"` in the manifest given to
+`new --manifest`. It has the manifest's handlers and requires files as a plain session
+does; bundle the files when they are done. Paths are as `require` resolves
 them, relative to the package root. A start file's `./` and `../` requires name
 files next to it, as a module's do (`(require store "./store.wisp")` in
 `field/node.wisp` is `field/store.wisp`); this holds for every start file named by
@@ -577,6 +716,31 @@ $id '…'`), so you grow an environment as you go:
 Note: use `(define name (lambda (args) body))` — the `(define (f args) …)`
 shorthand is not supported.
 
+### Reload on save
+
+`wisp/examples/reload-on-save.wisp` is a small Wisp program that reloads modules as you save
+them. It runs in a session of its own, watches the files of the modules another session has
+loaded, and calls `(reload …)` there when one changes. In a [project](#projects):
+
+```sh
+theater-repl new reloader
+theater-repl eval reloader - <<'LISP'
+(require reload-on-save "https://raw.githubusercontent.com/colinrozzi/wisp/main/wisp/examples/reload-on-save.wisp")
+(reload-on-save "main")
+LISP
+
+# …save greet.wisp, then:
+theater-repl wait reloader       # on-tick: reloaded greet
+                                 # or     on-tick: greet: error: … (the old version stays)
+```
+
+The URL needs `raw.githubusercontent.com` in `[http] allowed_hosts`, where it is by default;
+or copy the file into the project and give its path. `wait` keeps its place, so a save made
+before it is called isn't missed. It looks once a second, at what the files say, and an edit
+made before it started isn't noticed. Files that changed together are reloaded with the ones
+they require first; a module that only requires a changed one isn't reloaded, as with
+`(reload …)`. It uses the `reloader` session's `on-tick` and leaves yours alone.
+
 ## The standard library
 
 Built into every daemon, whatever its filesystem root (sources in `wisp/std/`):
@@ -599,9 +763,8 @@ number->string u64->string string->number mod index-of index-of-from index-of-su
 field-between starts-with drop after byte-space byte-cr byte-nl`. `std/result`:
 `is-some is-none opt-or is-ok is-err res-or res-or-else err-or`. `std/http`: below.
 
-The list walks are tail calls by index, so a list of 10000 is fine. One top-level
-evaluation still has a budget of 1,000,000 steps, and `sort` reaches it at about
-1800 elements. Evaluate `(step-limit 10000000)` first to sort 10000.
+The list walks are tail calls by index, so a list of 10000 is fine. `sort` of 10000
+takes 8,000,000 steps, of the 20,000,000 one evaluation has.
 
 Two libraries that provide the same name clash, and the second `require` is an error.
 Require one with a prefix, or take only the names you need:
@@ -611,6 +774,9 @@ Require one with a prefix, or take only the names you need:
 (require (only-in list map fold) "std/list.wisp")    ; just map and fold
 (require (prefix-in l/ (only-in list sort)))         ; l/sort
 ```
+
+Providing a record provides its accessors: after `(provide point)`, a module that requires it
+has `point.x` as well as `point`.
 
 A module can provide a `define-syntax` macro as it provides a function, and it is required
 the same way. The names it introduces are its own module's, whatever yours defines (see
@@ -642,7 +808,7 @@ connections and sends the replies:
   A body is a string, which holds any bytes.
 - **Limits** are 8 KiB of head (else 431) and 1 MiB of body (else 413, answered from the
   head alone), or the ones given to `http-server-with`. Parsing counts against the step
-  limit, so raise `(step-limit N)` along with a much larger `max-head`.
+  limit, so a much larger `max-head` can reach it.
 - **A handler that fails**, or runs out of steps, is answered 500 from `on-tick`, so define
   it. The module runs the timer `"http"` for this itself.
 - **One request per connection.** `Content-Length` and `Connection: close` are added to
@@ -660,6 +826,8 @@ Every verb hands results back as ordinary, inspectable Wisp values (records,
 variants, lists, options…). A `result` prints as
 `(ok <value>)` / `(err <value>)`, and an `option` as `(some <value>)` / `(none)`:
 the types are left out, in `--literal` output too.
+The runtime and filesystem verbs' errors are variants, `(err (not-found "…"))`, and the
+others' are strings; `(error-text e)` makes either one text.
 A library can return the same shapes by writing them; see
 [the interpreter README](../interpreter/README.md) for the types they carry.
 
@@ -672,7 +840,7 @@ missing here or is called differently in the two. Arguments in `[…]` are optio
 | self / rpc | `(self)` · `(log msg)` · `(describe id)` · `(exports id)` · `(implements id iface)` · `(call id fn arg…)` · `(panic reason)` (stops this actor, as a trap would) |
 | start file | `(start-arg key)` → the value of the manifest's `arg KEY VALUE` line in `initial_state`, an error if there is none · `(start-outcome)` → `""` before the start file has run (or with none), then `ready` or `failed …` |
 | store (content-addressed) | `(store-new)` · `(store-put id text)` → ref · `(store-get id ref)` · `(store-label id lbl ref)` · `(store-get-by-label id lbl)` · `(store-list-labels id)` · `(store-exists id ref)` · `(store-size id)` · `(store-put-at id lbl text)` |
-| runtime (manage actors) | `(spawn-actor manifest-path [wasm-bytes])` → actor id (use an absolute path; the bytes replace the manifest's `package`) · `(list-actors)` · `(actor-status id)` · `(actor-state id)`¹ · `(actor-manifest id)` · `(stop-actor id)` · `(kill-actor id)` · `(subscribe-spawns)` · `(unsubscribe-spawns)` · `(shutdown-runtime)` |
+| runtime (manage actors) | `(spawn-actor manifest [wasm-bytes])` → actor id (the manifest is an absolute path, or its text after `inline:`; the bytes replace the manifest's `package`) · `(list-actors)` · `(actor-status id)` · `(actor-state id)`¹ · `(actor-manifest id)` · `(stop-actor id)` · `(kill-actor id)` · `(subscribe-spawns)` · `(unsubscribe-spawns)` · `(shutdown-runtime)` |
 | sessions | `(sessions)` → a list of `session-info` records (id, name, actor, age-secs), one per session; `actor` is the address `msg-send` takes · `(handler-types)` → the daemon's handler types, sorted: a spawner writes a `[[handler]]` block for each |
 | message-server | `(msg-register)` · `(msg-send id text)` · `(msg-request id text)` · `(msg-list-requests)` · `(msg-respond req text)` · `(msg-cancel req)` · `(msg-open id text)` · `(msg-send-channel cid text)` · `(msg-close-channel cid)` |
 | filesystem² | `(fs-read p)` (bytes) · `(fs-read-text p)` (a string) · `(fs-write p text)` · `(fs-exists p)` · `(fs-list p)` · `(fs-meta p)` · `(fs-append p text)` · `(fs-delete p)` · `(fs-mkdir p)` · `(fs-rmdir p)` · `(fs-write-durable p text)` (all-or-nothing, on disk when it returns) · `(fs-sync p)` · `(fs-sync-dir p)` · `(fs-rename from to)` |
@@ -688,7 +856,7 @@ missing here or is called differently in the two. Arguments in `[…]` are optio
 | podman | `(podman-run image name [env [cmd [mounts]]])` → container id; env `((KEY VAL) …)`, cmd `(arg …)`, mounts `((SRC TGT [read-only]) …)` · `(podman-stop name)` · `(podman-rm name force)` · `(podman-list)` |
 | lifecycle⁷ | `(monitor id)` · `(unmonitor id)` · `(link id)` · `(unlink id)` |
 | chain recorder⁸ | `(chain-watch id)` · `(chain-head id)` · `(chain-tail id n)` · `(chain-verify id)` · `(chain-unwatch id)` |
-| meta | `(help)` · `(help "tcp")` · `(help "triggers")` · `(help "modules")` · `(events-after N)` · `(event-read c)` · `(event-ack c seq)` · `(event-cursors)` · `(event-cursor c)` · `(event-cursor-drop c)` · `(event-head)` · `(poll-events)` · `(event-buffer N)` · `(handles)` · `(memory-stats)` · `(step-limit [N])` → the steps an evaluation or handler call may take; N (1000 to 20000000) sets it from the next one and returns the old limit |
+| meta | `(help)` · `(help "tcp")` · `(help "triggers")` · `(help "modules")` · `(help "fs-read")` → any name's argument and result types, and its module · `(help "signatures")` → all of them · `(events-after N)` · `(event-read c)` · `(event-ack c seq)` · `(event-cursors)` · `(event-cursor c)` · `(event-cursor-drop c)` · `(event-head)` · `(poll-events)` · `(event-buffer N)` · `(event-skip)` · `(handles)` · `(modules)` → `((name source) …)`, the modules loaded and what `reload` reads each from (`""` if defined in the session) · `(memory-stats)` · `(step-limit [N])` → the steps an evaluation or handler call may take; N (1000 to 20000000, the default) sets it from the next one and returns the old limit |
 
 ¹ Self-targeted blocking calls — `(exports (self))`, `(implements (self) …)`,
 `(call (self) …)`, `(actor-state (self))` — would deadlock (the actor can't
@@ -868,6 +1036,10 @@ count first, `(N firing …)`, and the text forms start with a `(N earlier firin
 dropped)` line. `(event-buffer N)` sets the limit (0 = keep nothing; handlers
 still run, and readers see each firing as dropped) and returns the old one.
 
+A handler that calls `(event-skip)` and doesn't fail isn't recorded at all: no firing, no
+seq. Use it in a timer that polls, so that finding nothing doesn't wake `theater-repl wait`
+or push real news out of the buffer.
+
 `(handles)` lists the timers, listeners, connections, processes and channels the
 session holds open, as `(kind id)`; the open and close verbs and the
 `on-close`/`on-exit`/`on-channel-close` events keep it current. An evaluation
@@ -939,6 +1111,9 @@ give `(err "unmarshal: …")`. See `decode-cgrf` in `interpreter/marshal.wisp` a
   lifecycle entry; a fresh module is an empty session, so init is not a reset.
 - `theater:simple/wisp.evaluate(source: string) -> string` — source in, printed
   value (or an `error:` diagnostic) out.
+- `theater:simple/wisp.evaluate-data(source: string) -> evaluation` — the same, as a record:
+  `text`, `failed`, the value's `type`, and an error's `file`, `line`, `column`, `function`
+  and `module` (`""` or 0 for what isn't known).
 - inbound callbacks: `theater:simple/timer.handle-tick`,
   `runtime-handlers.handle-actor-spawn`, `message-server-client.handle-send`.
 

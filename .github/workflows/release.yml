@@ -67,7 +67,7 @@ jobs:
       TARGET: x86_64-unknown-linux-musl
       CC_x86_64_unknown_linux_musl: musl-gcc
       TAG: ${{ needs.tag.outputs.tag }}
-      ASSET: theater-repl-linux-x86_64
+      PLATFORM: linux-x86_64
     steps:
       - uses: actions/checkout@v4
         with:
@@ -104,19 +104,23 @@ jobs:
       - name: Stage asset
         run: |
           mkdir dist
-          install -m755 "wisp/actor/legacy-host/target/$TARGET/release/theater-repl" "dist/$ASSET"
-          cd dist
-          strip "$ASSET" || true
-          file "$ASSET"
-          "./$ASSET" --help
-          "./$ASSET" version | grep -F "$TAG"
-          # beside the binary, for install.sh and for pins: `sha256sum -c` reads it
-          sha256sum "$ASSET" > "$ASSET.sha256"
-          cat "$ASSET.sha256"
+          for BIN in theater-repl theater-repl-mcp; do
+            FILE="$BIN-$PLATFORM"
+            install -m755 "wisp/actor/legacy-host/target/$TARGET/release/$BIN" "dist/$FILE"
+            cd dist
+            strip "$FILE" || true
+            file "$FILE"
+            "./$FILE" --help
+            "./$FILE" version | grep -F "$TAG"
+            # beside the binary, for install.sh and for pins: `sha256sum -c` reads it
+            sha256sum "$FILE" > "$FILE.sha256"
+            cat "$FILE.sha256"
+            cd ..
+          done
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.ASSET }}
+          name: theater-repl-${{ env.PLATFORM }}
           path: dist/
           if-no-files-found: error
 
@@ -132,12 +136,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runs-on: macos-15, target: aarch64-apple-darwin, asset: theater-repl-darwin-aarch64 }
-          - { runs-on: macos-15, target: x86_64-apple-darwin, asset: theater-repl-darwin-x86_64, run: "arch -x86_64" }
+          - { runs-on: macos-15, target: aarch64-apple-darwin, platform: darwin-aarch64 }
+          - { runs-on: macos-15, target: x86_64-apple-darwin, platform: darwin-x86_64, run: "arch -x86_64" }
     runs-on: ${{ matrix.runs-on }}
     env:
       TARGET: ${{ matrix.target }}
-      ASSET: ${{ matrix.asset }}
+      PLATFORM: ${{ matrix.platform }}
       TAG: ${{ needs.tag.outputs.tag }}
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
@@ -181,25 +185,29 @@ jobs:
           RUN: ${{ matrix.run }}
         run: |
           mkdir dist
-          install -m755 "wisp/actor/legacy-host/target/$TARGET/release/theater-repl" "dist/$ASSET"
-          cd dist
-          file "$ASSET"
-          codesign --force --sign - "$ASSET"
-          codesign -v "$ASSET"
-          otool -L "$ASSET"
-          # nothing outside the system's own libraries (a Homebrew or nix dylib would be
-          # missing on another Mac)
-          if otool -L "$ASSET" | tail -n +2 | awk '{print $1}' | grep -v -E '^(/usr/lib/|/System/Library/)'; then
-            echo "::error::$ASSET links a library outside the system"; exit 1
-          fi
-          $RUN "./$ASSET" --help
-          $RUN "./$ASSET" version | grep -F "$TAG"
-          shasum -a 256 "$ASSET" > "$ASSET.sha256"
-          cat "$ASSET.sha256"
+          for BIN in theater-repl theater-repl-mcp; do
+            FILE="$BIN-$PLATFORM"
+            install -m755 "wisp/actor/legacy-host/target/$TARGET/release/$BIN" "dist/$FILE"
+            cd dist
+            file "$FILE"
+            codesign --force --sign - "$FILE"
+            codesign -v "$FILE"
+            otool -L "$FILE"
+            # nothing outside the system's own libraries (a Homebrew or nix dylib would be
+            # missing on another Mac)
+            if otool -L "$FILE" | tail -n +2 | awk '{print $1}' | grep -v -E '^(/usr/lib/|/System/Library/)'; then
+              echo "::error::$FILE links a library outside the system"; exit 1
+            fi
+            $RUN "./$FILE" --help
+            $RUN "./$FILE" version | grep -F "$TAG"
+            shasum -a 256 "$FILE" > "$FILE.sha256"
+            cat "$FILE.sha256"
+            cd ..
+          done
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.ASSET }}
+          name: theater-repl-${{ env.PLATFORM }}
           path: dist/
           if-no-files-found: error
 
@@ -228,6 +236,4 @@ jobs:
           sha256sum -c ./*.sha256
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "$TAG" \
             --notes "theater-repl $TAG, built from $SHA." \
-            theater-repl-linux-x86_64 theater-repl-linux-x86_64.sha256 \
-            theater-repl-darwin-aarch64 theater-repl-darwin-aarch64.sha256 \
-            theater-repl-darwin-x86_64 theater-repl-darwin-x86_64.sha256
+            theater-repl-*

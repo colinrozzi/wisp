@@ -11,3 +11,8 @@
 (export "theater:simple/wisp.evaluate"
   (fn actor-evaluate ((source string)) string
     (evaluate source)))
+
+; The same, with its answer as data: see evaluate-data in evaluator.wisp.
+(export "theater:simple/wisp.evaluate-data"
+  (fn actor-evaluate-data ((source string)) evaluation
+    (evaluate-data source)))

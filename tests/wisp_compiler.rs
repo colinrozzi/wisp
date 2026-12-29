@@ -145,6 +145,13 @@ const DEMO_EXPORTS: &str = r#"
 (fn step-limited ((v value)) s32
   (value-case v ((failure why) (if (string=? why "evaluation step limit") 1 2)) (else 0)))
 (export (fn t-mutual () s32 (begin (budget) (step-limited (w--demo--ping (integer 0))))))
+; 2000 calls, 2,000,000 items copied: 100 calls fit in 5000 steps, 2000 don't
+(export (fn t-copying () s32
+  (begin (global.set $wisp-steps 5000)
+    (if (i32.eq (step-limited (w--demo--fill (ints 1 2 3) (integer 100))) 0)
+      (begin (global.set $wisp-steps 5000)
+        (step-limited (w--demo--fill (ints 1 2 3) (integer 2000))))
+      3))))
 (export (fn t-spin () s32
   (begin (budget)
     (value-case (w--demo--spin (integer 1))
@@ -165,6 +172,8 @@ fn m2_compiled_wisp_module_runs_with_the_interpreters_answers() {
     assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-swapped"), 121);
     // an infinite loop ends with the step limit, as a failure, never a trap
     assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-spin"), 1);
+    // copying counts too: 2000 pushes onto a growing list are more than 2000 steps
+    assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-copying"), 1);
     // mutual recursion ends at the limit too: every compiled function entry charges
     assert_eq!(compile_wisp_and_call(m, DEMO_EXPORTS, "t-mutual"), 1);
     // an unbound name is the interpreter's error, not a builtin call
@@ -1122,6 +1131,39 @@ fn a_failing_define_fails_the_whole_package() {
     }
 }
 
+/// The interpreter's reader says the same (test_interpreter_unclosed_module_names_the_define).
+#[test]
+fn an_unclosed_define_in_a_module_is_named() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let file = std::env::temp_dir().join(format!("wisp_swallowed_{}.wisp", std::process::id()));
+    std::fs::write(
+        &file,
+        "(module m
+  (define q '(define x 1))
+  (define-syntax d (syntax-rules () ((_ n) (define n 1))))
+  (define (f x)
+    (car x)
+  (define b 3))
+",
+    )
+    .unwrap();
+    let error = compiler::emit_wisp_module(
+        &file,
+        &[root.join("wisp")],
+        &root.join("wisp/interpreter/runtime.wisp"),
+    )
+    .expect_err("an unclosed module");
+    std::fs::remove_file(&file).unwrap();
+    let error = format!("{error:#}");
+    assert!(error.contains("1 | (module m"), "{error}");
+    assert!(
+        error.contains(
+            "define b (line 6, column 3) is inside define f (line 4, column 3), so a ')' is missing between them"
+        ),
+        "{error}"
+    );
+}
+
 #[test]
 fn an_unclosed_paren_in_a_module_is_an_error() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -1137,4 +1179,307 @@ fn an_unclosed_paren_in_a_module_is_an_error() {
     let error = format!("{error:#}");
     assert!(error.contains("unclosed parenthesis"), "{error}");
     assert!(error.contains("1 | (module m"), "no snippet: {error}");
+}
+
+/// Write FILES to a directory of their own, for a test that compiles them.
+fn module_files(tag: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("wisp_{tag}_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    dir
+}
+
+/// What a module provides is the same compiled as interpreted (t-060483;
+/// test_interpreter_a_provided_record_brings_its_accessors): a record's accessors come with
+/// it, a value is one, and a provide may be something the module required.
+#[test]
+fn compiled_provides_are_the_interpreters() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dir = module_files(
+        "provides",
+        &[
+            (
+                "shapes.wisp",
+                "(module shapes (provide point origin) (record point (x s32) (y s32)) (define origin (point 0 7)))",
+            ),
+            (
+                "again.wisp",
+                "(module again (provide a/point a/origin) (require (prefix-in a/ shapes) \"./shapes.wisp\"))",
+            ),
+            (
+                "user.wisp",
+                "(module user (provide direct through) (require shapes \"./shapes.wisp\") (require again \"./again.wisp\")
+                   (define direct (lambda () (+ (point.x (point 3 4)) (point.y origin))))
+                   (define through (lambda () (+ (a/point.x (a/point 5 6)) (a/point.y a/origin)))))",
+            ),
+            (
+                "missing.wisp",
+                "(module missing (provide f nope) (define f (lambda () 1)))",
+            ),
+        ],
+    );
+    let emit = |file: &str| {
+        compiler::emit_wisp_module(
+            &dir.join(file),
+            &[root.join("wisp")],
+            &root.join("wisp/interpreter/runtime.wisp"),
+        )
+    };
+    let exports = r#"
+(fn shown ((v value)) string (begin (wisp-start) (show v)))
+(fn budget () s32 (begin (wisp-start) (global.set $wisp-steps 1000000) 0))
+(export (fn t-direct () string (begin (budget) (shown (w--user--direct)))))
+(export (fn t-through () string (begin (budget) (shown (w--user--through)))))
+"#;
+    let mut pkg = Package::compile(
+        &format!("{}\n{exports}", emit("user.wisp").unwrap()),
+        "provides",
+    );
+    for (f, want) in [("t-direct", "10"), ("t-through", "12")] {
+        assert_eq!(
+            pkg.call(f, pack::abi::Value::Tuple(vec![])),
+            pack::abi::Value::String(want.into()),
+            "{f}"
+        );
+    }
+    assert_eq!(
+        emit("missing.wisp").unwrap_err(),
+        "module missing provides undefined name nope"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A compiled module's provide that the interpreted code requiring it couldn't be given is
+/// refused as the bundle is built, not left an unbound symbol when it runs (t-060483).
+#[test]
+fn a_provide_a_package_cannot_export_is_refused() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let module = |provides: &str, forms: &str| {
+        format!(
+            "(module m (provide {provides} (contract-out (one (-> s32)))) {forms} (define one (lambda () 1)))"
+        )
+    };
+    let dir = module_files(
+        "exports",
+        &[(
+            "shapes.wisp",
+            "(module shapes (provide point) (record point (x s32)))",
+        )],
+    );
+    let package = |text: String| {
+        std::fs::write(dir.join("m.wisp"), text).unwrap();
+        compiler::wisp_package(
+            &dir.join("m.wisp"),
+            &[root.join("wisp")],
+            &root.join("wisp/interpreter/runtime.wisp"),
+            &[],
+        )
+        .map(|p| p.records.len())
+    };
+    for (provides, forms, why) in [
+        (
+            "plain",
+            "(define plain (list 1 2))",
+            "module m can't be compiled as it provides plain, a value: interpreted code would get a copy. Provide a function that gives it, with a contract",
+        ),
+        (
+            "two",
+            "(define two (lambda () 2))",
+            "module m can't be compiled as every function it provides needs a contract (contract-out): two has none",
+        ),
+        (
+            "point",
+            "(require shapes \"./shapes.wisp\")",
+            "module m can't be compiled as it provides point, which module m only requires: require it from the module that defines it",
+        ),
+        (
+            "r.a",
+            "(record r (a s32))",
+            "module m can't be compiled as it provides r.a without its record: provide r",
+        ),
+    ] {
+        assert_eq!(
+            package(module(provides, forms)).unwrap_err(),
+            why,
+            "{provides}"
+        );
+    }
+    // a record, with or without its accessors named, is fine
+    for provides in ["r", "r r.a", "r.a r"] {
+        assert_eq!(package(module(provides, "(record r (a s32))")), Ok(1));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Unsigned literals and fields, and an untyped list for a typed field, compiled, and a
+/// record with them crossing the package's boundary both ways (t-a445ff, t-c5cc8b).
+#[test]
+fn unsigned_fields_and_plain_lists_cross_the_boundary() {
+    use pack::abi::{Value, ValueType};
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dir = module_files(
+        "unsigned",
+        &[(
+            "m.wisp",
+            "(module m
+               (provide r (contract-out (make (-> u32 r)) (bump (-> r u32)) (wide (-> u16 u64 u64)) (off (-> u32))))
+               (record r (n u32) (names list<string>) (small u16) (big u64))
+               (define make (lambda (n) (r (+ n 1u32) (list \"x\" \"y\") 7u16 8)))
+               (define bump (lambda (x) (+ (r.n x) 4294967295u32)))
+               (define wide (lambda (a b) (+ (u64 a) b)))
+               (define off (lambda () 5)))",
+        )],
+    );
+    let source = compiler::emit_wisp_module(
+        &dir.join("m.wisp"),
+        &[root.join("wisp")],
+        &root.join("wisp/interpreter/runtime.wisp"),
+    )
+    .unwrap();
+    let mut pkg = Package::compile(&source, "unsigned");
+    let mut call = |f: &str, args: Vec<Value>| {
+        let mut all = vec![Value::S32(1_000_000)];
+        all.extend(args);
+        match pkg.call(
+            &format!("wisp:module/m.wisp-pkg--m--{f}"),
+            Value::Tuple(all),
+        ) {
+            Value::Result { value, .. } => value.map(|v| *v).map_err(|v| *v),
+            other => panic!("{other:?}"),
+        }
+    };
+    let made = call("make", vec![Value::U32(4_000_000_000)]).unwrap();
+    let Value::Record { fields, .. } = &made else {
+        panic!("{made:?}")
+    };
+    let values: Vec<Value> = fields.iter().map(|(_, v)| v.clone()).collect();
+    assert_eq!(
+        values,
+        [
+            Value::U32(4_000_000_001),
+            Value::List {
+                elem_type: ValueType::String,
+                items: vec![Value::String("x".into()), Value::String("y".into())],
+            },
+            Value::U16(7),
+            Value::U64(8),
+        ]
+    );
+    assert_eq!(call("bump", vec![made]), Ok(Value::U32(4_000_000_000)));
+    assert_eq!(
+        call("wide", vec![Value::U16(65535), Value::U64(u64::MAX)]),
+        Ok(Value::U64(65534))
+    );
+    // an s32 isn't a u32, as at the interpreter's contract
+    assert_eq!(
+        call("off", vec![]),
+        Err(Value::String(
+            "m/off returned a value its contract u32 doesn't admit".into()
+        ))
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A nested pattern compiled answers as interpreted (tests/interpreter.rs,
+/// test_interpreter_match_nested_patterns), errors too (t-43897d).
+#[test]
+fn nested_patterns_match_compiled() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let cases = [
+        (
+            "(match (ok (point 3 4)) ((ok (point a b)) (+ a b)) ((err e) 0))",
+            "7",
+        ),
+        (
+            "(match (err \"x\") ((ok (point a b)) (+ a b)) ((err e) e))",
+            "\"x\"",
+        ),
+        (
+            "(match (ok (ok (point 3 4))) ((ok (ok (point a b))) (- a b)) ((ok (err e)) 0))",
+            "-1",
+        ),
+        ("(match (ok (err 5)) ((ok (ok n)) n) ((ok (err n)) n))", "5"),
+        (
+            "(match (ok (err 2)) ((ok (ok n)) n) ((ok other) other))",
+            "(err 2)",
+        ),
+        (
+            "(match (ok (err 2)) ((ok (ok n)) n))",
+            "error: no matching variant case",
+        ),
+        (
+            "((match (ok (ok 2)) ((ok (ok n)) (lambda (x) (+ x n)))) 40)",
+            "42",
+        ),
+        // in a lambda, a nested binding hides the define it is named after
+        (
+            "((lambda (r) (match r ((ok (point c0 b)) c0))) (ok (point 8 9)))",
+            "8",
+        ),
+        (
+            "(match (ok (point 1 2)) ((err e) 1) ((ok (circle r)) 1))",
+            "error: unknown variant case in match: (circle r)",
+        ),
+        (
+            "(match (ok (point 1 2)) ((ok (point a)) 1))",
+            "error: wrong number of pattern bindings: (point a)",
+        ),
+        (
+            "(match (ok 1) ((ok (point a b)) 1))",
+            "error: match expects an option, result, variant, or record: (point a b)",
+        ),
+    ];
+    let mut defines = String::new();
+    let mut exports = String::from(
+        "(fn budget () s32 (begin (wisp-start) (global.set $wisp-steps 1000000) 0))\n",
+    );
+    for (i, (source, _)) in cases.iter().enumerate() {
+        defines += &format!("(define c{i} (lambda () {source}))\n");
+        exports += &format!("(export (fn t-{i} () string (begin (budget) (show (w--m--c{i})))))\n");
+    }
+    let module = |defines: &str| {
+        format!("(module m (provide c0) (record point (x s32) (y s32))\n{defines})")
+    };
+    let dir = module_files("nested_patterns", &[("m.wisp", &module(&defines))]);
+    let emit = || {
+        compiler::emit_wisp_module(
+            &dir.join("m.wisp"),
+            &[root.join("wisp")],
+            &root.join("wisp/interpreter/runtime.wisp"),
+        )
+    };
+    let mut pkg = Package::compile(
+        &format!("{}\n{exports}", emit().unwrap()),
+        "nested_patterns",
+    );
+    for (i, (source, want)) in cases.iter().enumerate() {
+        assert_eq!(
+            pkg.call(&format!("t-{i}"), pack::abi::Value::Tuple(vec![])),
+            pack::abi::Value::String((*want).into()),
+            "{source}"
+        );
+    }
+    // what is wrong whatever the value is refused as it compiles, in the interpreter's words
+    for (source, why) in [
+        (
+            "(match (ok 1) ((ok (ok 7)) 1))",
+            "match expects a name or a pattern, not 7: (ok 7)",
+        ),
+        (
+            "(match (ok 1) ((ok ()) 1))",
+            "match expects a case pattern: ()",
+        ),
+        (
+            "(match (ok 1) ((ok (point a a)) 1))",
+            "duplicate binding in match: (ok (point a a))",
+        ),
+    ] {
+        let text = module(&format!("(define c0 (lambda () {source}))"));
+        std::fs::write(dir.join("m.wisp"), text).unwrap();
+        let error = emit().unwrap_err();
+        assert!(error.contains(why), "{source}: {error}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

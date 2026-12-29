@@ -1,8 +1,8 @@
 # A ticket viewer
 
 [ntwk-tickets](https://github.com/colinrozzi/ntwk-tickets)' projects and tickets as web pages: the
-projects, a project's tickets by status, and a ticket with its parts, links, comments and what else
-happened to it. It only reads.
+projects, a project's tickets by status and its members (the creator and the managers named as such), and a
+ticket with its parts, links, comments and what else happened to it. It only reads.
 
 It is an ntwk app, as ntwk-tickets itself is: an actor that spawns an ntwk node and a `tickets-core` of
 its own, syncs them with a core that is already up (a keeper's, or `ntwk-tickets keep`), and asks that
@@ -17,9 +17,10 @@ core for the state machines. So the rules of who may write what stay ntwk-ticket
 
 ## Run it
 
-It needs `tickets-core.wasm` and `ntwk-node.wasm` (in ntwk-tickets: `nix build .#app`; a keeper of
-tickets has them already, in `~/.local/share/keeper/packages/tickets`), and a daemon of its own, as the
-daemon has to be given your ntwk keys:
+It needs `tickets-core.wasm` and `ntwk-node.wasm` from ntwk-tickets, its #4 (a project is one ntwk) or
+later: `nix build .#app` there, or, once a keeper of tickets runs that, the ones it has in
+`~/.local/share/keeper/packages/tickets`. And it needs a daemon of its own, as the daemon has to be given
+your ntwk keys:
 
 ```sh
 mkdir -p ~/.local/share/tickets-viewer && cd ~/.local/share/tickets-viewer && mkdir -p home
@@ -48,11 +49,14 @@ with your key, so it takes calls from the viewer only.
 When its node or core ends, so does the viewer, and the daemon starts all three again. With no peer up it
 still serves, from what its node has kept (nothing, the first time), and tries the peer again every 5 seconds.
 
+If you ran it before ntwk-tickets #4, give it a new `home`: the new node refuses a store the old one wrote.
+Nothing is lost with the old one, a copy that was synced. A ticket keeps its old id as another name, so
+`/t/t-<old id>` still finds it; a project doesn't, so its address is new.
+
 ## Work on it
 
-`theater-repl new` a session from a manifest with `package = "built-in"` and this one's handlers (a
-plain session won't do: its core couldn't call its node), with these files and the daemon's root in
-one place, and
+In a plain `theater-repl new` session, with these files and the daemon's root in one place and `ntwk-me`
+in its `[keys]`:
 
 ```lisp
 (require viewer "tickets/viewer.wisp")

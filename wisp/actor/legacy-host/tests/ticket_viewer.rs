@@ -172,8 +172,7 @@ fn it_shows_the_tickets() {
     shows_projects_tickets_and_what_happened_to_one(Viewer::start(false));
 }
 
-/// As its README builds it, with the pages compiled. Not the same thing to test: a compiled
-/// module's provides aren't bound quite as an interpreted one's are.
+/// As its README builds it, with the pages compiled: what they provide has to be the same.
 #[test]
 fn it_shows_the_tickets_with_its_pages_compiled() {
     shows_projects_tickets_and_what_happened_to_one(Viewer::start(true));
@@ -185,7 +184,7 @@ fn shows_projects_tickets_and_what_happened_to_one(viewer: Viewer) {
         &[
             "<a href=\"/p/aa11aa11\">de&lt;mo&gt;</a>",
             "1 in-progress, 1 open, 1 closed",
-            "1 member",
+            "3 members",
         ],
     );
     assert!(!projects.contains("bb22bb22"), "one still being joined");
@@ -199,6 +198,18 @@ fn shows_projects_tickets_and_what_happened_to_one(viewer: Viewer) {
             "all 3",
         ],
     );
+    // its members, and what they are in it
+    let member = |key: &str, what: &str| {
+        format!("<li><span class=\"key\" title=\"{key}\">{key}</span>{what}</li>")
+    };
+    for (key, what) in [
+        ("aaaa1111", ", its creator"),
+        ("cccc3333", ", a manager"),
+        ("dddd4444", ""),
+    ] {
+        let item = member(key, what);
+        assert!(all.contains(&item), "{item}:\n{all}");
+    }
     assert!(
         all.find("A part") < all.find("Close &lt;idle"),
         "in-progress first"
@@ -223,7 +234,21 @@ fn shows_projects_tickets_and_what_happened_to_one(viewer: Viewer) {
         !ticket.contains("<script") && !ticket.contains("href=\"javascript:"),
         "{ticket}"
     );
-    viewer.shows("/t/t-c0ffee02", &["Part of <a href=\"/t/c0ffee01\">"]);
+    viewer.shows(
+        "/t/t-c0ffee02",
+        &[
+            "Part of <a href=\"/t/c0ffee01\">",
+            // a runner opened it: whose it is
+            "title=\"dddd4444\">dddd4444</span>, a runner of <span class=\"key\" title=\"aaaa1111\">",
+        ],
+    );
+    // moved from the old format, it still goes by the id it had, which PRs and branches name
+    for old in ["/t/t-01dbee", "/t/01dbeef1"] {
+        viewer.shows(
+            old,
+            &["Close &lt;idle", "t-01dbee</span> before it was moved"],
+        );
+    }
 
     // the start of an id does, if it is one ticket's
     let (status, page) = viewer.ask("GET", "/t/c0ffee");

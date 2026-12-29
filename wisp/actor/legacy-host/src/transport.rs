@@ -4,6 +4,8 @@
 //!   response: {"ok":true,"text":"…"}                   client prints text; ok=false → stderr, exit 1
 //!
 //! The daemon formats every result into `text`, so the client stays dumb: print it.
+//! A client that is a program asks with `"data":true`, and the ops that have one (eval,
+//! list) add the result as `"data"`.
 use anyhow::{Result, bail};
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -41,6 +43,11 @@ pub async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Option
 
 /// Client side: connect to the daemon, send one request, read one response.
 pub async fn request(port: u16, req: Value) -> Result<(bool, String)> {
+    Ok(ok_and_text(&ask(port, req).await?))
+}
+
+/// [`request`], for the whole response, with any `data`.
+pub async fn ask(port: u16, req: Value) -> Result<Value> {
     let stream = TcpStream::connect(("127.0.0.1", port)).await.map_err(|error| {
         let hint = if port == 7777 {
             String::new()
@@ -51,6 +58,15 @@ pub async fn request(port: u16, req: Value) -> Result<(bool, String)> {
             "no theater-repl daemon on 127.0.0.1:{port} ({error})\nstart one with: theater-repl serve{hint}"
         )
     })?;
+    respond(stream, req).await
+}
+
+/// Send one request on `stream` and read its response.
+pub async fn exchange(stream: TcpStream, req: Value) -> Result<(bool, String)> {
+    Ok(ok_and_text(&respond(stream, req).await?))
+}
+
+async fn respond(stream: TcpStream, req: Value) -> Result<Value> {
     let (read_half, mut write_half) = stream.into_split();
     let mut line = serde_json::to_string(&req)?;
     line.push('\n');
@@ -59,14 +75,17 @@ pub async fn request(port: u16, req: Value) -> Result<(bool, String)> {
     let Some(response) = read_line(&mut reader).await? else {
         bail!("daemon closed the connection without responding");
     };
-    let value: Value = serde_json::from_str(&response)?;
+    Ok(serde_json::from_str(&response)?)
+}
+
+fn ok_and_text(value: &Value) -> (bool, String) {
     let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);
     let text = value
         .get("text")
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    Ok((ok, text))
+    (ok, text)
 }
 
 #[cfg(test)]

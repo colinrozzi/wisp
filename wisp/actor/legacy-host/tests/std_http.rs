@@ -331,6 +331,7 @@ fn limits_are_enforced_at_the_byte() {
 fn a_failed_handler_is_answered_500() {
     let daemon = Daemon::start("fails");
     daemon.run("(define spin (lambda (x) (spin x)))");
+    daemon.run("(step-limit 1000000)");
     let port = daemon.serve(
         r#"(lambda (r)
              (if (string=? (http-path r) "/error") (car 1)
@@ -352,7 +353,7 @@ fn a_failed_handler_is_answered_500() {
     let many = format!("GET / HTTP/1.1\r\n{}\r\n", "a:\r\n".repeat(2000));
     status(port, &many, "500 Internal Server Error");
     daemon.run("(step-limit 1000000)");
-    // The default limits: the head that costs most to read for its size fits.
+    // The most that the default head limit lets in fits in a twentieth of the default steps.
     status(port, &many, "200 OK");
 }
 

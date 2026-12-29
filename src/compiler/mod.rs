@@ -114,7 +114,6 @@ pub fn wisp_package(
     runtime: &std::path::Path,
     shared: &[String],
 ) -> Result<WispPackage, String> {
-    let source = wisp_emit::emit_wisp_shared(entry, roots, runtime, shared)?;
     let m = wisp_emit::read_module(entry, roots)?;
     if m.contracts.is_empty() {
         return Err(format!(
@@ -122,6 +121,8 @@ pub fn wisp_package(
             m.name
         ));
     }
+    m.check_exports()?;
+    let source = wisp_emit::emit_wisp_shared(entry, roots, runtime, shared)?;
     let all = wisp_emit::load_modules(entry, roots)?;
     let mut callers = String::new();
     let mut declared = std::collections::BTreeSet::new();

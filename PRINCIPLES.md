@@ -24,6 +24,59 @@ should be used more. Write in the REPL, then ship compiled.
 
 *Colin, 2026-12-25.*
 
+## Sessions are open until there's a need to lock them down
+
+Any actor in the daemon may call a session, and the actors it spawns, unless its manifest or
+the daemon's config says who may. Closed by default, a plain `theater-repl new` session
+couldn't host an app of two actors that call each other.
+
+**So:** be permissive by default, with a way to narrow it: `[rpc] callers` for a whole daemon,
+`callers` in a manifest for one actor. An actor that holds something worth guarding, such as
+a key it signs with, says who may call it.
+
+*Colin, 2026-12-27 (ticket t-175359).*
+
+## The folder says which REPL
+
+An agent's shell forgets everything between calls, so a port, a session id and a config
+held in variables are set again on every call, and a typo talks to the wrong daemon. The
+project folder carries them, the way it does for git and cargo.
+
+**So:** in a folder with a `.theater-repl.toml`, a command needs no variables, flags or
+setup: `theater-repl eval -` is enough. Without the file, nothing changes.
+
+*Colin, 2026-12-27 (ticket t-50cd6a).*
+
+These parts were decided in building it (ticket t-50cd6a):
+
+- **A command checks whose daemon it reached,** and does nothing if it is another
+  project's: two folders can be given one port.
+- **An unset port comes from the folder's path,** so that each checkout or worktree of a repo
+  that has the file in git gets a daemon of its own.
+- **`-p` and `$THEATER_REPL_PORT` skip the project file altogether,** as `GIT_DIR` does for
+  git, so scripts that name a daemon work the same in any folder.
+- **Only the project's own session is made on demand.** Another name nobody made is an
+  error, so a typo isn't a new, empty session.
+
+## An agent uses the REPL through MCP, on top of the daemon
+
+`theater-repl-mcp` is a separate program that speaks the daemon's protocol, as the CLI does,
+and is no part of the daemon. It is set up once per project, so an agent has no shell, quoting
+or ports to get wrong.
+
+**So:** what an agent needs to know is given as data: a value with its type, an error with its
+place, a function's argument types and the module that provides it.
+
+*Colin, 2026-12-27 (ticket t-9f6d6928f362).*
+
+These parts were decided in building it (ticket t-9f6d6928f362):
+
+- **The interpreter says it, and the programs on top pass it on.** Types, places and
+  signatures come from the session, so `(help "NAME")` answers the same at the REPL, and no
+  client has to parse printed values.
+- **The project's rules stay in `theater-repl`.** The server asks `theater-repl project` before
+  each call which daemon and session it means, so there is one reader of the project file.
+
 ## The REPL and a file mean the same thing
 
 Source means the same typed at the REPL, loaded from a file or written in a module. So
@@ -56,6 +109,17 @@ for developing and for the REPL.
 written down.
 
 *Decided 2026-12-25 (ticket t-d3a40d).*
+
+## A module provides the same thing interpreted and compiled
+
+The REPL interprets and what ships is compiled, so a difference in what a requirer sees shows
+up only once the bundle runs. The ticket viewer, wisp #241, met two such differences.
+
+**So:** providing a record provides its accessors in both. When a compiled module provides
+something its package can't export, such as a value or a function with no contract,
+`bundle --compile` refuses it; it is never left out silently.
+
+*Ticket t-060483, which suggested it, and its PR.*
 
 ## The self-hosted compiler is frozen
 
@@ -130,6 +194,39 @@ ntwk. `Cargo.lock` pins the commit, so a build is still repeatable.
 fixed in the same PR.
 
 *Decided 2026-12-25 (ticket t-67784594fb8c).*
+
+## The step limit is for loops that never end
+
+An evaluation or handler call has 20,000,000 steps by default, which is also the most that
+`(step-limit N)` gives. Steps count work: a builtin that copies charges for what it copies.
+
+**Why:** the limit is there so that a runaway loop ends as an error, which the actor
+survives, and soon enough that `theater-repl stop` can still reach it (15 s). A lower
+default only stopped honest work: at 1,000,000, a page listing 1,000 tickets. And a limit
+that didn't count copying didn't bound time: on a busy machine, a loop pushing onto a list ran
+for two minutes within the old one.
+
+**So:** code doesn't raise the limit to do its job; a session that wants a tighter one
+lowers it. A builtin that copies its input charges for it (`charge-items`, `charge-bytes`).
+Work that needs more than the limit takes seconds of an actor's time: split it over events,
+or compile it.
+
+*Decided 2026-12-27 (ticket t-00265a).*
+
+## Tools for developing are programs on the system
+
+Reload on save is a small Wisp program that runs in a session of its own
+(`wisp/examples/reload-on-save.wisp`), not a builtin or a `theater-repl` command: "an early
+example of tools built from the system". It asks the session it watches through the same
+`evaluate` that `theater-repl eval` uses, and its news is its own firings.
+
+**So:** when such a tool needs something that Wisp can't say, add the small general verb, not
+the tool. This one needed `(modules)`, what a session has loaded, and `(event-skip)`, for a
+timer that found nothing.
+
+*Not a builtin: Colin, 2026-12-27 (ticket t-bf6554). The session of its own, so that it
+leaves the watched one's `on-tick` alone, and the two verbs: decided in building, ticket
+t-bf6554.*
 
 ## Working here
 

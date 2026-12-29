@@ -70,6 +70,15 @@ counts as part of it, and one no `define` named is `a lambda`. A wrong argument 
 or a contract) is the calling function's error. An error inside a compiled module names the
 provided function that was called. One raised at top level names no function; when it
 stops a `require`, the message says which module and form it came from.
+`(error msg)` raises one. Host verbs give some errors as a string and some as a variant;
+`(error-text e)` is either as text, `"spawn-failed: bad-manifest: ..."` for a variant, so
+that one helper can say what was being done:
+
+```lisp
+(define need (lambda (doing r)
+  (match r ((ok v) v) ((err e) (error (string-append doing ": " (error-text e)))))))
+```
+
 Zero and the empty Lisp list (`nil` or `'()`) are false; other values are true,
 including typed lists and option/result values.
 Integer arithmetic wraps at the operand width except division errors, which produce diagnostics.
@@ -121,8 +130,8 @@ quoted values keep their types; they do not implicitly widen. Use `(s64 expr)` o
 an s64. `i64.extend_i32_s`, `i64.extend_i32_u`, and `i32.wrap_i64` are also available.
 
 The unsigned types that host calls return and bytes are made of have casts too: `(u8 x)`,
-`(u16 x)`, `(u32 x)` and `(u64 x)`, or `(x : u32)`. An integer keeps its low bits; a literal
-must fit the type. A float truncates toward zero and must fit. `s32`, `s64`, `f32` and `f64`
+`(u16 x)`, `(u32 x)` and `(u64 x)`, or `(x : u32)`, and literals: `5u8`, `5u16`, `5u32`,
+`5u64`. An integer keeps its low bits; a literal must fit the type. A float truncates toward zero and must fit. `s32`, `s64`, `f32` and `f64`
 cast them back.
 
 ```lisp
@@ -157,11 +166,20 @@ comparisons, promotion/demotion, and signed/unsigned conversion instructions wor
 (s64 inff64)                        ; error: float-to-integer conversion out of range
 ```
 
+Every unsigned type can be a declared one: a record's field, a parameter, a list's element.
+A host's `u16` and `u32` arrive as `s32`, except in a record you have declared with that name
+and those fields, where each has the type you declared:
+
+```lisp
+(record ticket (id string) (comments u32))
+(ticket.comments (ticket "c0ffee" 2)) ; 2u32
+```
+
 `u8` values preserve their type in parameters, records, variants, lists, globals,
 and generic functions. Unsuffixed literals adopt an expected `u8` type; byte lists
 also accept stored s32 values in the range 0–255. Values outside that range are
 diagnostics, with no list/global mutation. A byte prints as `#<u8 255>` (a display
-form, not reader syntax). Wasm instructions expecting s32 accept byte operands,
+form, not reader syntax; the literal is `255u8`). Wasm instructions expecting s32 accept byte operands,
 matching the compiler; ordinary typed s32 parameters remain distinct.
 `+`, `<`, `=` and the rest take two bytes, wrapping at 8 bits. A byte and another type is an
 error, as for any two types: cast the byte with `(s32 b)`, or the number with `(u8 n)`.
@@ -205,10 +223,30 @@ invalid unexecuted branches and other static checks remain parity work.
 (match (rectangle 6 7) ((circle r) r) ((rectangle w h) (i32.mul w h))) ; 42
 ```
 
+A part of a pattern can be a pattern itself, for a field that is a record, variant, option or
+result. The arm is taken if it matches there too; if not, the next is tried. A pattern the
+value's type has no case for is an error that names it, as is a wrong number of parts:
+
+```lisp
+(match (ok (point 20 22)) ((ok (point x y)) (i32.add x y)) ((err e) 0)) ; 42
+(match (ok (none)) ((ok (some n)) n) ((ok (none)) 0))                   ; 0
+(match (ok (point 20 22)) ((ok (point x)) x))
+; error: wrong number of pattern bindings: (point x)
+```
+
+Compiled Wisp has them too. Granite's own `match` binds names only.
+
+A list made with `list` goes where a `list<T>` is declared, if every item is a `T`, and is a
+`list<T>` from then on: `(team (list "x" "y"))` and `(team (list))` both make a
+`(record team (members list<string>))`.
+
+A record a host call answers can be read by its fields, `(ticket.title t)`, at top level and in
+every module, once the first one has arrived. It needs no declaration.
+
 Compound type declarations can nest `list<T>`, `option<T>`, `result<T E>`,
 and `tuple<T1 T2 ...>`, including named record/variant types. This is Granite's
 [type syntax](../../README.md#types): the reader turns `list<T>` into the list
-`(list T)`, which you can also write, and which is how types print. Empty lists and
+`(list T)`, which you can also write, and which is how a quoted type prints. Empty lists and
 absent option/result branches retain their declared types. Tuple construction
 infers each field's type; values can be passed, returned, and stored in other
 containers. Like the compiler, `(tuple ...)` requires at least one element and
@@ -598,9 +636,12 @@ is a cycle, which only a vector or map that holds itself, directly or through a
 closure, can make (see [Memory](../../README.md#memory)). Interactive inputs are limited
 to 4096 bytes; files to 64 KiB each, with at most 256 files and 1 MiB of source per
 load graph. Include nesting and reader nesting are limited to 64, evaluator
-nesting to 4096 (non-tail levels; tail calls run flat), and each evaluation or handler call to 1,000,000 steps. `(step-limit)` returns
+nesting to 4096 (non-tail levels; tail calls run flat), and each evaluation or handler call to 20,000,000 steps. `(step-limit)` returns
 that limit and `(step-limit N)` sets it for the session, from the next evaluation or handler
-call, between 1,000 and 20,000,000. A restarted session starts at the default again. Macro expansion allows at most
+call, between 1,000 and 20,000,000. A restarted session starts at the default again. A form
+evaluated is a step, and so is copying 64 items of a list, or 4096 bytes of a string, in one
+builtin call: `list-push`, `cdr` and `cons` copy the list, so a loop that grows a long one
+pays for its length each time. Macro expansion allows at most
 100 nesting levels and 10,000 visits to syntax that macros produce per top-level form. The local host also applies
 Wasmtime fuel to reader/printer and expansion work, which can be exhausted before
 the file limits are reached. The others

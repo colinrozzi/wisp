@@ -355,6 +355,7 @@ async fn test_firings_report_their_seq_to_the_daemon() -> anyhow::Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_step_limit_applies_to_handler_firings() -> anyhow::Result<()> {
     let (runtime, session) = ticking().await?;
+    session.evaluate("(step-limit 1000000)").await?;
     session
         .evaluate(
             r#"(define spin (lambda (n) (if (= n 0) 0 (spin (- n 1)))))
@@ -390,4 +391,27 @@ async fn test_step_limit_applies_to_handler_firings() -> anyhow::Result<()> {
     );
     session.shutdown().await?;
     runtime.shutdown().await
+}
+
+/// A handler that calls (event-skip) leaves no firing and takes no seq; one that then
+/// fails is recorded, and the skip doesn't outlast the call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skipped_firing_is_not_recorded() -> anyhow::Result<()> {
+    let (runtime, session) = ticking().await?;
+    session
+        .evaluate(
+            r#"(define on-tick (lambda (name)
+                 (if (string=? name "news") name
+                   (begin (event-skip) (if (string=? name "bad") (error name) name)))))"#,
+        )
+        .await?;
+    for name in ["idle", "news", "idle", "bad", "idle"] {
+        fire(&session, name).await?;
+    }
+    assert_eq!(
+        session.evaluate("(events-after 0)").await?,
+        r#"(2 0 (1 "on-tick" "news") (2 "on-tick" "bad" error: bad (in on-tick, module main)))"#
+    );
+    runtime.shutdown().await?;
+    Ok(())
 }

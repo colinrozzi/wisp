@@ -30,10 +30,17 @@
             (i32.eq (failed? (resolve-method trait method (function-params ty) (symbol-name (function-result ty)))) 0))
           (else 1))
         (same-type? actual ty)))))
+; V, which has type TY, as a value of that type: a function keeps its contract, and an
+; untyped list becomes a typed one.
 (fn checked-argument ((v value) (ty value)) value
   (if (function-type? ty)
     (value-case v ((checked-function target params result) v)
-      (else (checked-function v (function-params ty) (function-result ty)))) v))
+      (else (checked-function v (function-params ty) (function-result ty))))
+    (value-case v
+      ((sequence items)
+        (if (string=? (form-head ty) "list")
+          (let (element (list-get (items-of ty) 1)) (typed-list element (typed-items items element 0 (list-new value)))) v))
+      (else v))))
 (fn argument-value-type ((v value)) value
   (let (ty (value-type v)) (if (failed? ty) (callable-type v) ty)))
 (fn argument-value-types ((args (list value)) (index s32) (out (list value))) (list value)

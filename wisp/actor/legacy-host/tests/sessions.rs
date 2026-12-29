@@ -99,3 +99,39 @@ async fn handler_types_lists_the_daemons_handlers_sorted() -> anyhow::Result<()>
     );
     runtime.shutdown().await
 }
+
+/// A caller gets its answer when its own call ends, not when the session's next
+/// one does. `inspect` asks a session for its `(memory-stats)`; with a long
+/// evaluation queued behind that, it hung until the evaluation ended and then
+/// said the session wasn't busy (ticket t-a6ed73a96317, fixed in Theater).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_does_not_wait_for_the_next_call() -> anyhow::Result<()> {
+    let runtime = Runtime::new(SourceBundle::new(BTreeMap::new())?, Default::default()).await?;
+    let wasm = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../actor.wasm"))?;
+    let session = runtime.spawn(wasm).await?;
+    session
+        .evaluate(
+            "(begin (step-limit 20000000) (define f (lambda (n) (if (= n 0) 0 (f (- n 1))))))",
+        )
+        .await?;
+
+    // On a worker, as the daemon's connections are: `join!` queues the two calls
+    // in order before the session can answer the first. Several rounds, as the
+    // bug needed the scheduler's luck (2 runs in 3 with one round).
+    tokio::spawn(async move {
+        for _ in 0..6 {
+            let timed = async |source: &str| (session.evaluate(source).await, Instant::now());
+            let ((one, short), (zero, long)) = tokio::join!(timed("1"), timed("(f 100000)"));
+            assert_eq!((one?.as_str(), zero?.as_str()), ("1", "0"));
+            let ahead = long.saturating_duration_since(short);
+            assert!(
+                ahead > std::time::Duration::from_millis(20),
+                "the first answer came only {ahead:?} before the second"
+            );
+        }
+        session.stop().await
+    })
+    .await??;
+    runtime.shutdown().await?;
+    Ok(())
+}

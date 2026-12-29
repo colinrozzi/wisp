@@ -125,6 +125,7 @@ fn test_interpreter_lexical_closures_do_not_share_call_bindings() {
 #[test]
 fn test_interpreter_recursion_conditionals_and_recovery() {
     let mut s = session();
+    eval(&mut s, "(step-limit 1000000)", "20000000");
     eval(
         &mut s,
         "(define fact (lambda (n) (if (= n 0) 1 (* n (fact (- n 1))))))",
@@ -1057,6 +1058,22 @@ fn test_interpreter_reload_edge_cases() {
 }
 
 #[test]
+fn test_interpreter_modules_lists_what_is_loaded() {
+    let mut s = session();
+    eval(&mut s, "(modules)", "()");
+    eval(
+        &mut s,
+        "(module m (provide ask) (define ask (lambda () (modules))))",
+        "()",
+    );
+    eval(&mut s, "(modules)", r#"(("m" ""))"#);
+    // the same asked from inside a module, which is then the current one
+    eval(&mut s, "(require m)", "()");
+    eval(&mut s, "(ask)", r#"(("m" ""))"#);
+    eval(&mut s, "(modules 1)", "error: modules expects no arguments");
+}
+
+#[test]
 fn test_interpreter_help_documents_reload() {
     let mut s = session();
     let out = s.evaluate("(help)").unwrap();
@@ -1700,7 +1717,7 @@ fn steps_needed(s: &mut Interpreter, source: &str) -> i32 {
             high = limit;
         }
     }
-    s.evaluate("(step-limit 1000000)").unwrap();
+    s.evaluate("(step-limit 20000000)").unwrap();
     low
 }
 
@@ -1745,16 +1762,161 @@ fn test_interpreter_string_index_step_cost() {
     );
 }
 
+/// A `)` missing from one define in a module leaves the module open, so the error names
+/// the define that swallowed the next one too (t-e4fb4e).
+#[test]
+fn test_interpreter_unclosed_module_names_the_define() {
+    let mut s = session();
+    let unclosed = "unclosed parenthesis: the one that opens here is never closed";
+    for (source, expected) in [
+        (
+            "(module m\n  (provide a)\n  (define a (+ 1 2)\n  (define b 3)\n  (define c 4))",
+            "error: line 1, column 1: UNCLOSED; define b (line 4, column 3) is inside define a (line 3, column 3), so a ')' is missing between them",
+        ),
+        // Not the first define, and (define (name param ...) body) has its name too.
+        (
+            "(module m\n  (define a 1)\n  (define (f x)\n    (if x (car x) 2)\n  (define (g x) x))",
+            "error: line 1, column 1: UNCLOSED; define g (line 5, column 3) is inside define f (line 3, column 3), so a ')' is missing between them",
+        ),
+        // Any form that holds a define is the open one.
+        (
+            "(module m\n  (provide a\n  (define a 1))",
+            "error: line 1, column 1: UNCLOSED; define a (line 3, column 3) is inside provide a (line 2, column 3), so a ')' is missing between them",
+        ),
+        // Parentheses in strings and comments don't count; defines in data and in macros'
+        // templates are where they belong.
+        (
+            "(module m\n  (define s \"(define \\\" (\") ; (define (\n  (define q '(define x 1))\n  (define-syntax d (syntax-rules () ((_ n) (define n 1))))\n  (define a (list 1 2)\n  (define b 3))",
+            "error: line 1, column 1: UNCLOSED; define b (line 6, column 3) is inside define a (line 5, column 3), so a ')' is missing between them",
+        ),
+        // Only the module's own ')' is missing: there is nothing more to say.
+        (
+            "(module m\n  (define a 1)\n  (define b #'x)",
+            "error: line 1, column 1: UNCLOSED",
+        ),
+        // The error already points at the define.
+        (
+            "(define a (+ 1 2)\n(define b 3)",
+            "error: line 1, column 1: UNCLOSED",
+        ),
+    ] {
+        eval(&mut s, source, &expected.replace("UNCLOSED", unclosed));
+    }
+}
+
+/// `(error-text e)` is any error as text, so one helper can add to a string (what `call`
+/// gives) and to a variant (what the runtime and filesystem verbs give): t-b9d779.
+#[test]
+fn test_interpreter_error_text() {
+    let mut s = session();
+    s.evaluate("(variant why (gone) (refused string) (both string s32))")
+        .unwrap();
+    s.evaluate("(variant outer (failed why))").unwrap();
+    eval(
+        &mut s,
+        r#"(define need (lambda (doing r)
+             (match r ((ok v) v) ((err e) (error (string-append doing ": " (error-text e)))))))"#,
+        "#<closure>",
+    );
+    for (source, expected) in [
+        (r#"(error-text "plain")"#, r#""plain""#),
+        (r#"(error-text (gone))"#, r#""gone""#),
+        (r#"(error-text (refused "no"))"#, r#""refused: no""#),
+        (
+            r#"(error-text (failed (refused "no")))"#,
+            r#""failed: refused: no""#,
+        ),
+        (r#"(error-text (failed (gone)))"#, r#""failed: gone""#),
+        // Anything else is as it prints.
+        (r#"(error-text (both "a" 2))"#, r#""(both \"a\" 2)""#),
+        (r#"(error-text 42)"#, r#""42""#),
+        (r#"(need "adding" (ok 3))"#, "3"),
+        (
+            r#"(need "adding" (err "no"))"#,
+            "error: adding: no (in need, module main)",
+        ),
+        (
+            r#"(need "adding" (err (failed (refused "no"))))"#,
+            "error: adding: failed: refused: no (in need, module main)",
+        ),
+        ("(error-text)", "error: error-text expects one argument"),
+    ] {
+        eval(&mut s, source, expected);
+    }
+}
+
+/// A builtin that copies costs steps by how much it copies, so the step limit bounds the
+/// time a growing loop takes too (t-00265a).
+#[test]
+fn test_interpreter_copying_costs_steps() {
+    let mut s = session();
+    s.evaluate(
+        "(define spin (lambda (n) (if (= n 0) 0 (spin (- n 1)))))
+         (define fill (lambda (xs n) (if (= n 0) xs (fill (list-push xs n) (- n 1)))))
+         (define grow (lambda (t n) (if (= n 0) t (grow (string-append t t) (- n 1)))))",
+    )
+    .unwrap();
+    s.evaluate(
+        "(define long (fill (list) 6400)) (define typed (fill (list-new s32) 6400))
+         (define text (grow \"a\" 16)) (define vec (list->vector long))",
+    )
+    .unwrap();
+    let padding = steps_needed(&mut s, "(spin 1000)");
+    // The last 0 is a step, and takes the charge for what the call before it copied.
+    let mut cost =
+        |call: &str| steps_needed(&mut s, &format!("(begin (spin 1000) {call} 0)")) - padding;
+    for (small, large, charge) in [
+        ("(list-push (list) 1)", "(list-push long 1)", 100),
+        ("(list-push (list-new s32) 1)", "(list-push typed 1)", 100),
+        ("(cdr '(1))", "(cdr long)", 100),
+        ("(cons 1 '())", "(cons 1 long)", 100),
+        ("(vector->list (vector))", "(vector->list vec)", 100),
+        (
+            r#"(string-append "a" "b")"#,
+            r#"(string-append text "b")"#,
+            16,
+        ),
+        (
+            r#"(substring "abc" 0 1)"#,
+            "(substring text 0 (string-len text))",
+            16,
+        ),
+        // These copy nothing.
+        ("(length '(1))", "(length long)", 0),
+        ("(list-get '(1) 0)", "(list-get long 0)", 0),
+        (r#"(string-len "a")"#, "(string-len text)", 0),
+    ] {
+        let extra = cost(large) - cost(small);
+        assert!(
+            (extra - charge).abs() <= 4,
+            "{large}: {extra} more steps, not {charge}"
+        );
+    }
+
+    // A loop that keeps adding ends with an error, long before it has copied so much that
+    // it meets Theater's time limit, which would end the session. It gets nowhere near as
+    // far as one step a push would take it: about 160,000 items.
+    eval(&mut s, "(step-limit 1000000)", "20000000");
+    eval(&mut s, "(length (fill (list) 5000))", "5000");
+    eval(
+        &mut s,
+        "(length (fill (list) 20000))",
+        "error: evaluation step limit (in fill, module main)",
+    );
+}
+
 #[test]
 fn test_interpreter_step_limit() {
     let mut s = session();
-    eval(&mut s, "(step-limit)", "1000000");
+    // The default is the most there is: the limit is for a loop that never ends (t-00265a).
+    eval(&mut s, "(step-limit)", "20000000");
+    eval(&mut s, "(step-limit 1000000)", "20000000");
     eval(
         &mut s,
         "(define spin (lambda (n) (if (= n 0) 0 (spin (- n 1)))))",
         "#<closure>",
     );
-    // Past the default: it fails, and succeeds once the limit is raised.
+    // Past the limit: it fails, and succeeds once the limit is raised.
     eval(
         &mut s,
         "(spin 100000)",
@@ -2055,6 +2217,7 @@ fn test_interpreter_missing_verb_in_a_module_keeps_the_session() {
 #[test]
 fn test_interpreter_errors_name_the_function_and_module() {
     let mut s = session();
+    s.evaluate("(step-limit 1000000)").unwrap();
     for source in [
         "(define boom (lambda (x) (car x)))",
         "(define outer (lambda (x) (+ 1 (boom x))))",
@@ -2153,7 +2316,7 @@ fn test_interpreter_errors_in_special_forms_name_the_function() {
         ),
         (
             "(match (some s32 1) ((some a) a) ((nope) 1))",
-            "unknown variant case in match",
+            "unknown variant case in match: (nope)",
         ),
         (
             "(match (none s32) ((some a) a))",
@@ -2443,5 +2606,254 @@ fn test_interpreter_provide_refuses_macros_it_cannot_export() {
         &mut s,
         "(require mix) (define floor 0) (let (low 12) (list (safe low) (safe 3)))",
         "(12 10)",
+    );
+}
+
+/// Providing a record provides its accessors, as a compiled module's requirer sees them
+/// (t-060483): whatever the order of provide and record, under a prefix, and through a
+/// module that provides a record it required.
+#[test]
+fn test_interpreter_a_provided_record_brings_its_accessors() {
+    let mut s = session();
+    eval(
+        &mut s,
+        "(module shapes (provide point origin) (record point (x s32) (y s32)) (record hidden (z s32)) (define origin (point 0 7)))",
+        "()",
+    );
+    eval(&mut s, "(require shapes)", "()");
+    eval(&mut s, "(+ (point.x (point 3 4)) (point.y origin))", "10");
+    // a record that isn't provided stays the module's own
+    eval(&mut s, "(hidden.z 1)", "error: unbound symbol: hidden.z");
+    eval(&mut s, "(require (prefix-in s/ shapes))", "()");
+    eval(&mut s, "(s/point.y (s/point 3 4))", "4");
+    // only-in still takes just the names it is given
+    eval(
+        &mut s,
+        "(module picks (provide y-of) (require (only-in shapes point.y)) (define y-of (lambda (p) (point.y p))))",
+        "()",
+    );
+    eval(&mut s, "(require picks)", "()");
+    eval(&mut s, "(y-of origin)", "7");
+    eval(
+        &mut s,
+        "(module again (provide a/point) (require (prefix-in a/ shapes)))",
+        "()",
+    );
+    eval(&mut s, "(require again)", "()");
+    eval(&mut s, "(a/point.x (a/point 5 6))", "5");
+}
+
+/// Every type a host's record can have is one a Wisp record can have too, with a literal for
+/// each unsigned type (t-a445ff).
+#[test]
+fn test_interpreter_unsigned_fields_and_literals() {
+    let mut s = session();
+    s.evaluate("(record counts (a u32) (b u16) (c u64) (d u8))")
+        .unwrap();
+    for (source, expected) in [
+        ("0u32", "0u32"),
+        ("4294967295u32", "4294967295u32"),
+        ("65535u16", "65535u16"),
+        ("255u8", "#<u8 255>"),
+        ("(quote (1u32 2u16))", "(1u32 2u16)"),
+        ("(+ 1u32 2u32)", "3u32"),
+        ("(if 0u32 1 2)", "2"),
+        ("(if 0u16 1 2)", "2"),
+        (
+            "(counts 1u32 2u16 3u64 4u8)",
+            "(counts 1u32 2u16 3u64 #<u8 4>)",
+        ),
+        // a literal takes the field's type
+        ("(counts.a (counts 1 2 3 4))", "1u32"),
+        ("(counts.b (counts 1 2 3 4))", "2u16"),
+        ("(counts \"x\" 2 3 4)", "error: expected u32"),
+        ("(counts -1 2 3 4)", "error: integer out of u32 range"),
+        ("(list-push (list-new u32) 7)", "#<list u32 (7u32)>"),
+        ("(let (n : u16 7) n)", "7u16"),
+        ("(some u16 7)", "(some 7u16)"),
+    ] {
+        eval(&mut s, source, expected);
+    }
+    for (source, expected) in [
+        ("4294967296u32", "integer out of u32 range"),
+        ("65536u16", "integer out of u16 range"),
+        ("256u8", "integer out of u8 range"),
+        ("-1u32", "integer out of u32 range"),
+        ("5u33", "unsupported number literal"),
+    ] {
+        let got = s.evaluate(source).unwrap();
+        assert!(got.contains(expected), "{source}: {got}");
+    }
+    s.evaluate("(trait (Eq T) (fn = ((a T) (b T)) s32))")
+        .unwrap();
+    s.evaluate("(derive Eq counts)").unwrap();
+    eval(&mut s, "(= (counts 1 2 3 4) (counts 1 2 3 4))", "1");
+    eval(&mut s, "(= (counts 1 2 3 4) (counts 1 2 4 4))", "0");
+    // a global of one too
+    s.evaluate("(global $n u32 mut 5)").unwrap();
+    eval(&mut s, "(global.get $n)", "5u32");
+}
+
+/// A declaration that can't stand says which field and which type (t-a445ff).
+#[test]
+fn test_interpreter_declaration_errors_name_the_field() {
+    let mut s = session();
+    for (source, expected) in [
+        (
+            "(record a (n s32) (m list<nosuch>))",
+            "error: m: unsupported type list<nosuch>",
+        ),
+        ("(record a (x u33))", "error: x: unsupported type u33"),
+        ("(record a (5 s32))", "error: expected a name in (5 s32)"),
+    ] {
+        eval(&mut s, source, expected);
+    }
+}
+
+/// A list made with `list` goes where a typed one is declared, if its items fit, and is one
+/// from there on (t-c5cc8b).
+#[test]
+fn test_interpreter_untyped_lists_fit_typed_declarations() {
+    let mut s = session();
+    s.evaluate("(record team (members list<string>) (rows list<list<s32>>))")
+        .unwrap();
+    s.evaluate("(fn names ((xs list<string>)) list<string> (list \"z\"))")
+        .unwrap();
+    for (source, expected) in [
+        (
+            "(team.members (team (list \"x\" \"y\") (list)))",
+            "#<list string (\"x\" \"y\")>",
+        ),
+        ("(team.members (team (list) (list)))", "#<list string ()>"),
+        (
+            "(team.rows (team (list) (list (list 1 2) (list))))",
+            "#<list (list s32) (#<list s32 (1 2)> #<list s32 ()>)>",
+        ),
+        ("(names (list))", "#<list string (\"z\")>"),
+        (
+            "(let (b : list<u8> (list 1 255)) b)",
+            "#<list u8 (#<u8 1> #<u8 255>)>",
+        ),
+        (
+            "(list-push (list-new list<string>) (list \"a\"))",
+            "#<list (list string) (#<list string (\"a\")>)>",
+        ),
+        // the same value as one built up from list-new
+        (
+            "(equal? (team (list \"x\") (list)) (team (list-push (list-new string) \"x\") (list-new list<s32>)))",
+            "1",
+        ),
+        (
+            "(team (list \"x\" 1) (list))",
+            "error: expected list<string>",
+        ),
+        ("(team \"x\" (list))", "error: expected list<string>"),
+        (
+            "(let (b : list<u8> (list 256)) b)",
+            "error: expected list<u8>",
+        ),
+        (
+            "(let (r : result<list<string> s32> 1) r)",
+            "error: expected result<list<string> s32>",
+        ),
+    ] {
+        eval(&mut s, source, expected);
+    }
+}
+
+/// A pattern's part can be a pattern: the arm is taken if it matches there too (t-43897d).
+/// Compiled, the same: tests/wisp_compiler.rs, nested_patterns_match_compiled.
+#[test]
+fn test_interpreter_match_nested_patterns() {
+    let mut s = session();
+    s.evaluate("(record point (x s32) (y s32)) (variant shape (dot point) (blank))")
+        .unwrap();
+    for (source, expected) in [
+        (
+            "(match (ok (point 3 4)) ((ok (point a b)) (+ a b)) ((err e) 0))",
+            "7",
+        ),
+        (
+            "(match (err \"x\") ((ok (point a b)) (+ a b)) ((err e) e))",
+            "\"x\"",
+        ),
+        (
+            "(match (dot (point 3 4)) ((dot (point a b)) (list a b)) ((blank) 0))",
+            "(3 4)",
+        ),
+        (
+            "(match (ok (some (point 3 4))) ((ok (some (point a b))) (- a b)) ((ok (none)) 0))",
+            "-1",
+        ),
+        // an arm that doesn't match inside passes on to the next, and a name takes anything
+        ("(match (ok (none)) ((ok (some n)) n) ((ok (none)) 5))", "5"),
+        (
+            "(match (ok (err 2)) ((ok (ok n)) n) ((ok other) other))",
+            "(err 2)",
+        ),
+        (
+            "(match (ok (none)) ((ok (some n)) n))",
+            "error: no matching variant case",
+        ),
+        // a closure keeps a nested binding
+        (
+            "((match (ok (some 2)) ((ok (some n)) (lambda (x) (+ x n)))) 40)",
+            "42",
+        ),
+        // a pattern that can't be is named
+        (
+            "(match (ok 1) ((ok 7) 1))",
+            "error: match expects a name or a pattern, not 7: (ok 7)",
+        ),
+        (
+            "(match (ok (some 1)) ((ok (some \"x\")) 1))",
+            "error: match expects a name or a pattern, not \"x\": (some \"x\")",
+        ),
+        (
+            "(match (ok 1) ((ok ()) 1))",
+            "error: match expects a case pattern: ()",
+        ),
+        (
+            "(match (ok 1) (ok 1))",
+            "error: match expects a case pattern: ok",
+        ),
+        (
+            "(match (ok (point 1 2)) ((ok (point a a)) 1))",
+            "error: duplicate binding in match: (ok (point a a))",
+        ),
+        (
+            "(match (ok (point 1 2)) ((err e) 1) ((ok (circle r)) 1))",
+            "error: unknown variant case in match: (circle r)",
+        ),
+        (
+            "(match (ok (point 1 2)) ((ok (point a)) 1))",
+            "error: wrong number of pattern bindings: (point a)",
+        ),
+        (
+            "(match (ok 1) ((ok (point a b)) 1))",
+            "error: match expects an option, result, variant, or record: (point a b)",
+        ),
+    ] {
+        eval(&mut s, source, expected);
+    }
+    // a macro's own names stay its own in a nested pattern
+    s.evaluate("(define-syntax first-of (syntax-rules () ((_ e body) (match e ((ok (point tmp y)) (+ tmp body)) ((err x) 0)))))")
+        .unwrap();
+    eval(
+        &mut s,
+        "(let (tmp 40) (first-of (ok (point 2 0)) tmp))",
+        "42",
+    );
+}
+
+/// (help) gives the step limit a session starts with (t-43897d).
+#[test]
+fn test_interpreter_help_names_the_step_limit() {
+    let mut s = session();
+    let limit = s.evaluate("(step-limit)").unwrap();
+    let help = s.evaluate("(help)").unwrap();
+    assert!(
+        help.contains(&format!("handler call (default and most {limit})")),
+        "{help}"
     );
 }

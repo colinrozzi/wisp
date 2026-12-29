@@ -2,6 +2,8 @@
 name = "wisp-interpreter-actor"
 version = "0.1.0"
 edition = "2024"
+# `cargo run` means the daemon and its CLI, not the MCP server.
+default-run = "theater-repl"
 
 # Keep the current actor independent of the legacy integration workspace.
 [workspace]
@@ -11,6 +13,11 @@ edition = "2024"
 [[bin]]
 name = "theater-repl"
 path = "src/main.rs"
+
+# A program on top of the daemon: it speaks the daemon's protocol, as the CLI does.
+[[bin]]
+name = "theater-repl-mcp"
+path = "src/bin/theater-repl-mcp.rs"
 
 # The host embeds the actor.wasm build.rs generates and runs it under a local Theater runtime.
 # It also embeds the shared Rust interpreter (`wisp`) so a session can evaluate
@@ -47,6 +54,8 @@ tokio = { version = "1", features = ["full"] }
 pack = { package = "packr", version = "=0.25.3" }
 wasmparser = "0.219"
 sha2 = "0.10"
+# setsid for the daemon a project starts (src/project.rs); tests/daemon.rs uses prlimit
+libc = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [profile.dev]
@@ -65,7 +74,6 @@ wasmparser = "0.219"
 
 # tests/support builds a tiny RPC relay guest by hand (Pack metadata + WAT).
 [dev-dependencies]
-libc = "0.2"   # prlimit on the daemon, for tests/daemon.rs's out-of-descriptors test (0289)
 rcgen = "0.13"   # a test CA and server certificate for tests/tls_client_ca.rs (field 0268)
 # key files in the formats the daemon has always written, for tests/crypto.rs (0305)
 base64 = "0.21"

@@ -17,6 +17,8 @@ pub use theater_host::TheaterHost;
 
 /// The actor's public evaluation export (theater:simple/wisp.evaluate).
 pub const EVALUATE: &str = "theater:simple/wisp.evaluate";
+/// The same with its answer as data, an [`Evaluation`]. An older interpreter lacks it.
+pub const EVALUATE_DATA: &str = "theater:simple/wisp.evaluate-data";
 /// How a start file named by initial_state went (actor-main.wisp): "", "ready" or
 /// "failed REASON". Every interpreter has it, packages without evaluate too (0305).
 pub const START_OUTCOME: &str = "theater:simple/wisp.start-outcome";
@@ -95,6 +97,10 @@ pub struct Grants {
     /// may use is its manifest's keys block: none without one.
     pub keys: theater_handler_keys::KeysHandlerConfig,
     pub tcp: theater_handler_tcp::TcpHandlerConfig,
+    /// `[rpc]`: which actors may `call` a session, or an actor it spawns, whose manifest
+    /// doesn't say. Unset, the default: any, so an app's actors can call each other
+    /// (ticket t-175359).
+    pub rpc: theater_handler_rpc::RpcHandlerConfig,
     /// Whether actors may use podman (config.toml `[podman]`); off by default.
     pub podman: bool,
     /// The daemon's own interpreter wasm. When set, an actor that spawns a child
@@ -154,6 +160,7 @@ impl Runtime {
             http,
             keys,
             tcp,
+            rpc,
             podman,
             built_in,
         } = grants;
@@ -171,14 +178,11 @@ impl Runtime {
         handlers.register(theater_handler_random::RandomHandler::new(
             Default::default(),
         ));
-        // No actor may rpc a session, so only this host (the daemon, for the
-        // CLI) can run its evaluate. An actor a session spawns inherits the
-        // rule, so only that session can call it (theater #251, #252).
+        // Who may call an actor whose manifest doesn't say. A spawned actor
+        // inherits its spawner's rule and may only narrow it (theater #251, #252).
         handlers.register(theater_handler_rpc::RpcHandler::with_config(
             commands.clone(),
-            theater_handler_rpc::RpcHandlerConfig {
-                callers: Some(vec![]),
-            },
+            rpc,
         ));
         // Per-interface handlers the local runtime provides. Each is one line;
         // real Theater deployments enable handlers via the actor manifest.
@@ -493,16 +497,16 @@ pub async fn actors(
         })?;
         // None: the actor stopped between the two questions.
         if let Some(metadata) = response_rx.await? {
-            found.push((Interpreter { id, name }, exports_evaluate(&metadata.arena)));
+            found.push((Interpreter { id, name }, exports(&metadata.arena, EVALUATE)));
         }
     }
     found.sort_by_key(|(actor, _)| actor.id.to_string());
     Ok(found)
 }
 
-/// Does this package metadata export `theater:simple/wisp.evaluate`?
-fn exports_evaluate(arena: &theater::pack_bridge::Arena) -> bool {
-    let (interface, function) = EVALUATE.rsplit_once('.').expect("EVALUATE is iface.fn");
+/// Does this package metadata export `name`, an `interface.function`?
+fn exports(arena: &theater::pack_bridge::Arena, name: &str) -> bool {
+    let (interface, function) = name.rsplit_once('.').expect("an export is iface.fn");
     arena
         .children
         .iter()
@@ -606,10 +610,76 @@ impl std::fmt::Display for SessionEnded {
 
 impl std::error::Error for SessionEnded {}
 
+/// What an evaluation gave, as data.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Evaluation {
+    /// What [`Session::evaluate`] answers.
+    pub text: String,
+    pub failed: bool,
+    /// The value's type. None when it failed, or the interpreter doesn't say.
+    pub ty: Option<String>,
+    /// Where it failed, as far as that is known.
+    pub place: Place,
+}
+
+/// Where an error happened: a position (from 1) in `file`, or in the code that was
+/// evaluated when that is None, and the function and module that made it.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct Place {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub function: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
+}
+
+impl Evaluation {
+    /// From text alone, for an interpreter that gives no more.
+    fn of_text(text: String) -> Self {
+        Self {
+            failed: text.starts_with("error:"),
+            text,
+            ..Self::default()
+        }
+    }
+
+    /// The record `evaluate-data` returns (evaluator.wisp).
+    fn from_record(fields: Vec<(String, Value)>) -> Result<Self> {
+        let mut found = Self::default();
+        for (name, value) in fields {
+            let some = |text: String| Some(text).filter(|text| !text.is_empty());
+            match (name.as_str(), value) {
+                ("text", Value::String(text)) => found.text = text,
+                ("failed", Value::Bool(failed)) => found.failed = failed,
+                ("type", Value::String(ty)) => found.ty = some(ty),
+                ("file", Value::String(file)) => found.place.file = some(file),
+                ("line", Value::S32(n)) => found.place.line = Some(n).filter(|n| *n > 0),
+                ("column", Value::S32(n)) => found.place.column = Some(n).filter(|n| *n > 0),
+                ("function", Value::String(name)) => found.place.function = some(name),
+                ("module", Value::String(name)) => found.place.module = some(name),
+                (name, value) => anyhow::bail!("unexpected evaluation field {name}: {value:?}"),
+            }
+        }
+        Ok(found)
+    }
+}
+
 pub struct Session {
     pub id: TheaterId,
     pub handle: ActorHandle,
     commands: mpsc::UnboundedSender<TheaterCommand>,
+}
+
+/// The longest input a session is sent.
+const MAX_SOURCE: usize = 65536;
+
+fn too_long() -> String {
+    format!("error: input exceeds {MAX_SOURCE} bytes")
 }
 
 impl Session {
@@ -626,21 +696,44 @@ impl Session {
     }
 
     pub async fn evaluate(&self, source: &str) -> Result<String> {
-        if source.len() > 65536 {
-            return Ok("error: input exceeds 65536 bytes".into());
+        if source.len() > MAX_SOURCE {
+            return Ok(too_long());
         }
-        match self
-            .handle
-            .call_function(EVALUATE.into(), Value::String(source.into()))
+        match self.call(EVALUATE, source).await? {
+            Value::String(output) => Ok(output),
+            other => anyhow::bail!("unexpected evaluator result: {other:?}"),
+        }
+    }
+
+    /// [`Self::evaluate`], with the value's type or the error's place.
+    pub async fn evaluate_data(&self, source: &str) -> Result<Evaluation> {
+        if source.len() > MAX_SOURCE {
+            return Ok(Evaluation::of_text(too_long()));
+        }
+        // A session can run any interpreter (`new --manifest`), so ask first.
+        let (response_tx, response_rx) = oneshot::channel();
+        self.commands.send(TheaterCommand::GetActorMetadata {
+            actor_id: self.id,
+            response_tx,
+        })?;
+        let metadata = response_rx.await?.ok_or(SessionEnded::Stopped)?;
+        if !exports(&metadata.arena, EVALUATE_DATA) {
+            return Ok(Evaluation::of_text(self.evaluate(source).await?));
+        }
+        match self.call(EVALUATE_DATA, source).await? {
+            Value::Record { fields, .. } => Evaluation::from_record(fields),
+            other => anyhow::bail!("unexpected evaluator result: {other:?}"),
+        }
+    }
+
+    async fn call(&self, function: &str, source: &str) -> Result<Value> {
+        self.handle
+            .call_function(function.into(), Value::String(source.into()))
             .await
-        {
-            Ok(Value::String(output)) => Ok(output),
-            Ok(other) => anyhow::bail!("unexpected evaluator result: {other:?}"),
-            Err(error) => Err(match SessionEnded::from_error(&error) {
+            .map_err(|error| match SessionEnded::from_error(&error) {
                 Some(ended) => ended.into(),
                 None => error.into(),
-            }),
-        }
+            })
     }
 
     pub async fn shutdown(self) -> Result<()> {

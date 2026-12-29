@@ -21,14 +21,17 @@
 (include "deriving.wisp")
 (include "marshal.wisp")
 (include "rpc.wisp")
+(include "signatures.wisp")
 
 (global $started s32 mut 0)
 (global $bindings (list binding) mut 0)
 (global $steps s32 mut 0)
 ; The limit the running evaluation or handler call obeys, and the one (step-limit N)
 ; sets. start-steps copies one to the other, so a runaway loop cannot raise its own.
-(global $step-limit s32 mut 1000000)
-(global $next-step-limit s32 mut 1000000)
+; It is for a loop that never ends, not for one with a lot to do, so the default is the
+; most (step-limit N) takes: see apply-step-limit for what sets that.
+(global $step-limit s32 mut 20000000)
+(global $next-step-limit s32 mut 20000000)
 ; The most steps any finished evaluation or handler call took, for (memory-stats).
 (global $steps-most s32 mut 0)
 
@@ -36,7 +39,8 @@
   (begin
     (if (i32.gt_s (global.get $steps) (global.get $steps-most)) (global.set $steps-most (global.get $steps)) 0)
     (global.set $steps 0)
-    (global.set $failure-placed 0)
+    (take-copy-steps)
+    (clear-failure-place)
     (global.set $step-limit (global.get $next-step-limit))
     (global.set $evaluation-connections (list-new string))
     0))
@@ -44,12 +48,13 @@
 (fn lookup ((name string) (env (list binding))) value
   (let (local (lookup-local name env (i32.sub (list-len env) 1)))
     (if (failed? local) (lookup-root name (global.get $bindings)) local)))
-; NAME in a module's bindings ROOT, or the builtin of that name.
+; NAME in a module's bindings ROOT, or the builtin or the host record's accessor of that name.
 (fn lookup-root ((name string) (root (list binding))) value
   (let (found (lookup-local name root (i32.sub (list-len root) 1)))
     (if (failed? found)
       (if (if (builtin? name) 1 (if (collection-builtin? name) 1 (if (string-primitive? name) 1 (if (numeric-primitive? name) 1 (if (container-builtin? name) 1 (host-builtin? name)))))) (builtin name)
-        (if (string=? name "nil") (nil) (unbound-symbol name)))
+        (if (string=? name "nil") (nil)
+          (host-accessor name (i32.sub (list-len (global.get $host-records)) 1))))
       found)))
 
 ; Concatenate environments (syntax-rules merges match bindings with it). Lexical
@@ -77,6 +82,12 @@
     (if (i32.lt_s at 0) (list-push env (binding name v))
       (replace-binding env 0 at (binding name v) (list-new binding)))))
 
+; Whether the steps so far, with what the builtins since the last one copied, reach the limit.
+(fn out-of-steps () s32
+  (begin
+    (global.set $steps (i32.add (global.get $steps) (take-copy-steps)))
+    (i32.ge_s (global.get $steps) (global.get $step-limit))))
+
 ; Locals are captured by value in immutable environment lists. Top-level names
 ; are looked up in the current session globals, supporting recursion/redefinition.
 (fn eval ((expr value) (env (list binding)) (depth s32) (top s32)) value
@@ -94,7 +105,7 @@
 ; 25,000 levels fit, and 4096 leaves a wide margin for heavier frames.
 (fn eval-expected ((expr value) (env (list binding)) (depth s32) (top s32) (expected string)) value
   (if (i32.ge_s depth 4096) (placed (failure "evaluation nesting limit") env)
-    (if (i32.ge_s (global.get $steps) (global.get $step-limit)) (placed (failure "evaluation step limit") env)
+    (if (out-of-steps) (placed (failure "evaluation step limit") env)
       (begin
         (global.set $steps (i32.add (global.get $steps) 1))
         (value-case expr
@@ -419,6 +430,7 @@
       (global.set $current-imports (list-new imported))
       (global.set $current-source "")
       (global.set $types (list-new named-type))
+      (global.set $host-records (list-new s32))
       (register-mount-spec)
       (global.set $session-globals (list-new global-binding))
       (global.set $session-macros (list-new binding))
@@ -442,6 +454,35 @@
 (export (fn evaluate-from ((source string) (base string)) string
   (evaluate-with source base (list-new string))))
 
+; An evaluation as data, for a program (the daemon, asked for "data"): TEXT is what
+; evaluate answers. When it worked, TYPE is the value's type. When it failed, FAILED is
+; true and the rest is where, "" or 0 for what isn't known: LINE and COLUMN (from 1) in
+; FILE, or in the source given when FILE is "", and the FUNCTION and MODULE it was in.
+(record evaluation (text string) (failed bool) (type string)
+  (file string) (line s32) (column s32) (function string) (module string))
+(fn evaluate-data ((source string)) evaluation
+  (let (v (evaluate-value source "" (list-new string)))
+    (if (failed? v)
+      (begin
+        (place-failed-form source)
+        (evaluation (utf8-safe (show v)) (bool 1) "" (utf8-safe (global.get $failure-file))
+          (global.get $failure-line) (global.get $failure-column)
+          (utf8-safe (global.get $failure-function)) (utf8-safe (global.get $failure-module))))
+      (evaluation (utf8-safe (show v)) (bool 0) (utf8-safe (value-type-name v)) "" 0 0 "" ""))))
+; An error the reader didn't place is in the top-level form that was being evaluated.
+(fn place-failed-form ((source string)) s32
+  (if (i32.or (i32.or (global.get $failure-line) (string-len (global.get $failure-file))) (i32.lt_s (global.get $failure-form) 0)) 0
+    (let (at (form-start source 0 (global.get $failure-form)))
+      (if (i32.lt_s at 0) 0 (place-in-text source at)))))
+; Where the form after COUNT others starts, or -1 when an include before it means the forms
+; evaluated weren't the ones in SOURCE.
+(fn form-start ((source string) (pos s32) (count s32)) s32
+  (let (start (skip-space source pos))
+    (if (i32.ge_s start (string-len source)) -1
+      (let (one (read-one source start 0))
+        (if (i32.or (failed? (read-result.item one)) (string=? (form-head (read-result.item one)) "include")) -1
+          (if (i32.eq count 0) start (form-start source (read-result.next one) (i32.sub count 1))))))))
+
 ; A start file named by a manifest's initial_state (0290): base is on the source
 ; stack, so its "./" and "../" requires name files next to it, as a module's do
 ; (#157), in a bundled package as on disk.
@@ -449,6 +490,8 @@
   (evaluate-with source base (list-push (list-new string) base)))
 
 (fn evaluate-with ((source string) (base string) (stack (list string))) string
+  (utf8-safe (show (evaluate-value source base stack))))
+(fn evaluate-value ((source string) (base string) (stack (list string))) value
   (begin
     (ensure-started)
     (start-steps)
@@ -456,9 +499,8 @@
     (global.set $loading (list-new string))
     (global.set $source-stack stack)
     (if (string-len base) (begin (global.set $include-seen (list-push (global.get $include-seen) base)) 0) 0)
-    (if (i32.gt_s (string-len source) (if (string-len base) 65536 4096)) "error: source exceeds input limit"
+    (if (i32.gt_s (string-len source) (if (string-len base) 65536 4096)) (failure "source exceeds input limit")
       (let (forms (expand-source source base 0))
-        (utf8-safe
-          (value-case forms
-            ((sequence items) (show (finish-evaluation (eval-program items 0 0))))
-            (else (show (finish-evaluation forms)))))))))
+        (value-case forms
+          ((sequence items) (finish-evaluation (eval-program items 0 0)))
+          (else (finish-evaluation forms)))))))

@@ -80,6 +80,14 @@
     (event-recorded (u64 (global.get $event-seq)))
     0))
 
+; Set by (event-skip): the running handler had nothing to say, so if it succeeds its
+; firing isn't recorded and takes no seq. A timer that polls would otherwise fill the
+; buffer and wake every reader each time it found nothing.
+(global $event-skipped s32 mut 0)
+(fn apply-event-skip ((args (list value))) value
+  (if (i32.ne (list-len args) 0) (failure "event-skip expects no arguments")
+    (begin (global.set $event-skipped 1) (nil))))
+
 ; Dispatch an inbound event to a user handler named `handler` (a 1-arg function
 ; defined in the session). Resets the step budget (the handler runs fresh), applies
 ; the handler to the event, records the firing. If no such handler is defined,
@@ -90,11 +98,15 @@
     (start-steps)
     (ensure-started)
     (track-event handler event)
+    (global.set $event-skipped 0)
     (let (h (lookup handler (list-new binding)))
       (if (failed? h)
         (begin (record-event handler event (text "no handler defined") 0) (nil))
         (let (result (finish-evaluation (apply-value h (list-push (list-new value) event) (i32.const 0) "")))
-          (begin (record-event handler event result (i32.eq (failed? result) 0)) result))))))
+          (begin
+            (if (i32.and (global.get $event-skipped) (i32.eq (failed? result) 0)) 0
+              (record-event handler event result (i32.eq (failed? result) 0)))
+            result))))))
 
 ; What a trigger export answers for a dispatch: "ok", or "error: MESSAGE" when the
 ; handler ran and failed (an event with no handler is not a failure). The runtime
@@ -215,6 +227,23 @@
 (fn apply-handles ((args (list value))) value
   (if (i32.ne (list-len args) 0) (failure "handles expects no arguments")
     (show-handles (global.get $handles) 0 (list-new value))))
+
+; (modules) -> ((name source) ...): the modules this session has loaded, each with the
+; path or URL reload reads it from, "" for one defined in the session.
+(fn module-entry ((name string) (source string)) value
+  (sequence (list-push (list-push (list-new value) (text name)) (text source))))
+(fn show-modules ((ms (list module)) (index s32) (out (list value))) (list value)
+  (if (i32.ge_s index (list-len ms)) out
+    (let (m (list-get ms index))
+      (show-modules ms (i32.add index 1)
+        (if (string=? (module.name m) "main") out
+          (list-push out (module-entry (module.name m) (module.source m))))))))
+(fn apply-modules ((args (list value))) value
+  (if (i32.ne (list-len args) 0) (failure "modules expects no arguments")
+    (let (suspended (show-modules (global.get $modules) 0 (list-new value)))
+      ; the module that is asking isn't suspended, unless it is the session itself
+      (sequence (if (string=? (global.get $current-module) "main") suspended
+        (list-push suspended (module-entry (global.get $current-module) (global.get $current-source))))))))
 
 (import theater:simple/rpc describe ((actor-id string)) any)
 (import theater:simple/rpc exports ((actor-id string)) any)
@@ -530,6 +559,8 @@
     ((string=? name "event-buffer") 1)
     ((string=? name "step-limit") 1)
     ((string=? name "handles") 1)
+    ((string=? name "modules") 1)
+    ((string=? name "event-skip") 1)
     ((string=? name "memory-stats") 1)
     ((string=? name "help") 1)
     ((string=? name "marshal") 1)
@@ -818,7 +849,7 @@
     (list-push (list-new value) (str-to-bytes v))))
 ; (spawn-actor manifest-ref [wasm-bytes]) -> actor-id. Loads a NEW actor into the
 ; daemon runtime. manifest-ref is a REFERENCE the runtime resolves (a path to a
-; .toml — not inline TOML); the manifest's `package` is likewise resolved unless
+; .toml, a URL, or the TOML itself after "inline:"); the manifest's `package` is likewise resolved unless
 ; wasm-bytes are supplied inline (a byte list, e.g. from fs-read, or a string), which
 ; bypass package resolution. Relative paths aren't resolved, so use absolute ones.
 ; init-state is always none here. The actor shares this runtime, so it can message
@@ -829,13 +860,35 @@
 (fn apply-spawn-actor ((args (list value))) value
   (let (n (list-len args))
     (if (i32.or (i32.lt_s n 1) (i32.gt_s n 2)) (failure "spawn-actor expects (spawn-actor manifest-ref [wasm-bytes])")
-      (if (i32.eq (string-arg? (list-get args 0)) (i32.const 0)) (failure "spawn-actor expects a manifest reference (path to a .toml)")
+      (if (i32.eq (string-arg? (list-get args 0)) (i32.const 0)) (failure "spawn-actor expects a manifest reference (a path to a .toml, or its text after inline:)")
         (let (wasm-opt (if (i32.ge_s n 2) (opt-bytes-some (list-get args 1)) (opt-bytes-none)))
-          (unmarshal (raw-invoke "theater:simple/runtime" "spawn"
-            (marshal (sequence (list-push (list-push (list-push (list-new value)
-              (list-get args 0))
-              (opt-bytes-none))
-              wasm-opt))))))))))
+          (inline-hint (as-string (list-get args 0))
+            (unmarshal (raw-invoke "theater:simple/runtime" "spawn"
+              (marshal (sequence (list-push (list-push (list-push (list-new value)
+                (list-get args 0))
+                (opt-bytes-none))
+                wasm-opt)))))))))))
+; A manifest's text without inline: is taken for a path, and "No such file" doesn't say so.
+; Only text has a line break in it.
+(fn inline-hint ((manifest string) (result value)) value
+  (if (i32.or (string-prefix? manifest "inline:") (i32.lt_s (scan-byte manifest 10 0) 0)) result
+    (value-case result
+      ((compound ty case-name fields)
+        (if (string=? case-name "err")
+          (compound ty case-name (list-push (list-new value)
+            (add-to-error (list-get fields 0) "; a manifest given as text starts with inline:")))
+          result))
+      (else result))))
+; The error E with MORE after the text its innermost case holds.
+(fn add-to-error ((e value) (more string)) value
+  (value-case e
+    ((text s) (text (string-append s more)))
+    ((open-variant type-name case-name tag fields)
+      (if (i32.eq (list-len fields) 1)
+        (open-variant type-name case-name tag
+          (list-push (list-new value) (add-to-error (list-get fields 0) more)))
+        e))
+    (else e)))
 
 ; (sessions) -> #<list session-info ((session-info id name actor age-secs) ...)>,
 ; every interpreter actor in the runtime, in id order. Can't fail, so no (ok ...) wrapper.
@@ -1760,10 +1813,11 @@
       (else (failure "event-buffer expects an integer limit")))))
 
 ; (step-limit) is the limit the next evaluation or handler call gets; (step-limit N)
-; sets it and returns the old one. The ceiling keeps a runaway loop short enough for
-; `theater-repl stop` to reach the actor (it gives up after 15 s; a step took 0.12 to
-; 0.5 us when measured, so 20M is 2.5 to 10 s). The floor keeps enough steps to
-; evaluate another (step-limit N), so a session cannot lock itself out.
+; sets it and returns the old one. The ceiling, which is also the default, keeps a
+; runaway loop short enough for `theater-repl stop` to reach the actor (it gives up after
+; 15 s; a step took 0.12 to 0.5 us when measured, so 20M is 2.5 to 10 s). What a builtin
+; copies counts as steps too (charge-items), or a loop that grows a list would take minutes.
+; The floor keeps enough steps to evaluate another (step-limit N), so a session cannot lock itself out.
 (fn apply-step-limit ((args (list value))) value
   (if (i32.eq (list-len args) 0) (integer (global.get $next-step-limit))
     (if (i32.ne (list-len args) 1) (failure "step-limit expects (step-limit) or (step-limit N)")
@@ -1835,17 +1889,27 @@
     ((string=? topic "tcp")
       "TCP (theater:simple/tcp) — works both directions.\n\nCLIENT (outbound):\n  (tcp-connect \"host:port\")    -> (ok ... conn-id)\n  (tcp-send conn \"text\")       -> bytes sent\n  (tcp-receive conn max-bytes) -> (ok (list u8) ...)   ; pull\n  (tcp-set-read-timeout ms)    ; pull receives give up after ms (0: never); this actor's only\n  (tcp-set-write-timeout ms)   ; a send not written in full within ms errs and closes (0: never)\n  (tcp-close conn)\n  An evaluation or handler call that fails closes the connections it opened and left open.\n\nSERVER (inbound, event-driven — you do NOT call tcp-accept):\n  Define handlers, then listen:\n    (define on-connection (lambda (cid) cid))   ; a new PENDING connection id\n    (define on-data       (lambda (e) e))       ; e = (conn-id bytes): (car e), (car (cdr e))\n    (define on-close      (lambda (e) e))       ; e = (conn-id reason): (car e), (car (cdr e))\n    (tcp-listen \"127.0.0.1:9000\")             ; starts a background accept loop\n  Theater calls on-connection when a client connects. To read that connection:\n    (tcp-activate cid)              ; PENDING -> active (required first)\n    (tcp-set-active cid \"active\")  ; push mode: on-data fires per read\n    ;; or leave it activated and (tcp-receive cid max) to pull.\n  Drain firings with (poll-events).  See also: (help \"triggers\")")
     ((string=? topic "triggers")
-      "Inbound triggers — Theater calls back into this live session by invoking a\nhandler you DEFINE by name. Defining it is all it takes; firings buffer and are\nread with theater-repl read / follow / wait <id> (or (events-after N) here).\n\n  on-tick       (lambda (name) ...)   after (set-interval name ms)\n  on-spawn      (lambda (e) ...)      after (subscribe-spawns); e=(seq id name parent)\n  on-message    (lambda (e) ...)      after (msg-register); e=(bytes) 1-elt list: (bytes->string (car e))\n  on-request    (lambda (e) ...)      after (msg-register); e=(request-id bytes); its answer, a string or bytes,\n                                      is the requester's reply (anything else, or no handler: an error saying why)\n  on-connection (lambda (cid) ...)    after (tcp-listen ...)\n  on-data       (lambda (e) ...)      TCP active mode; e=(conn-id bytes) 2-elt list, use car/cdr\n  on-close      (lambda (e) ...)      TCP closed; e=(conn-id reason) 2-elt list, use car/cdr\n  on-actor-event (lambda (e) ...)     after (monitor id); e=(id event-type) 2-elt list, use car/cdr\n\nEach firing records (handler-name handler-result), or (handler-name event\nhandler-result) when the event was not handled (no handler, or it failed);\n(poll-events) returns those lists. (poll-events \"text\") returns one\n\"handler: result\" line per firing instead (event left out, a string result raw);\ntheater-repl read/follow print that, and read --full / follow --full print the\nlists. Scripts should parse --full: a raw result can span lines.\nBytes that are not UTF-8 show as \\xHH, in any result; in --full they read back as the byte.\n\nThe buffer keeps the newest 256 firings and drops older ones. After drops,\n(poll-events) puts the count first, (N firing ...), and the text form starts with\n\"(N earlier firings dropped)\". (event-buffer N) sets the limit (0 = keep none;\nhandlers still run) and returns the old one.\n\nReading never removes firings. Each has a seq (1, 2, 3, ...):\n  (events-after N [max] [\"text\"])  firings after seq N: (next lost (seq handler result) ...)\n  (event-read NAME [max] [\"text\"])  the same, after cursor NAME (new cursors start at 0)\n  (event-ack NAME SEQ)    NAME has handled up to SEQ (never moves back)\n  (event-cursors) (event-cursor NAME) (event-cursor-drop NAME) (event-head)\nlost counts firings after N that the limit dropped. Acknowledge NEXT once handled.\ntheater-repl read, follow and wait use cursors \"read\", \"follow\" and \"wait\";\n(poll-events) uses \"poll\", so none of them takes firings from another. Redefine any handler mid-stream to change behavior.  See also: (help \"tcp\")")
+      "Inbound triggers — Theater calls back into this live session by invoking a\nhandler you DEFINE by name. Defining it is all it takes; firings buffer and are\nread with theater-repl read / follow / wait <id> (or (events-after N) here).\n\n  on-tick       (lambda (name) ...)   after (set-interval name ms)\n  on-spawn      (lambda (e) ...)      after (subscribe-spawns); e=(seq id name parent)\n  on-message    (lambda (e) ...)      after (msg-register); e=(bytes) 1-elt list: (bytes->string (car e))\n  on-request    (lambda (e) ...)      after (msg-register); e=(request-id bytes); its answer, a string or bytes,\n                                      is the requester's reply (anything else, or no handler: an error saying why)\n  on-connection (lambda (cid) ...)    after (tcp-listen ...)\n  on-data       (lambda (e) ...)      TCP active mode; e=(conn-id bytes) 2-elt list, use car/cdr\n  on-close      (lambda (e) ...)      TCP closed; e=(conn-id reason) 2-elt list, use car/cdr\n  on-actor-event (lambda (e) ...)     after (monitor id); e=(id event-type) 2-elt list, use car/cdr\n\nEach firing records (handler-name handler-result), or (handler-name event\nhandler-result) when the event was not handled (no handler, or it failed);\n(poll-events) returns those lists. (poll-events \"text\") returns one\n\"handler: result\" line per firing instead (event left out, a string result raw);\ntheater-repl read/follow print that, and read --full / follow --full print the\nlists. Scripts should parse --full: a raw result can span lines.\nBytes that are not UTF-8 show as \\xHH, in any result; in --full they read back as the byte.\n\nThe buffer keeps the newest 256 firings and drops older ones. After drops,\n(poll-events) puts the count first, (N firing ...), and the text form starts with\n\"(N earlier firings dropped)\". (event-buffer N) sets the limit (0 = keep none;\nhandlers still run) and returns the old one. A handler that calls (event-skip)\nand doesn't fail isn't recorded, so a timer that found nothing wakes no reader.\n\nReading never removes firings. Each has a seq (1, 2, 3, ...):\n  (events-after N [max] [\"text\"])  firings after seq N: (next lost (seq handler result) ...)\n  (event-read NAME [max] [\"text\"])  the same, after cursor NAME (new cursors start at 0)\n  (event-ack NAME SEQ)    NAME has handled up to SEQ (never moves back)\n  (event-cursors) (event-cursor NAME) (event-cursor-drop NAME) (event-head)\nlost counts firings after N that the limit dropped. Acknowledge NEXT once handled.\ntheater-repl read, follow and wait use cursors \"read\", \"follow\" and \"wait\";\n(poll-events) uses \"poll\", so none of them takes firings from another. Redefine any handler mid-stream to change behavior.  See also: (help \"tcp\")")
     ((string=? topic "modules")
       "Modules — load a library with (require NAME \"path\") at top level.\n\n  (require greet \"lib/greet.wisp\")   ; read the file, bind greet's provides\n  (hi \"bob\")                          ; provided names come in UNQUALIFIED (not greet.hi)\n  (require greet)                     ; reuse an already-loaded greet\n  (reload greet)                      ; re-read lib/greet.wisp after editing it\n\nrequire loads a module once per session: requiring an already-loaded NAME does\nnot re-read the file. To pick up an edit, (reload NAME) re-reads the source NAME\nwas loaded from into a fresh module env and rebinds the copies in EVERY module of\nthis session that imported it. It returns the names the new version no longer\nprovides (now unbound; () if none); newly provided names need (require NAME)\nagain. Shallow: NAME's own requires are not reloaded.\n\nNAME's records, variants, globals, traits and instances are declared again.\nAn unchanged record or variant stays the same type, so values made before the\nreload still work; a changed one is a new type, and old values fail its checks.\nA mut global whose type is unchanged KEEPS its value across reload (a const\ntakes its new initializer); to reset one, (global.set $g value) after reload.\nIf the new source fails,\nnothing changes and reload returns the error. A value copied by hand, like\n(define f hi), is not an import and keeps the old code.\n\nIf a require fails (the file cannot be read or parsed, a form in it fails, or it\nprovides a name it does not define), nothing it loaded is kept, and the error\nnames the form that failed: cannot load module web: web.wisp: in (define x ...):\nunbound symbol: y. Fix the file and run the same (require NAME \"path\") again.\n\nA path starting \"./\" or \"../\" names a file next to the module that requires it\n(at top level, from the root), so a library's modules can require one another\nwherever it sits: (require store \"./store.wisp\"). It never climbs above the root.\n\nThe standard library is built into the daemon, whatever its filesystem root; a\nfile at the same path under the root shadows it:\n  (require list \"std/list.wisp\")     ; map filter fold reverse append nth member sort\n  (require str \"std/str.wisp\")       ; split join number->string u64->string string->number index-of index-of-sub ...\n  (require result \"std/result.wisp\") ; is-some is-none opt-or is-ok is-err res-or res-or-else err-or\nA session has one module per NAME, so requiring str after loading another str\nreuses the first.\n\nTwo modules that provide the same name clash, and the second require is an error\nthat binds nothing. Name what to bring in, in place of NAME:\n  (require (prefix-in s/ str) \"std/str.wisp\")        ; every name, as s/split, s/join ...\n  (require (only-in list map fold) \"std/list.wisp\")  ; just map and fold\n  (require (prefix-in l/ (only-in list sort)))       ; l/sort\nA record's constructor and accessors take the prefix; its name as a type or in a\nmatch pattern does not.\n\nA define-syntax macro is provided and required by name too, and the names it\nintroduces are its own module's. A macro applies only in the modules that declare\nor require it; the session's own don't apply inside a (module ...). After a\nreload, code already expanded keeps the old macro's expansion until its own\nmodule is reloaded.")
-    (else (string-append "no such help topic: " (string-append topic "\ntry (help), (help \"tcp\"), (help \"triggers\"), (help \"modules\")")))))
+    ((string=? topic "signatures") (string-append (host-signatures) (core-signatures)))
+    (else (help-name topic))))
+
+; (help "fs-read"): what a name is called with and gives back, and which module it is from
+; (signatures.wisp).
+(fn help-name ((name string)) string
+  (let (line (signature-of name))
+    (if (string-len line) line
+      (let (hint (name-hint name))
+        (if (string-len hint) (string-append name (string-append ": " hint))
+          (string-append "no such help topic: " (string-append name "\ntry (help), (help \"signatures\"), (help \"NAME\") for a name's signature, (help \"tcp\"), (help \"triggers\"), (help \"modules\")")))))))
 
 (fn apply-help ((args (list value))) value
   (if (i32.eq (list-len args) 0)
     (text (string-append "Wisp REPL — a live session that drives and observes Theater.\nDefinitions accumulate: (define x ...) / (define (f x) ...) persist.\n\n"
       (string-append "self/rpc:  (self) (log msg) (panic reason) (start-arg key) (describe id) (exports id) (implements id iface) (call id fn arg...)\n"
         (string-append "store:     (store-new) (store-put id text) (store-get id ref) (store-label id lbl ref)\n           (store-get-by-label id lbl) (store-list-labels id) (store-exists id ref) (store-size id) (store-put-at id lbl text)\n"
-          (string-append "runtime:   (spawn-actor manifest-path [wasm-bytes]) -> actor-id   (list-actors) (actor-status id) (actor-state id) (actor-manifest id)\n           (stop-actor id) (kill-actor id) (subscribe-spawns) (unsubscribe-spawns) (shutdown-runtime)\nsessions:  (sessions) -> typed list of (session-info id name actor age-secs), one per REPL session;\n           actor is the address msg-send takes. Read one: (match (list-get (sessions) 0) ((session-info id name actor age) actor))\n           (handler-types) -> the daemon's handler types, sorted: a spawner writes a [[handler]] block for each\n"
+          (string-append "runtime:   (spawn-actor manifest [wasm-bytes]) -> actor-id, manifest a path or \"inline:\" and its text   (list-actors) (actor-status id) (actor-state id) (actor-manifest id)\n           (stop-actor id) (kill-actor id) (subscribe-spawns) (unsubscribe-spawns) (shutdown-runtime)\nsessions:  (sessions) -> typed list of (session-info id name actor age-secs), one per REPL session;\n           actor is the address msg-send takes. Read one: (match (list-get (sessions) 0) ((session-info id name actor age) actor))\n           (handler-types) -> the daemon's handler types, sorted: a spawner writes a [[handler]] block for each\n"
             (string-append "messaging: (msg-register) (msg-send id text) (msg-request id text) (msg-list-requests)\n           (msg-respond req text) (msg-cancel req) (msg-open id text) (msg-send-channel cid text) (msg-close-channel cid)\n"
               (string-append "files:     (fs-read p) -> (ok bytes)   (fs-read-text p) -> (ok \"text\")   (fs-write p text) (fs-exists p) (fs-list p) (fs-meta p) (fs-append p text) (fs-delete p) (fs-mkdir p) (fs-rmdir p)\n           durable: (fs-write-durable p text) replaces p all-or-nothing, on disk when it returns   (fs-sync p) (fs-sync-dir p) (fs-rename from to)\n"
                 (string-append "http:      (http-get url) (http-req method url [headers [body]])  headers=((name value)...) body=string|bytes\n           -> (ok (http-response status headers body)); hosts are allowed by config.toml [http] allowed_hosts\nassembler: (wat-to-wasm wat-text)\ncrypto:    (sha256 string-or-bytes) -> 64 hex chars   (verify public-key-hex sig-hex text) -> true/false\n           (key-new name) (key-public name) -> (ok public-key-hex)   (key-list) -> (ok names)   (sign name text) -> (ok sig-hex); keys stay in the daemon, config.toml [keys] dir\n           (p256-key-new name) (p256-public name) -> (ok public-key-base64url)   (vapid-header name audience subject) -> (ok \"vapid t=..., k=...\")\n           (webpush-encrypt p256dh auth payload) -> (ok bytes)   RFC 8291 aes128gcm, for (http-req \"POST\" endpoint headers bytes)\n           (x25519-key-new name) (x25519-public name) -> (ok public-key-hex)   (seal public-key-hex text) -> (ok bytes)   (open name sealed) -> (ok bytes)\n           (scrypt-hash password) -> (ok \"scrypt$N$r$p$salt$hash\")   (scrypt-check password line) -> true/false\n           (random-bytes n) -> (ok bytes), n 1-1024   (hmac-sha1 key data) (hmac-sha256 key data) -> lowercase hex\n"
@@ -1855,12 +1919,12 @@
                       (string-append "podman:    (podman-run image name [env [cmd [mounts]]])  env=((K V)...) cmd=(a b...) mounts=((src tgt [ro])...)   (podman-stop name) (podman-rm name force) (podman-list)\n"
                         (string-append "lifecycle: (monitor id) (unmonitor id) (link id) (unlink id)   watch/fate-share another actor; monitor -> on-actor-event\nchain:     (chain-watch id) record actor id's event chain (newest 256, hashes + sizes, never payloads; stops when it stops)\n           (chain-head id) -> (chain-head hash count recording)   (chain-tail id n) -> latest n (chain-event hash parent event-type data-bytes)\n           (chain-verify id) -> (chain-check ok count kept dropped breaks from-root)   (chain-unwatch id); all (ok ...)/(err ...), full actor ids\n"
                         (string-append "core:      (define x v) (define (f a b) body ...) (lambda (a b) body ...) (let (x v) body ...) (let ((x v) (y w)) body ...) (begin a ...)   a body of several forms runs them in order and gives the last value\nnumbers:   (+ a b) (- a b) (* a b) (/ a b) (= a b) (< a b) (> a b) (<= a b) (>= a b)   s32 s64 f32 f64 u64 u32 u16 u8 (unsigned ones wrap)\n           both the same type (literals too: (/ (now) 1000u64))   casts: (s32 x) (s64 x) (f32 x) (f64 x) (u8 x) (u16 x) (u32 x) (u64 x)\n           a byte from (string->bytes s) is a u8: (+ (s32 b) 1), or (+ b (u8 1)) to stay a byte\nstrings:   (string-append s ...) any number, none gives \"\"   (string-len s) (string-ref s i) (string-index s byte-or-string [from]) -> position or -1   (substring s from to) (string=? a b) (bytes->string bs) (string->bytes s)\n           code points: (utf8-length s) (utf8-offset s k) (utf8-substring s from to)   (string->s32 s) -> (some n) or (none)   (hex? s) lowercase hex\ncontrol:   (if c then else) (cond (test body ...) ... (else body ...)) (and a ...) (or a ...) (not x)\n           and/or stop early and return the deciding value; false, 0 and () are false, all else true\n"
-                        (string-append "lists:     (list a ...) (car xs) (cdr xs) (length xs) (null? xs) (cons x quoted-xs)   errors: (error msg) aborts with msg\n           (list-len xs) (list-get xs i) (list-push xs x) take (list ...) and (list-new T) lists alike;\n           list-push returns the new list (use the result; do not count on xs changing)\n"
+                        (string-append "lists:     (list a ...) (car xs) (cdr xs) (length xs) (null? xs) (cons x quoted-xs)   errors: (error msg) aborts with msg, (error-text e) an (err e) as text\n           (list-len xs) (list-get xs i) (list-push xs x) take (list ...) and (list-new T) lists alike;\n           list-push returns the new list (use the result; do not count on xs changing)\n"
                         (string-append "vectors:   (vector a ...) (make-vector n fill) (list->vector xs) (vector-ref v i) (vector-set! v i x) (vector-push! v x) (vector-pop! v) (vector-length v) (vector->list v) (vector-copy v)\nmaps:      (hash-map k v ...) (map-get m k) -> (some v)/(none) (map-has? m k) (map-set! m k v) (map-delete! m k) (map-count m) (map-keys m) (map-values m) (map->list m) (map-copy m)\n           vectors and maps change in place and are shared (! verbs); keys: integers, strings, symbols, bytes, bools, lists of these   (equal? a b) compares structure\n"
-                        (string-append "triggers:  define on-tick/on-spawn/on-message/on-request/on-connection/on-data/on-close/on-actor-event; (events-after N) (event-read cursor) (event-ack cursor seq) (poll-events)   (event-buffer N) keep N (256)   see (help \"triggers\")\n"
-                        (string-append "session:   (handles) open timers/listeners/connections/processes/channels as (kind id)   (memory-stats) heap bytes + table sizes   (step-limit [N]) steps per evaluation or handler call (default 1000000, at most 20000000), from the next one\n"
+                        (string-append "triggers:  define on-tick/on-spawn/on-message/on-request/on-connection/on-data/on-close/on-actor-event; (events-after N) (event-read cursor) (event-ack cursor seq) (poll-events)   (event-buffer N) keep N (256)   (event-skip) don't record this firing   see (help \"triggers\")\n"
+                        (string-append "session:   (handles) open timers/listeners/connections/processes/channels as (kind id)   (modules) loaded, as (name source)   (memory-stats) heap bytes + table sizes   (step-limit [N]) steps per evaluation or handler call (default and most 20000000), from the next one\n"
                         (string-append "modules:   (require NAME \"path\") load once, bind provides unqualified   (reload NAME) re-read an edited module   see (help \"modules\")\n"
-                          "topics:    (help \"tcp\")   (help \"triggers\")   (help \"modules\")")))))))))))))))))))
+                          "topics:    (help \"tcp\")   (help \"triggers\")   (help \"modules\")\nnames:     (help \"fs-read\") a name's argument and result types and its module; your own names too   (help \"signatures\") all of them")))))))))))))))))))
     (if (string-arg? (list-get args 0))
       (text (help-topic (as-string (list-get args 0))))
       (failure "help expects an optional topic string"))))
@@ -1974,6 +2038,8 @@
     ((string=? name "event-buffer") (apply-event-buffer args))
     ((string=? name "step-limit") (apply-step-limit args))
     ((string=? name "handles") (apply-handles args))
+    ((string=? name "modules") (apply-modules args))
+    ((string=? name "event-skip") (apply-event-skip args))
     ((string=? name "memory-stats") (apply-memory-stats args))
     ((string=? name "help") (apply-help args))
     ((string=? name "tcp-connect") (apply-tcp-connect args))

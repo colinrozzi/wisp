@@ -741,9 +741,7 @@
             (i32.and (string=? (named-type.name nt) name) (names-match (named-type.schema nt) names 0)))
         (named-type.id nt)
         (find-record name names (i32.sub index 1))))))
-; Reuse or register (name+shape identity); return the type id. A newly registered
-; arriving record also publishes field accessors (type.field), so host-returned
-; records can be read in code, not just printed.
+; Reuse or register (name+shape identity); return the type id.
 (fn register-record ((name string) (names (list value)) (values (list value))) s32
   (let (existing (find-record name names (i32.sub (list-len (global.get $types)) (i32.const 1))))
     (if (i32.ge_s existing 0) existing
@@ -751,8 +749,19 @@
         (let (schema (build-schema names values 0 (list-new value)))
           (begin
             (global.set $types (list-push (global.get $types) (named-type name id 0 schema)))
-            (record-registered name id schema)
             id))))))
+; An unsigned number arrives as an s32 (unmarshal-node). In a record whose declaration says
+; the field is a u32 or a u16, it is one.
+(fn declared-values ((schema (list value)) (values (list value)) (i s32) (out (list value))) (list value)
+  (if (i32.ge_s i (list-len values)) out
+    (declared-values schema values (i32.add i (i32.const 1))
+      (list-push out
+        (value-case (list-get values i)
+          ((integer n)
+            (let (ty (symbol-name (field-type (list-get schema i))))
+              (if (string=? ty "u32") (u32-value n)
+                (if (string=? ty "u16") (u16-value n) (list-get values i)))))
+          (else (list-get values i)))))))
 
 ; Record node (0x09): [name][field_count][field-names][child-indices].
 ; Nothing is registered from bytes that failed a check.
@@ -764,7 +773,11 @@
           (let (names (read-field-names names-start fcount 0 (list-new value)))
             (let (values (unmarshal-children (skip-field-names names-start fcount 0) fcount 0 (list-new value)))
               (if (global.get $dec-bad) (nil)
-                (aggregate name (register-record name names values) name values)))))))))
+                (let (id (register-record name names values))
+                  (begin
+                    (record-arrived id)
+                    (aggregate name id name
+                      (declared-values (named-type.schema (list-get (global.get $types) id)) values 0 (list-new value)))))))))))))
 
 ; ---------------------------------------------------------------------------
 ; Variants. A *sum* value reveals only its active case, so a single value can

@@ -106,7 +106,8 @@
             (switch-module (symbol-name (list-get items 1)))
             (forget-contracts (symbol-name (list-get items 1)))
             (let (body (eval-program (declaration-tail items) (i32.add depth 1) 1))
-              (let (result (if (failed? body) body (module-problem (symbol-name (list-get items 1)))))
+              (let (result (if (failed? body) body
+                             (begin (provide-accessors (global.get $current-exports) 0) (module-problem (symbol-name (list-get items 1))))))
                 (begin
                   (switch-module previous)
                   (if (failed? result) result (nil)))))))
@@ -127,7 +128,7 @@
         (begin (redeclare-macro form) (eval-forms forms (i32.add index 1) depth named last))
         (let (expanded (expand-top-form form))
           (let (v (if (failed? expanded) expanded (eval expanded (list-new binding) depth 1)))
-            (if (failed? v) (if named (failure-in form v) v)
+            (if (failed? v) (begin (global.set $failure-form index) (if named (failure-in form v) v))
               (eval-forms forms (i32.add index 1) depth named v))))))))
 (fn failure-in ((form value) (v value)) value
   (failure (string-append "in " (string-append (form-summary form) (string-append ": " (failure-message v))))))
@@ -188,6 +189,27 @@
                 (list-push (global.get $current-exports) name)))
             (add-exports items (i32.add index 1)))))
       (failure "provide expects symbols or (contract-out ...)")))))
+
+; Providing a record provides its accessors: NAME bound to a record's constructor brings the
+; NAME.field names the module has, declared or required with it. Done at the module's end,
+; as a provide usually comes before the record.
+(fn provide-accessors ((exports (list string)) (index s32)) s32
+  (if (i32.ge_s index (list-len exports)) 0
+    (let (name (list-get exports index))
+      (begin
+        (value-case (lookup-local name (global.get $bindings) (i32.sub (list-len (global.get $bindings)) 1))
+          ((constructor type-name id case-name types)
+            (let (t (list-get (global.get $types) id))
+              (if (named-type.variant? t) 0 (provide-fields name (named-type.schema t) 0))))
+          (else 0))
+        (provide-accessors exports (i32.add index 1))))))
+(fn provide-fields ((name string) (fields (list value)) (index s32)) s32
+  (if (i32.ge_s index (list-len fields)) 0
+    (let (accessor (string-append name (string-append "." (field-name (list-get fields index)))))
+      (begin
+        (if (i32.or (unbound-in? accessor (global.get $bindings)) (name-member? (global.get $current-exports) 0 accessor)) 0
+          (begin (global.set $current-exports (list-push (global.get $current-exports) accessor)) 0))
+        (provide-fields name fields (i32.add index 1))))))
 
 (fn eval-provide ((items (list value)) (top s32)) value
   (if (i32.eq top 0) (failure "provide is only supported at top level")
