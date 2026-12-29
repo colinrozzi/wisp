@@ -97,6 +97,18 @@ isolation and determinism.
 
 *Decided 2026-12-25 (tickets t-db319c, t-165dd3).*
 
+## A contract is checked by code, not by a back-end
+
+A contract becomes ordinary typed code before either back-end sees the program. Written
+once, it can't come to mean one thing in `granite eval` and another in compiled code.
+
+**So:** a new kind of check goes in `contract_checks.rs`. Checking must not change what a
+program can do: a loop stays a loop, so an `ensures` is checked where a recursion is entered
+and not at every step.
+
+*Decided in building, ticket t-56159e
+([docs/proposals/VERIFICATION.md](docs/proposals/VERIFICATION.md) §2.5).*
+
 ## A trapped actor never runs again
 
 This is Theater's rule ([Theater's PRINCIPLES.md](https://github.com/colinrozzi/theater/blob/main/PRINCIPLES.md)):

@@ -280,7 +280,7 @@ thread_local! {
 }
 
 /// Whether `e` mentions the name `name` (ignoring shadowing: a conservative yes).
-fn mentions(e: &Expr, name: &str) -> bool {
+pub(crate) fn mentions(e: &Expr, name: &str) -> bool {
     match e {
         Expr::Var(n) | Expr::BorrowCap { name: n } => n == name,
         _ => expr_children(e).into_iter().any(|c| mentions(c, name)),

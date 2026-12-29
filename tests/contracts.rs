@@ -1,10 +1,8 @@
 // `requires` and `ensures` on Granite functions (docs/proposals/VERIFICATION.md §2): they
-// are parsed and type-checked, and refused when they would have an effect. Nothing checks
-// them at run time yet.
+// are parsed and type-checked, and refused when they would have an effect. Checking them at
+// run time is contracts_runtime.rs.
 
-use granite::compiler::{
-    self, EmitOptions, NullHost, Outcome, ReplSession, eval_source_entry_with_host,
-};
+use granite::compiler::{self, EmitOptions, NullHost, Outcome, ReplSession};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -425,22 +423,6 @@ fn the_design_notes_example_type_checks() {
                (ok ticket string (after t e))
                (err ticket string "only its reporter and its assignee may do that"))))"#,
     );
-}
-
-/// Both back-ends run the function as if the contract weren't there, even one that is false:
-/// checking it is the next step (plan item 6).
-#[test]
-fn a_contract_does_not_change_the_program() {
-    let with = |contract: &str| {
-        format!(
-            "(export (fn g ((n s32)) s32 {contract} (i32.add n 1))) (export (fn f () s32 (g 1)))"
-        )
-    };
-    let contract = "(requires (< n 0)) (ensures (r) (== r n))";
-    let wasm = |source: &str| std::fs::read(compile(source).unwrap()).unwrap();
-    assert_eq!(wasm(&with(contract)), wasm(&with("")));
-    let value = eval_source_entry_with_host(&with(contract), Path::new("."), "f", &mut NullHost);
-    assert_eq!(value.unwrap().to_string(), "2");
 }
 
 #[test]

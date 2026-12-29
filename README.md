@@ -109,9 +109,9 @@ Granite supports:
   globals, and function imports/exports.
 - `defmacro`, hygienic `syntax-rules`, and procedural `syntax-case` macros.
 - Traits, instances, generic specialization, and derived record equality.
-- Contracts on functions, `(requires ...)` and `(ensures (r) ...)`: parsed and
-  type-checked, but not checked at run time or proved yet
-  ([the plan](docs/proposals/VERIFICATION.md)).
+- Contracts on functions, `(requires ...)` and `(ensures (r) ...)`, checked at run time
+  but not proved yet ([the plan](docs/proposals/VERIFICATION.md)). See
+  [Contracts](#contracts).
 - `(include "relative/path.wisp")` for source inclusion. The numeric standard
   library in `std/num.wisp` supplies operators such as `+` through traits.
 
@@ -167,6 +167,25 @@ get the Rust compiler's new features
 - `std/num.wisp` has `+ - * / < > =`, `zero` and `one` for `s32`, `s64`, `f32` and
   `f64`. `std/unsigned.wisp` includes it and adds the unsigned types, which wrap at
   their own width, and `=` for `bool`.
+
+### Contracts
+
+```lisp
+(fn half ((n s32)) s32
+  (requires (> n 0))
+  (ensures (r) (== (* 2 r) n))
+  (i32.div_s n 2))
+```
+
+A call that breaks one stops: `granite eval` reports an error, and compiled code traps in
+a function named after the clause, which any wasm backtrace shows:
+
+```
+contract failed: requires (> n 0) of 'half', at prog.wisp:2:13
+```
+
+`--contracts`, on `compile` and `eval`, says which are checked: `off`, `requires` (the
+default) or `all`, which adds `ensures`. `GRANITE_CONTRACTS` overrides it.
 
 ## Memory
 

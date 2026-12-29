@@ -9,6 +9,7 @@
 //! as unsupported here; they belong to the REPL-migration step, not pure eval.
 
 use super::*;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
@@ -185,9 +186,39 @@ pub fn eval_source_entry_with_host(
     entry: &str,
     host: &mut dyn Host,
 ) -> Result<Value> {
-    let ctx = CompileContext::new(src.to_string(), "<eval>".to_string());
+    eval_source_with_options(src, base_dir, entry, &EvalOptions::default(), host)
+}
+
+/// How to evaluate a source.
+#[derive(Debug, Clone)]
+pub struct EvalOptions {
+    /// The file it is from, for messages.
+    pub file: String,
+    /// Which contracts are checked, as in `EmitOptions`.
+    pub contracts: Contracts,
+}
+
+impl Default for EvalOptions {
+    fn default() -> Self {
+        EvalOptions {
+            file: "<eval>".to_string(),
+            contracts: Contracts::default(),
+        }
+    }
+}
+
+/// `eval_source_entry_with_host`, with options.
+pub fn eval_source_with_options(
+    src: &str,
+    base_dir: &Path,
+    entry: &str,
+    options: &EvalOptions,
+    host: &mut dyn Host,
+) -> Result<Value> {
+    let ctx = CompileContext::new(src.to_string(), options.file.clone());
     let mut visited = HashSet::new();
-    let (prog, _sigs) = analyze(src, base_dir, &mut visited, &ctx)?;
+    let (mut prog, mut signatures) = analyze(src, base_dir, &mut visited, &ctx)?;
+    add_contract_checks(&mut prog, &mut signatures, options.contracts)?;
     eval_program(&prog, entry, host)
 }
 
@@ -300,15 +331,16 @@ pub(crate) fn eval_repl_sexpr(
         world_config: None,
         data_segments: vec![],
     };
-    let full_signatures = collect_signatures(&prog)?;
+    let mut full_signatures = collect_signatures(&prog)?;
     type_check(&prog, &full_signatures, &ctx)?;
     prog.strip_locations();
+    add_contract_checks(&mut prog, &mut full_signatures, Contracts::default())?;
     Ok((eval_program(&prog, "eval", host)?, return_type))
 }
 
 type Env = HashMap<String, Value>;
 
-fn eval_expr(ctx: &EvalCtx, expr: &Expr, env: &Env) -> Result<Value> {
+fn eval_expr<'a>(ctx: &EvalCtx<'a>, expr: &'a Expr, env: &Env) -> Result<Value> {
     {
         let mut d = ctx.depth.borrow_mut();
         *d += 1;
@@ -321,8 +353,99 @@ fn eval_expr(ctx: &EvalCtx, expr: &Expr, env: &Env) -> Result<Value> {
     result
 }
 
-fn eval_inner(ctx: &EvalCtx, expr: &Expr, env: &Env) -> Result<Value> {
+/// Evaluate `expr`. What is in tail position is evaluated by going round again, not deeper,
+/// so a loop runs in constant stack, as it does compiled.
+fn eval_inner<'a>(ctx: &EvalCtx<'a>, expr: &'a Expr, env: &Env) -> Result<Value> {
+    let mut expr = expr;
+    let mut env = Cow::Borrowed(env);
+    loop {
+        match eval_step(ctx, expr, env)? {
+            Step::Done(value) => return Ok(value),
+            Step::Tail(next, next_env) => (expr, env) = (next, next_env),
+        }
+    }
+}
+
+enum Step<'a, 'e> {
+    Done(Value),
+    /// The value is this expression's, here.
+    Tail(&'a Expr, Cow<'e, Env>),
+}
+
+fn eval_step<'a, 'e>(ctx: &EvalCtx<'a>, expr: &'a Expr, env: Cow<'e, Env>) -> Result<Step<'a, 'e>> {
     match expr {
+        Expr::Let {
+            name, value, body, ..
+        } => {
+            let v = eval_expr(ctx, value, &env)?;
+            let mut inner = env.into_owned();
+            inner.insert(name.clone(), v);
+            Ok(Step::Tail(body, Cow::Owned(inner)))
+        }
+        Expr::Begin { exprs } => {
+            let Some((last, first)) = exprs.split_last() else {
+                return Ok(Step::Done(Value::Unit));
+            };
+            for e in first {
+                eval_expr(ctx, e, &env)?;
+            }
+            Ok(Step::Tail(last, env))
+        }
+        Expr::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            let holds = as_int(&eval_expr(ctx, cond, &env)?)? != 0;
+            let next = if holds { then_branch } else { else_branch };
+            Ok(Step::Tail(next, env))
+        }
+        Expr::Match { expr, cases } => {
+            let scrut = eval_expr(ctx, expr, &env)?;
+            let (arm, payload) = matching_arm(scrut, cases)?;
+            let mut inner = env.into_owned();
+            inner.extend(arm.bindings.iter().cloned().zip(payload));
+            Ok(Step::Tail(&arm.body, Cow::Owned(inner)))
+        }
+        // Capabilities are static witnesses at runtime: an i32 that carries no data.
+        Expr::WithCap { name, body, .. } => {
+            let mut inner = env.into_owned();
+            inner.insert(name.clone(), Value::Int(0));
+            Ok(Step::Tail(body, Cow::Owned(inner)))
+        }
+        Expr::Call { name, args } if ctx.funcs.contains_key(name.as_str()) => {
+            let func = ctx.funcs[name.as_str()];
+            let argv = eval_args(ctx, args, &env)?;
+            let params = func.params.iter().map(|p| p.name.clone());
+            Ok(Step::Tail(
+                &func.body,
+                Cow::Owned(params.zip(argv).collect()),
+            ))
+        }
+        _ => eval_value(ctx, expr, &env).map(Step::Done),
+    }
+}
+
+/// Evaluate an expression with nothing in tail position.
+fn eval_value<'a>(ctx: &EvalCtx<'a>, expr: &'a Expr, env: &Env) -> Result<Value> {
+    match expr {
+        Expr::Let { .. }
+        | Expr::Begin { .. }
+        | Expr::If { .. }
+        | Expr::Match { .. }
+        | Expr::WithCap { .. } => unreachable!("eval_step's"),
+        Expr::Internal { op, args } => {
+            let arg = args.first().map(|e| eval_expr(ctx, e, env)).transpose()?;
+            match (op, arg) {
+                (Internal::Fail(message), _) => bail!("{message}"),
+                (Internal::TupleField(i), Some(Value::Tuple(mut fields))) if *i < fields.len() => {
+                    Ok(fields.swap_remove(*i))
+                }
+                (Internal::Retype(_), Some(value)) => Ok(value),
+                (Internal::Unit, _) => Ok(Value::Unit),
+                (op, arg) => bail!("eval: {op:?} of {arg:?}"),
+            }
+        }
         Expr::Contract { .. } => contract_only(),
         Expr::At { .. } => unreachable!("strip_locations ran before eval"),
         Expr::Int { value, ty } => Ok(Value::from_int(*value, ty)),
@@ -336,41 +459,9 @@ fn eval_inner(ctx: &EvalCtx, expr: &Expr, env: &Env) -> Result<Value> {
             let v = eval_expr(ctx, expr, env)?;
             Ok(coerce(v, ty))
         }
-        Expr::Let {
-            name, value, body, ..
-        } => {
-            let v = eval_expr(ctx, value, env)?;
-            let mut inner = env.clone();
-            inner.insert(name.clone(), v);
-            eval_expr(ctx, body, &inner)
-        }
-        Expr::Begin { exprs } => {
-            let mut last = Value::Unit;
-            for e in exprs {
-                last = eval_expr(ctx, e, env)?;
-            }
-            Ok(last)
-        }
-        Expr::If {
-            cond,
-            then_branch,
-            else_branch,
-        } => {
-            if as_int(&eval_expr(ctx, cond, env)?)? != 0 {
-                eval_expr(ctx, then_branch, env)
-            } else {
-                eval_expr(ctx, else_branch, env)
-            }
-        }
         Expr::Call { name, args } => {
             let argv = eval_args(ctx, args, env)?;
-            if let Some(func) = ctx.funcs.get(name.as_str()) {
-                let mut call_env = Env::new();
-                for (param, v) in func.params.iter().zip(argv) {
-                    call_env.insert(param.name.clone(), v);
-                }
-                eval_expr(ctx, &func.body, &call_env)
-            } else if let Some(import) = ctx.imports.get(name.as_str()) {
+            if let Some(import) = ctx.imports.get(name.as_str()) {
                 // A call to an imported function is a host call — dispatch to the host.
                 let v = ctx
                     .host
@@ -439,10 +530,6 @@ fn eval_inner(ctx: &EvalCtx, expr: &Expr, env: &Env) -> Result<Value> {
             case: case_name.clone(),
             payload: eval_args(ctx, payload, env)?,
         }),
-        Expr::Match { expr, cases } => {
-            let scrut = eval_expr(ctx, expr, env)?;
-            eval_match(ctx, &scrut, cases, env)
-        }
         Expr::Some { value, .. } => Ok(Value::Opt(Some(Box::new(eval_expr(ctx, value, env)?)))),
         Expr::None { .. } => Ok(Value::Opt(None)),
         Expr::Ok { value, .. } => Ok(Value::Res(Ok(Box::new(eval_expr(ctx, value, env)?)))),
@@ -503,12 +590,6 @@ fn eval_inner(ctx: &EvalCtx, expr: &Expr, env: &Env) -> Result<Value> {
             Ok(Value::Int((a == b) as i64))
         }
         Expr::TupleConstruct { values } => Ok(Value::Tuple(eval_args(ctx, values, env)?)),
-        // Capabilities are static witnesses at runtime: an i32 that carries no data.
-        Expr::WithCap { name, body, .. } => {
-            let mut inner = env.clone();
-            inner.insert(name.clone(), Value::Int(0));
-            eval_expr(ctx, body, &inner)
-        }
         Expr::ReleaseCap { value } => {
             eval_expr(ctx, value, env)?;
             Ok(Value::Int(0))
@@ -539,18 +620,18 @@ fn eval_inner(ctx: &EvalCtx, expr: &Expr, env: &Env) -> Result<Value> {
     }
 }
 
-fn eval_args(ctx: &EvalCtx, args: &[Expr], env: &Env) -> Result<Vec<Value>> {
+fn eval_args<'a>(ctx: &EvalCtx<'a>, args: &'a [Expr], env: &Env) -> Result<Vec<Value>> {
     args.iter().map(|a| eval_expr(ctx, a, env)).collect()
 }
 
-fn eval_match(ctx: &EvalCtx, scrut: &Value, cases: &[MatchArm], env: &Env) -> Result<Value> {
-    // The scrutinee's case name, and the payload values to bind.
-    let (case, payload): (String, Vec<Value>) = match scrut {
-        Value::Variant { case, payload } => (case.clone(), payload.clone()),
-        Value::Opt(Some(v)) => ("some".to_string(), vec![(**v).clone()]),
+/// The arm that matches `scrut`, and the payload values it binds.
+fn matching_arm(scrut: Value, cases: &[MatchArm]) -> Result<(&MatchArm, Vec<Value>)> {
+    let (case, payload) = match scrut {
+        Value::Variant { case, payload } => (case, payload),
+        Value::Opt(Some(v)) => ("some".to_string(), vec![*v]),
         Value::Opt(None) => ("none".to_string(), vec![]),
-        Value::Res(Ok(v)) => ("ok".to_string(), vec![(**v).clone()]),
-        Value::Res(Err(v)) => ("err".to_string(), vec![(**v).clone()]),
+        Value::Res(Ok(v)) => ("ok".to_string(), vec![*v]),
+        Value::Res(Err(v)) => ("err".to_string(), vec![*v]),
         other => bail!("eval: match on non-variant value {:?}", other),
     };
     // First an exact case arm, else a `_` wildcard arm.
@@ -559,11 +640,7 @@ fn eval_match(ctx: &EvalCtx, scrut: &Value, cases: &[MatchArm], env: &Env) -> Re
         .find(|a| a.case_name == case)
         .or_else(|| cases.iter().find(|a| a.case_name == "_"))
         .ok_or_else(|| anyhow!("eval: no match arm for case '{}'", case))?;
-    let mut inner = env.clone();
-    for (binding, v) in arm.bindings.iter().zip(payload) {
-        inner.insert(binding.clone(), v);
-    }
-    eval_expr(ctx, &arm.body, &inner)
+    Ok((arm, payload))
 }
 
 fn as_int(v: &Value) -> Result<i64> {

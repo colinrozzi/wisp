@@ -2,8 +2,8 @@ use super::*;
 
 // Contracts on functions: `(requires c ...)` and `(ensures (r) c ...)`, between the return
 // type and the body (docs/proposals/VERIFICATION.md §2). This file is what is particular to
-// them: their operators, parsing them, their types and the purity check. Nothing checks a
-// contract at run time or proves it yet; the back-ends don't look at them.
+// them: their operators, parsing them, their types and the purity check. contract_checks.rs
+// checks them at run time, by writing them into the program as code; nothing proves one yet.
 //
 // The conditions are ordinary expressions plus `ContractOp`'s forms. Those are read only
 // inside a contract (`CompileContext::within_contract`), where they come before any function,
@@ -11,17 +11,28 @@ use super::*;
 //
 // Not to be confused with wisp_contract.rs, a Wisp module's contract-out.
 
-/// The contract of a function. Its conditions keep their locations (`Expr::At`), which
-/// `Program::strip_locations` takes off function bodies: whoever checks or proves one
-/// names its place.
+/// The contract of a function.
 #[derive(Debug, Clone, Default)]
 pub struct Contract {
     /// What the caller must make true.
-    pub requires: Vec<Expr>,
+    pub requires: Vec<Condition>,
     /// The name `ensures` gives the result.
     pub result: Option<String>,
     /// What holds on return, over the parameters and the result.
-    pub ensures: Vec<Expr>,
+    pub ensures: Vec<Condition>,
+}
+
+/// One condition of a clause.
+#[derive(Debug, Clone)]
+pub struct Condition {
+    /// Keeps its locations (`Expr::At`), which `Program::strip_locations` takes off
+    /// function bodies.
+    pub expr: Expr,
+    /// As written, on one line, for a failure to name it by.
+    pub text: String,
+    /// Where: `file:line:column`, the file without its folders, so that a build doesn't
+    /// depend on where it was made.
+    pub place: String,
 }
 
 /// An operator that only contracts have (`Expr::Contract`).
@@ -114,7 +125,7 @@ impl ContractOp {
 }
 
 /// For a back-end's matches: `Type::Int` and `Expr::Contract` are only in contracts, which
-/// it doesn't compile.
+/// are code by then.
 pub(crate) fn contract_only() -> ! {
     unreachable!("a contract's int or operator outside a contract")
 }
@@ -202,7 +213,11 @@ pub(crate) fn parse_contract(
         let conditions = ctx.within_contract(|| {
             conditions
                 .iter()
-                .map(|c| parse_expr(c, &vars, functions, records, variants, ctx))
+                .map(|c| {
+                    let (text, place) = ctx.quote(c, span);
+                    let expr = parse_expr(c, &vars, functions, records, variants, ctx)?;
+                    Ok(Condition { expr, text, place })
+                })
                 .collect::<Result<Vec<_>>>()
         })?;
         if ensures {
@@ -212,6 +227,106 @@ pub(crate) fn parse_contract(
         }
     }
     Ok(contract)
+}
+
+/// The longest text of a condition a failure shows.
+const LONGEST_TEXT: usize = 200;
+
+impl CompileContext {
+    /// `condition`'s text on one line and its place. One written by a macro has no text of
+    /// its own in the source: it is shown expanded, at its `clause`.
+    fn quote(&self, condition: &SExpr, clause: &Span) -> (String, String) {
+        let source = self.source_text(condition);
+        let span = match &source {
+            Some(_) => condition.span(),
+            None => clause,
+        };
+        let mut text = source.unwrap_or_else(|| show(condition));
+        if let Some((end, _)) = text.char_indices().nth(LONGEST_TEXT) {
+            text.truncate(end);
+            text.push_str("...");
+        }
+        let path = &self.sources.borrow()[span.source].1;
+        let file = Path::new(path).file_name();
+        let file = file.map_or_else(|| path.clone(), |f| f.to_string_lossy().into_owned());
+        (text, format!("{file}:{}:{}", span.line, span.column))
+    }
+
+    /// The source `e` was read from, without its comments and line breaks. None if it isn't
+    /// all in one place: a macro's template, with its unquotes.
+    fn source_text(&self, e: &SExpr) -> Option<String> {
+        let span = e.span();
+        let sources = self.sources.borrow();
+        let mut lines = sources[span.source].0.lines();
+        let first = lines.nth(span.line.checked_sub(1)?)?;
+        let start = first.char_indices().nth(span.column.checked_sub(1)?)?.0;
+        let first = &first[start..];
+        if !matches!(e, SExpr::List(..)) {
+            return Some(first.chars().take(span.length).collect());
+        }
+        let mut text = String::new();
+        let (mut depth, mut in_string) = (0, false);
+        for line in std::iter::once(first).chain(lines) {
+            let mut chars = line.chars();
+            while let Some(c) = chars.next() {
+                if in_string {
+                    text.push(c);
+                    match c {
+                        '\\' => text.extend(chars.next()),
+                        '"' => in_string = false,
+                        _ => {}
+                    }
+                    continue;
+                }
+                match c {
+                    ';' => break,
+                    '`' | ',' => return None,
+                    c if c.is_whitespace() => {
+                        if !text.ends_with(' ') {
+                            text.push(' ');
+                        }
+                        continue;
+                    }
+                    '"' => in_string = true,
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+                text.push(c);
+                if depth == 0 {
+                    return (c == ')').then_some(text);
+                }
+            }
+            if in_string {
+                text.push_str("\\n");
+            } else if !text.ends_with(' ') {
+                text.push(' ');
+            }
+        }
+        None
+    }
+}
+
+/// An S-expression as text.
+fn show(e: &SExpr) -> String {
+    let quoted = |mark: &str, e: &SExpr| format!("{mark}{}", show(e));
+    match e {
+        SExpr::Sym(name, _) => name.clone(),
+        SExpr::Int { value, .. } => value.to_string(),
+        SExpr::Float { value, .. } => value.to_string(),
+        SExpr::Str(s, _) => format!("{s:?}"),
+        SExpr::List(items, _) => {
+            let items: Vec<String> = items.iter().map(show).collect();
+            format!("({})", items.join(" "))
+        }
+        SExpr::Quasiquote(e, _) => quoted("`", e),
+        SExpr::Unquote(e, _) => quoted(",", e),
+        SExpr::UnquoteSplice(e, _) => quoted(",@", e),
+        SExpr::SyntaxQuote(e, _) => quoted("#'", e),
+        SExpr::Quasisyntax(e, _) => quoted("#`", e),
+        SExpr::Unsyntax(e, _) => quoted("#,", e),
+        SExpr::UnsyntaxSplice(e, _) => quoted("#,@", e),
+    }
 }
 
 fn malformed_ensures(span: &Span, ctx: &CompileContext) -> anyhow::Error {
@@ -431,13 +546,13 @@ pub(crate) fn check_contract(func: &Function, prog: &Program, check: &CheckIn) -
 
 fn check_conditions(
     clause: &str,
-    conditions: &[Expr],
+    conditions: &[Condition],
     func: &Function,
     prog: &Program,
     env: &HashMap<String, Type>,
     check: &CheckIn,
 ) -> Result<()> {
-    for condition in conditions {
+    for condition in conditions.iter().map(|c| &c.expr) {
         let ty = check(condition, env)?;
         if !is_condition(&ty) {
             bail_at!(
