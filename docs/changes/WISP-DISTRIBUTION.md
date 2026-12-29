@@ -79,7 +79,7 @@ In `wisp/interpreter/modules.wisp`:
 
 - `read-source-from-path` reads `SOURCE` through the filesystem capability
   (`raw-invoke "theater:simple/filesystem" "read-file"`), decoding the returned
-  `(result (list u8) filesystem-error)` — bytes→string on `ok`, a "cannot read source"
+  `result<list<u8> filesystem-error>` — bytes→string on `ok`, a "cannot read source"
   failure on `err`. **Deny the capability and this read fails**, so loading inherits the
   sandbox.
 - `load-module-source` evaluates the file's forms at top level; a well-formed file
@@ -195,7 +195,7 @@ against a locally-built daemon (v0.1.8+config). This only affects `serve`/`repl`
 commands talk to an already-running daemon.
 
 **Brick 2 (done):** `SOURCE` as an `http`/`https` URL fetches via `http-client`
-(`read-source-from-url`), decoding the `http-response` body (`option (list u8)`) to a
+(`read-source-from-url`), decoding the `http-response` body (`option<list<u8>>`) to a
 string and evaluating it — in memory, no write-back. The locator's form selects the
 capability (`url-source?`: a leading `http`), so a library can be shared simply as a
 URL. Tested in the engine suite: `(require netmod "https://…")` fetches over a mocked

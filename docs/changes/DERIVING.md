@@ -18,7 +18,7 @@ inspect a record's fields (or, later, a variant's cases) and generate a trait in
 (record point (x s32) (y s32))
 (derive Eq point)
 ; generates, by reading point's fields:
-; (instance (Eq point)
+; (instance Eq<point>
 ;   (fn = ((a : point) (b : point)) : s32
 ;     (i32.and (i32.eq (point.x a) (point.x b))
 ;              (i32.eq (point.y a) (point.y b)))))
@@ -74,5 +74,5 @@ of unknown traits and non-record types).
   makes deriving compose through nested records.
 - **`Eq` only** — `Ord`, `Show` (needs a string builder), `Default`/`Zero`,
   `Convert` follow the same per-trait-generator pattern.
-- **`derive` requires the trait to be declared** (e.g. `(trait (Eq T) ...)`, as in
+- **`derive` requires the trait to be declared** (e.g. `(trait Eq<T> ...)`, as in
   `std/num.wisp`).

@@ -42,9 +42,9 @@ Return-type dispatch means the implementation is chosen by the type the context 
 because the type parameter appears only in the **return**, not in the arguments.
 
 ```lisp
-(trait (Zero T) (fn zero () : T))
-(instance (Zero s32) (fn zero () : s32 (i32.const 0)))
-(instance (Zero f64) (fn zero () : f64 (f64.const 0.0)))
+(trait Zero<T> (fn zero () : T))
+(instance Zero<s32> (fn zero () : s32 (i32.const 0)))
+(instance Zero<f64> (fn zero () : f64 (f64.const 0.0)))
 ```
 
 `(zero)` has no arguments, so bottom-up inference cannot decide which instance to use.
@@ -55,8 +55,8 @@ The expected type must flow *down* into the call.
 1. **Typed constants** — `zero`, `one`, `empty`, `default`, `min`, `max`.
 2. **Generic algorithms that need a starting value** — the big one:
    ```lisp
-   (fn sum ((xs : (list T))) : T
-     (where (Add T) (Zero T))
+   (fn sum<T> ((xs : list<T>)) : T
+     (where Add<T> Zero<T>)
      (fold + (zero) xs))
    ```
    `(zero)` must match the element type, which comes from the return. Same shape:
@@ -134,10 +134,10 @@ The two concrete gaps we identified, to build *when real code demands them*:
 
 - **Structural unification** — ✅ **built 2026-08-12.** `infer_type_arg` now unifies a
   parameter's type pattern against the argument's inferred type: a bare `T` binds
-  directly, and a nested `(list T)` (or `(option T)`, `(tuple T …)`, etc.) binds `T` to
+  directly, and a nested `list<T>` (or `option<T>`, `tuple<T …>`, etc.) binds `T` to
   the aligned sub-type. This is a bounded structural match, *not* the full metavariable
   machinery. It unlocked generic algorithms over lists — e.g. a recursive `sum` over
-  `(list T)` monomorphizing at `s32` and `f64` (see GENERICS-AND-TRAITS.md). Details
+  `list<T>` monomorphizing at `s32` and `f64` (see GENERICS-AND-TRAITS.md). Details
   below.
 - **Postponement** — still open. Infer a `let` value from its *later* use, e.g.
   `(let (x (zero)) (+ x 1.0))`. This one genuinely needs stuck-and-retry, and no real

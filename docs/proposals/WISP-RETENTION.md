@@ -28,7 +28,7 @@ proposes a limit or a release rule for each.
      the newest binding.
   2. **`$events`: firings buffer with no limit until `(poll-events)` drains
      them.** Each firing keeps the full event. A message is held as a
-     `(list u8)` of 24-byte value cells, so a buffered message costs about
+     `list<u8>` of 24-byte value cells, so a buffered message costs about
      **28 times its size**. Fix: a bounded buffer that drops the oldest
      firing and counts the drops. Keep the event only when it was not handled.
   3. **`$session-macros`: redefinition appends** (the same issue as
@@ -69,7 +69,7 @@ This affects every size below:
   array one element larger on every push** and copies the old one
   (`codegen.rs`, `Expr::ListPush`). So building an n-element list one push at
   a time allocates about 2n² bytes, and only 4n of them stay live.
-- So a `(list u8)` holding a string of n bytes is live at ~28n bytes. It costs
+- So a `list<u8>` holding a string of n bytes is live at ~28n bytes. It costs
   about 2n² bytes to build, and the reader, `unmarshal` and `string->bytes` all
   build it one push at a time.
 
@@ -343,7 +343,7 @@ so it creates no pointer.
 ### 3.2 The cycle: in-place `list-push` and a recursive nominal type
 
 ```lisp
-(variant tree (leaf s32) (kids (list tree)))
+(variant tree (leaf s32) (kids list<tree>))
 (define ks (list-new tree))
 (define n (kids ks))     ; n -> ks
 (list-push ks n)         ; ks -> n   : cycle
@@ -353,7 +353,7 @@ so it creates no pointer.
 I checked this in a live session (it answers `1`: the list inside the first
 element is `ks` itself). A record whose field is a list of that record works the
 same way. Only **nominal** recursive types can do this. A structural type
-cannot contain itself: `(list (option X))` cannot hold a `(some <itself>)`.
+cannot contain itself: `list<option<X>>` cannot hold a `(some <itself>)`.
 The printer is safe (`show` has a depth limit of 64). `marshal` of a cyclic
 value is not guarded.
 

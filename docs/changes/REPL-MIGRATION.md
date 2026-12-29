@@ -51,7 +51,7 @@ works as shown.
 ## Follow-up: defining generic fns at the REPL
 
 The REPL compiles each `(fn …)` standalone as `(export (fn …))` to validate it. A **generic**
-fn is a template (`is-generic-fn` detects a `(where …)` or `(-> …)` param) — it can't be
+fn is a template (`is-generic-fn` detects a `(where …)` or `fn<… -> …>` param) — it can't be
 compiled standalone (it has no concrete types yet), and `(export (fn …))` isn't detected as a
 template by `monomorphize` (which only matches bare top-level `(fn …)`), so the `(where T)` is
 mis-read as the body. Fix: in the DefineFn path, if the fn is generic, **store** it in the

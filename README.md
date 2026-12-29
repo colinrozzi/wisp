@@ -139,7 +139,7 @@ A type with arguments is written `name<argument ...>`, with spaces between the a
   after its first character.
 - It is another way to write a list: `list<T>` reads as `(list T)`, `fn<T -> U>` as
   `(-> T U)`, and `(fn f<T> (params) ret body)` as `(fn f (params) ret (where T) body)`.
-  Macros see the lists, and code written that way still compiles. `std/` still is.
+  Macros see the lists, and code written that way still compiles.
 
 Wisp reads the same syntax.
 

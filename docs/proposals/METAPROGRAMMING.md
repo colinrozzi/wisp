@@ -274,7 +274,7 @@ Each phase is independently useful:
 ; Hindley-Milner type inference
 (import "types/hindley-milner.wisp")
 
-(defn-typed map ((f (-> a b)) (xs (List a))) (List b)
+(defn-typed map ((f fn<a -> b>) (xs List<a>)) List<b>
   ...)
 
 ; Gradual typing (TypeScript-style)
