@@ -789,6 +789,16 @@ fn a_compiled_module_runs_inside_its_bundle() {
         lied.contains("contracted/liar returned a value its contract string doesn't admit"),
         "{lied}"
     );
+    // however the package fails, the evaluation that called it releases what it opened
+    for call in ["(classify \"x\")", "(spin 1)", "(liar 7)"] {
+        let failed = both(&[
+            "eval",
+            "cm",
+            &format!("(set-interval \"lost\" 600000) {call}"),
+        ]);
+        assert!(failed.contains("error"), "{call}: {failed}");
+        assert_eq!(daemon.ok(&["eval", "cm", "(handles)"]), "()", "{call}");
+    }
 }
 
 /// Compiled Wisp M2 with records and results: field PR 104's eventmodel compiled into a

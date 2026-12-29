@@ -224,16 +224,18 @@
   ; on-connection
   (define http-connection (lambda (server cid)
     (begin
-      (http-tick server)
+      (settle server)
       (map-set! (vector-ref server CONNS) cid (vector "" (list) 0 0 (vector)))
+      (watch)
       (tcp-activate cid)
       (tcp-set-active cid "active")
       "connected")))
   ; on-close
   (define http-closed (lambda (server e)
     (begin
-      (http-tick server)
+      (settle server)
       (map-delete! (vector-ref server CONNS) (car e))
+      (unwatch server)
       "closed")))
 
   ; on-data. Returns what the event log should say: "partial", or "GET /path 200"
@@ -241,7 +243,7 @@
   ; Data for a connection already answered (the rest of a refused body) is dropped.
   (define http-data (lambda (server e)
     (begin
-      (http-tick server)
+      (settle server)
       (match (map-get (vector-ref server CONNS) (car e))
         ((none) "ignored")
         ((some conn)
@@ -253,25 +255,28 @@
   ; on-tick. Wisp can't catch an error, so a handler that fails (or runs out of steps) ends
   ; the event with its connection still BUSY and nobody answered. Events run one at a time,
   ; so one found BUSY when the next event starts is such a one: it gets a 500. Every
-  ; function here looks. So that there is a next event, the timer "http" runs from
-  ; when a whole head or body is in (watch) until the answer goes or more is needed. Its
-  ; first tick comes at once, so a request can leave an "idle" firing.
+  ; function here looks (settle). So that there is a next event, the timer "http" runs while
+  ; there is a connection to answer. on-connection starts it, not on-data: what a failed
+  ; event opened is released, its timers too. A tick that finds nothing isn't recorded.
   (define http-tick (lambda (server)
+    (if (string=? (vector-ref server BUSY) "") (event-skip) (settle server))))
+  (define settle (lambda (server)
     (let (cid (vector-ref server BUSY))
       (if (string=? cid "") "idle"
         (begin
           (vector-set! server BUSY "")
           (answer server cid "-" "?" (http-text 500 "internal server error\n")))))))
   (define watch (lambda () (set-interval "http" 1000)))
-  (define unwatch (lambda () (clear-interval "http")))
+  (define unwatch (lambda (server)
+    (if (= (map-count (vector-ref server CONNS)) 0) (clear-interval "http") 0)))
 
   ; Send and close. Theater then reads and drops what the client is still sending, so a body
   ; refused early doesn't cost the client its answer.
   (define answer (lambda (server cid method path reply)
     (let (out (http-render reply method))   ; first: a handler's value may be no reply, and fail here
       (begin
-        (unwatch)
         (map-delete! (vector-ref server CONNS) cid)
+        (unwatch server)
         (tcp-send cid out)
         (tcp-close cid)
         (string-append method " " (if (> (string-len path) 80) (substring path 0 80) path)
@@ -280,9 +285,7 @@
   (define take (lambda (server cid conn data)
     (if (= (length (vector-ref conn REQUEST)) 0)
       (take-head server cid conn data)
-      (begin
-        (if (>= (+ (vector-ref conn HAVE) (string-len data)) (vector-ref conn NEED)) (watch) 0)
-        (take-body server cid conn data)))))
+      (take-body server cid conn data))))
 
   (define take-head (lambda (server cid conn data)
     (let (old (string-len (vector-ref conn HEAD)))
@@ -292,7 +295,7 @@
           (if (> (if (= end -1) (string-len text) (+ end 4)) (vector-ref server MAX-HEAD))
             (answer server cid "-" "?" (http-text 431 "head too large\n"))
             (if (= end -1) (begin (vector-set! conn HEAD text) "partial")
-              (match (begin (watch) (parse-head (substring text 0 end)))
+              (match (parse-head (substring text 0 end))
                 ((err reply) (answer server cid "-" "?" reply))
                 ((ok r)
                   (match (body-length r (vector-ref server MAX-BODY))
@@ -312,7 +315,7 @@
       (begin
         (vector-set! conn HAVE have)
         (push-chunk (vector-ref conn CHUNKS) data)
-        (if (< have (vector-ref conn NEED)) (begin (unwatch) "partial")
+        (if (< have (vector-ref conn NEED)) "partial"
           (let (r (with-body (car (vector-ref conn REQUEST))
                     (substring (join-chunks (vector-ref conn CHUNKS)) 0 (vector-ref conn NEED))))
             (answer server cid (http-method r) (http-path r) ((vector-ref server HANDLER) r))))))))
