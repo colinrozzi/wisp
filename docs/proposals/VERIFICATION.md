@@ -342,8 +342,9 @@ thing.
   contract may use the function it is on: `(ensures (r) (== (f r) r))`. A `requires` that
   leads back to its own function is likewise checked only from outside.
 - **`int` is exact.** It is held in 64 bits where the types show that it fits, and in a list
-  of limbs where it may not. The second is much slower, and `(+ a b)` on two `s64`s or
-  anything on a `u64` but comparing it with another takes it.
+  of limbs where it may not: `(+ a b)` on two `s64`s, say, or a `u64` with anything but
+  another `u64`. In a loop of five million steps, `(<= 0 i n)` cost nothing measurable, and
+  an invariant that needs limbs 0.6 µs a step.
 - **`==` on floats** is numeric, except that a NaN is the same as a NaN: any value is the same
   as itself.
 - **An index that is an `int`** is out of range if it isn't an `s32`. It doesn't wrap.
