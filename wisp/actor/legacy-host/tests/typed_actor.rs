@@ -2,17 +2,28 @@
 //! compiled, spawned and called from a project folder with the real `theater-repl` binary.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const ACTOR: &str = include_str!("../../../../examples/theater-actor.wisp");
 const MANIFEST: &str = include_str!("../../../../examples/theater-actor.toml");
 const GUIDE: &str = include_str!("../../../../docs/TYPED-ACTOR.md");
 
+fn theater_repl(dir: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_theater-repl"));
+    command
+        .args(args)
+        .current_dir(dir)
+        .env("HOME", dir)
+        .env_remove("THEATER_REPL_PORT")
+        .env_remove("RUST_LOG");
+    command
+}
+
 /// A project folder holding the example, compiled. Its daemon goes down when dropped.
 struct Project {
     dir: PathBuf,
-    port: u16,
+    daemon: Child,
 }
 
 impl Project {
@@ -27,7 +38,15 @@ impl Project {
             .unwrap()
             .port();
         std::fs::write(dir.join(".theater-repl.toml"), format!("port = {port}\n")).unwrap();
-        let project = Self { dir, port };
+        let log = std::fs::File::create(dir.join("serve.log")).unwrap();
+        let daemon = theater_repl(&dir, &["serve"])
+            .stdin(Stdio::null())
+            .stderr(log.try_clone().unwrap())
+            .stdout(log)
+            .spawn()
+            .unwrap();
+        let project = Self { dir, daemon };
+        project.wait_until_up();
         project.write("theater-actor", source, manifest);
         project
     }
@@ -45,20 +64,21 @@ impl Project {
         granite::compiler::compile(&file, &out, Default::default()).unwrap();
     }
 
-    fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_theater-repl"));
-        command
-            .args(args)
-            .current_dir(&self.dir)
-            .env("HOME", &self.dir)
-            .env_remove("XDG_STATE_HOME")
-            .env_remove("THEATER_REPL_PORT")
-            .env_remove("RUST_LOG");
-        command
+    fn wait_until_up(&self) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !theater_repl(&self.dir, &["status"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+        {
+            assert!(Instant::now() < deadline, "the daemon did not come up");
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     fn eval(&self, form: &str) -> String {
-        let out = self.command(&["eval", form]).output().unwrap();
+        let out = theater_repl(&self.dir, &["eval", form]).output().unwrap();
         assert!(
             out.status.success(),
             "{form}: {}",
@@ -67,11 +87,9 @@ impl Project {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
-    /// Wait for the daemon's log, where actors' log lines go, to hold `line`.
+    /// Wait for the daemon's output, where actors' log lines go, to hold `line`.
     fn wait_for_log(&self, line: &str) {
-        let path = self
-            .dir
-            .join(format!(".local/state/theater-repl/{}.log", self.port));
+        let path = self.dir.join("serve.log");
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let log = std::fs::read_to_string(&path).unwrap_or_default();
@@ -86,7 +104,8 @@ impl Project {
 
 impl Drop for Project {
     fn drop(&mut self) {
-        let _ = self.command(&["down"]).output();
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }

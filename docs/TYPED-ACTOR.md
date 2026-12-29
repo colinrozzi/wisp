@@ -67,9 +67,14 @@ You need `granite` and `theater-repl` ([install](../README.md#install)). In a fo
 two files:
 
 ```sh
-touch .theater-repl.toml              # makes the folder a project, with a daemon of its own
 granite compile theater-actor.wisp    # writes compiled/theater-actor.wasm
+touch .theater-repl.toml              # makes the folder a project
+theater-repl serve                    # its daemon, which runs here until Ctrl-C
+```
 
+From another terminal, in the same folder:
+
+```sh
 theater-repl eval - <<'LISP'
 (define greeter
   (match (spawn-actor "theater-actor.toml") ((ok id) id) ((err e) (error e))))
@@ -78,8 +83,8 @@ LISP
 # hello Ada, after nobody
 ```
 
-Send another name, and the reply remembers Ada. What the actor logs goes to the daemon's
-log, `~/.local/state/theater-repl/PORT.log`; `theater-repl project` prints the port:
+Send another name, and the reply remembers Ada. What the actor logs is printed where the daemon
+runs:
 
 ```
 [2f1c9a04] greeter: started
@@ -87,7 +92,7 @@ log, `~/.local/state/theater-repl/PORT.log`; `theater-repl project` prints the p
 [2f1c9a04] greeter: hello Ada, after nobody
 ```
 
-`theater-repl down` stops the daemon and its actors.
+The daemon's actors end when it does.
 
 ## Host functions
 
