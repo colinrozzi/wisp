@@ -30,7 +30,7 @@ unless the input is:
   each other's exports with it;
 - **of the declared type all the way down:** node kinds, payload sizes,
   embedded type tags, a record's field count, a variant's tag and payload
-  count, `(list u8)`/`(list s32)`/... as Pack's packed arrays, strings as
+  count, `list<u8>`/`list<s32>`/... as Pack's packed arrays, strings as
   UTF-8. Names (record, variant, field, case) must be UTF-8 but aren't
   compared: the decoders go by position and tag. Nesting stops at 512, which
   only recursive variants can reach;

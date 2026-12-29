@@ -4,13 +4,13 @@
 ; A step toward a self-hosting compiler!
 
 ; Helper: push multiple bytes to a list
-(fn push-bytes ((bytes (list s32)) (b1 s32)) (list s32)
+(fn push-bytes ((bytes list<s32>) (b1 s32)) list<s32>
   (list-push bytes b1))
 
-(fn push-bytes2 ((bytes (list s32)) (b1 s32) (b2 s32)) (list s32)
+(fn push-bytes2 ((bytes list<s32>) (b1 s32) (b2 s32)) list<s32>
   (list-push (list-push bytes b1) b2))
 
-(fn push-bytes4 ((bytes (list s32)) (b1 s32) (b2 s32) (b3 s32) (b4 s32)) (list s32)
+(fn push-bytes4 ((bytes list<s32>) (b1 s32) (b2 s32) (b3 s32) (b4 s32)) list<s32>
   (list-push (list-push (list-push (list-push bytes b1) b2) b3) b4))
 
 ; Emit a minimal WASM module that returns a constant i32
@@ -20,7 +20,7 @@
 ;   - Function section (one func using type 0)
 ;   - Export section (export "eval" as func 0)
 ;   - Code section (i32.const <value>, end)
-(fn emit-const-i32 ((value s32)) (list s32)
+(fn emit-const-i32 ((value s32)) list<s32>
   (let (bytes (list-new s32))
     ; WASM magic: "\0asm" = 0x00 0x61 0x73 0x6D
     (let (bytes (push-bytes4 bytes 0 97 115 109))
@@ -61,7 +61,7 @@
                                           (push-bytes bytes 11))))))))))))))))))))))
 
 ; Main entry point: emit a module that returns 42
-(fn emit-wasm () (list s32)
+(fn emit-wasm () list<s32>
   (emit-const-i32 42))
 
 (export emit-wasm)

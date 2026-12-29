@@ -148,7 +148,7 @@ can be pushed into it.
 Compiled Granite:
 
 ```lisp
-(variant node (leaf s32) (branch (list node)))
+(variant node (leaf s32) (branch list<node>))
 (fn depth ((n node) (fuel s32)) s32
   (if (i32.eq fuel 0) 0
     (match n
@@ -169,11 +169,11 @@ A live Wisp session (the Wisp `list-push` builtin calls the Granite one on the l
 inside the value, `collections.wisp:98-100`):
 
 ```
-> (variant node (leaf s32) (branch (list node)))
+> (variant node (leaf s32) (branch list<node>))
 > (define ns (list-new node))
 > (list-push ns (branch ns))
 #<list node ((branch #<list node ((branch … #<depth-limit> …
-> (define ys (list-new (list s32)))
+> (define ys (list-new list<s32>))
 > (list-push ys (list-new s32))
 > ys                       ; changed without a redefine
 #<list (list s32) (#<list s32 ()>)>

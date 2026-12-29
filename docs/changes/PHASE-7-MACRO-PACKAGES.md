@@ -20,7 +20,7 @@ Enable macros to be implemented as separate WebAssembly packages that receive an
 ;; This WON'T work - WIT doesn't allow recursive types
 (variant sexpr
   (sym string span)
-  (lst (list sexpr) span))  ; ERROR: recursive reference
+  (lst list<sexpr> span))  ; ERROR: recursive reference
 ```
 
 Instead, we use **resources** with a handle-based API. The host (compiler) owns all syntax tree data, and macro packages manipulate it through opaque handles.
@@ -422,23 +422,23 @@ pub fn expand_macro(
 ;; double-macro.wisp
 ;; Doubles a numeric literal: (double 21) -> 42
 
-(import syntax get-kind ((s (borrow sexpr))) s32)
-(import syntax get-integer ((s (borrow sexpr))) s64)
-(import syntax list-get ((s (borrow sexpr)) (i s32)) sexpr)
-(import syntax list-len ((s (borrow sexpr))) s32)
+(import syntax get-kind ((s borrow<sexpr>)) s32)
+(import syntax get-integer ((s borrow<sexpr>)) s64)
+(import syntax list-get ((s borrow<sexpr>) (i s32)) sexpr)
+(import syntax list-len ((s borrow<sexpr>)) s32)
 (import syntax make-integer ((v s64) (line s32) (col s32) (len s32)) sexpr)
-(import syntax get-span ((s (borrow sexpr))) span)
+(import syntax get-span ((s borrow<sexpr>)) span)
 
 (record span (line s32) (column s32) (length s32))
 
-(export (fn expand ((stx (borrow sexpr))) (result sexpr string)
+(export (fn expand ((stx borrow<sexpr>)) result<sexpr string>
   ;; Expect: (double <number>)
   (if (i32.ne (list-len stx) (i32.const 2))
-    (err (result sexpr string) "double expects exactly one argument")
+    (err result<sexpr string> "double expects exactly one argument")
     (let (num-expr (list-get stx (i32.const 1)))
       (let (value (get-integer num-expr))
         (let (sp (get-span num-expr))
-          (ok (result sexpr string)
+          (ok result<sexpr string>
             (make-integer
               (i64.mul value (i64.const 2))
               (span.line sp)

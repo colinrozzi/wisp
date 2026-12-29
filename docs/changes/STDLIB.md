@@ -71,15 +71,15 @@ instruction:
   `Add` trait)
 - `clamp-sign` → `Ord--c60--s32` (`i32.lt_s`), `Zero`/`One`/`Sub` at `s32`
 
-## `std/list.wisp` — generic algorithms over `(list T)` (2026-08-13)
+## `std/list.wisp` — generic algorithms over `list<T>` (2026-08-13)
 
 Built on structural unification (see GENERICS-AND-TRAITS.md), a second stdlib module
 provides generic list functions, monomorphized per element type when used:
 
-- `length` — fully parametric (`(where T)`, no constraint).
+- `length` — fully parametric (`length<T>`, no constraint).
 - `fold` / `map` / `filter` — higher-order; take a function argument.
-- `sum` — `(where (Add T) (Zero T))`, defined as `(fold + (zero) xs)`.
-- `contains` — membership by `(where (Eq T))`.
+- `sum` — `(where Add<T> Zero<T>)`, defined as `(fold + (zero) xs)`.
+- `contains` — membership by `(where Eq<T>)`.
 - `reverse` — parametric; builds a new list.
 
 The higher-order functions are **compile-time specialized**: `(map f xs)` monomorphizes
@@ -93,7 +93,7 @@ the include-once rule makes a double include of `num.wisp` harmless. Tests:
 
 Two small compiler enablers landed with this:
 
-- **Unconstrained generics** — a bare `(where T)` declares a type parameter with no
+- **Unconstrained generics** — `(fn length<T> ...)` declares a type parameter with no
   trait bound, so `length`/`reverse` need no fake constraint.
 - **Body substitution** — `specialize` now substitutes the type parameter inside the
   body too, so a type position like `(list-new T)` becomes `(list-new s32)`.
