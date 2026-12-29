@@ -139,13 +139,14 @@ root shadows the bundled one. A file that exists but cannot be read also falls
 through to the bundle. `(include …)` reads only the bundle. URLs never fall back.
 
 Limits: 4096 source bytes per evaluation, 32 KiB socket frames, 256 bundle files,
-64 KiB per file, 1 MiB total bundle, and 256 MiB maximum Wasm memory per session
-(initially 1 MiB). Existing evaluator depth/step limits still apply. Theater's
+64 KiB per file, and 1 MiB total bundle. The evaluator limits depth, steps and memory: 256 MiB
+an evaluation, 1 GiB a session (`wisp/interpreter/limits.wisp`); the host sets no memory limit
+of its own, so past those is wasm's 4 GiB. Theater's
 epoch deadlines are 60 seconds for init and 300 seconds for other guest calls;
 the local Rust REPL's additional 20-million-fuel policy is not installed here.
 The heap is reference counted, so a session frees what it no longer holds, but wasm
 memory never shrinks: recreate a session to give its pages back. Language errors
-are recoverable. A trap (out of memory, a missed deadline) is not: Theater never runs a
+are recoverable, and so is meeting one of the evaluator's limits. A trap is not: Theater never runs a
 trapped actor again, so the session ends and its definitions are gone. `repl` says so and
 exits 1; `eval` answers `error: session ended: …`, and the session's name is free again.
 

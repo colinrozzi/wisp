@@ -195,11 +195,37 @@ that didn't count copying didn't bound time: on a busy machine, a loop pushing o
 for two minutes within the old one.
 
 **So:** code doesn't raise the limit to do its job; a session that wants a tighter one
-lowers it. A builtin that copies its input charges for it (`charge-items`, `charge-bytes`).
+lowers it. A builtin that copies its input charges for it (`charge-items`, `charge-bytes`),
+and one that walks a value charges for each list it visits (`charge-walk`).
 Work that needs more than the limit takes seconds of an actor's time: split it over events,
 or compile it.
 
 *Decided 2026-12-27 (ticket t-00265a).*
+
+## Too much memory is an error, not a trap
+
+An evaluation or handler call may add 256 MiB to what its session holds, and a session may
+hold 1 GiB. Past either it ends as an ordinary error that names the limit, as it does past
+the step limit, and the session and its definitions are still there.
+
+**Why:** running out of wasm memory is a trap, and a trapped actor never runs again: one
+doubled string lost a session and everything defined in it. That the evaluator counts the
+memory it uses, and stops first, is Colin's choice (2026-12-25, ticket t-16fae9). The numbers,
+and how it counts, were decided in building:
+
+- **256 MiB** is what the docs already said a session could have. Nothing enforced it.
+- **It counts what is in use**, not what was ever allocated, so a long loop that lets go of
+  what it makes isn't stopped.
+- **1 GiB for the session**, because definitions add up over many evaluations. Wasm has 4 GiB;
+  the rest is room for what one builtin makes between two checks. A full session still gets
+  16 MiB an evaluation, so it can let go of something.
+
+**So:** a builtin whose result can be much bigger than its input asks first (`heap-short?` in
+`wisp/interpreter/limits.wisp`). An evaluation past a limit keeps nothing it cut short.
+Compiled Wisp has the same limit, for each package's own memory. No verb sets it: add one
+when honest work needs more.
+
+*Decided in building, ticket t-fae8e2986839.*
 
 ## Tools for developing are programs on the system
 

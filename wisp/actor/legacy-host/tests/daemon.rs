@@ -1079,7 +1079,8 @@ fn a_trap_ends_the_session_and_the_client_says_so() {
     daemon.ok(&["new", "t"]);
     daemon.ok(&["new", "other"]);
     daemon.ok(&["eval", "t", "(define precious 42)"]);
-    let trap = "(define grow (lambda (s) (grow (string-append s s)))) (grow \"xxxxxxxx\")";
+    // Lists nested too deep for the wasm stack to free them (see trap.rs).
+    let trap = "(define wrap (lambda (x n) (if (= n 0) x (wrap (list x) (- n 1))))) (begin (wrap 1 1000000) 1)";
     let said = daemon.fails(&["eval", "t", trap]);
     assert!(
         said.starts_with("error: session ended: the interpreter trapped") && !said.contains('\n'),

@@ -369,23 +369,20 @@ fn session(image: &InterpreterImage) -> Interpreter {
     s
 }
 
-/// The trap's innermost functions, or None for running out of memory, which any program
-/// can do and is not an index.
-fn trap_site(error: &anyhow::Error) -> Option<String> {
+/// The trap's innermost functions. Running out of memory counts too: the evaluator's memory
+/// limit comes first (tests/interpreter_memory.rs).
+fn trap_site(error: &anyhow::Error) -> String {
     let trace = format!("{error:?}");
-    if trace.contains("__granite_out_of_memory") {
-        return None;
-    }
     let frames: Vec<&str> = trace
         .lines()
         .filter_map(|l| l.split_once('!').map(|(_, f)| f))
         .take(3)
         .collect();
-    Some(if frames.is_empty() {
+    if frames.is_empty() {
         trace
     } else {
         frames.join(" < ")
-    })
+    }
 }
 
 /// Run `worker` on 8 threads, each with its own random numbers, and fail with the
@@ -399,12 +396,12 @@ fn no_traps(worker: impl Fn(&mut Rng, &mut dyn FnMut(&anyhow::Error, &str)) + Sy
             scope.spawn(move || {
                 let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ (seed << 32 | (t + 1) << 8));
                 worker(&mut rng, &mut |error, source| {
-                    if let Some(site) = trap_site(error) {
-                        let mut traps = traps.lock().unwrap();
-                        let shortest = traps.entry(site).or_insert_with(|| source.into());
-                        if source.len() < shortest.len() {
-                            *shortest = source.into();
-                        }
+                    let mut traps = traps.lock().unwrap();
+                    let shortest = traps
+                        .entry(trap_site(error))
+                        .or_insert_with(|| source.into());
+                    if source.len() < shortest.len() {
+                        *shortest = source.into();
                     }
                 });
             });

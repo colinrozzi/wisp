@@ -1,6 +1,7 @@
 ; Syntax and runtime data share values. Named aggregates carry a session-local
 ; nominal type ID; constructors/accessors preserve it across calls. Only syntax
 ; uses integer-literal; evaluation/quotation resolves it to an actual integer.
+(include "limits.wisp")
 (variant value
   (integer s32)
   (byte-value s32)
@@ -96,13 +97,16 @@
   (value-case v ((sequence items) items) (else (list-new value))))
 
 ; Packed bytes (the `bytes` variant): its length, byte i, and its items as the
-; (list u8) of byte-values a typed-list would hold, for code that walks one.
+; (list u8) of byte-values a typed-list would hold, for code that walks one. An item takes
+; some 28 bytes, so unpacking asks for them first (limits.wisp).
 (fn bytes-len ((b string)) s32 (i32.load (string-addr b)))
 (fn bytes-ref ((b string) (i s32)) value
   (byte-value (i32.load8_u (i32.add (i32.add (string-addr b) (i32.const 4)) i))))
 (fn bytes-items-from ((b string) (i s32) (n s32) (acc (list value))) (list value)
   (if (i32.ge_s i n) acc (bytes-items-from b (i32.add i (i32.const 1)) n (list-push acc (bytes-ref b i)))))
-(fn bytes-items ((b string)) (list value) (bytes-items-from b (i32.const 0) (bytes-len b) (list-new value)))
+(fn bytes-items ((b string)) (list value)
+  (if (heap-short? (i64.mul (i64.extend_i32_u (bytes-len b)) 28s64)) (list-new value)
+    (bytes-items-from b (i32.const 0) (bytes-len b) (list-new value))))
 ; Bytes FROM .. the end of b, as a new buffer (cdr's copy).
 (fn copy-bytes-in ((dst s32) (src s32) (i s32) (n s32)) s32
   (if (i32.ge_s i n) dst

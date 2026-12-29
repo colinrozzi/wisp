@@ -599,10 +599,7 @@ impl SessionEnded {
 impl std::fmt::Display for SessionEnded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Trapped => {
-                "session ended: the interpreter trapped (for example, out of memory or \
-                 over the time limit); its definitions are gone"
-            }
+            Self::Trapped => "session ended: the interpreter trapped; its definitions are gone",
             Self::Stopped => "session ended: it has stopped; its definitions are gone",
         })
     }

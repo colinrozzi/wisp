@@ -641,7 +641,9 @@ that limit and `(step-limit N)` sets it for the session, from the next evaluatio
 call, between 1,000 and 20,000,000. A restarted session starts at the default again. A form
 evaluated is a step, and so is copying 64 items of a list, or 4096 bytes of a string, in one
 builtin call: `list-push`, `cdr` and `cons` copy the list, so a loop that grows a long one
-pays for its length each time. Macro expansion allows at most
+pays for its length each time. An evaluation or handler call may add 256 MiB to what the
+session holds, and a session may hold 1 GiB: past that it ends with `evaluation memory limit
+(256 MiB)` or `session memory limit (1 GiB)`, and the session carries on. Macro expansion allows at most
 100 nesting levels and 10,000 visits to syntax that macros produce per top-level form. The local host also applies
 Wasmtime fuel to reader/printer and expansion work, which can be exhausted before
 the file limits are reached. The others

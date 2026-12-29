@@ -583,6 +583,20 @@ fn m2_contracted_provides_are_typed_exports() {
         )),
         "evaluation step limit"
     );
+    // so is its memory (t-fae8e2), and the package answers the next call
+    for (name, text) in [
+        ("grow", "x".to_string()),
+        ("unpack", "x".repeat(10_000_000)),
+    ] {
+        assert_eq!(
+            err(call(&mut pkg, name, vec![b.clone(), Value::String(text)])),
+            "evaluation memory limit (256 MiB)"
+        );
+    }
+    assert_eq!(
+        ok(call(&mut pkg, "classify", vec![b.clone(), Value::S32(0)])),
+        Value::String("zero".into())
+    );
     // a result outside its contract is refused, blaming the module
     let why = err(call(&mut pkg, "liar", vec![b.clone(), Value::S32(7)]));
     assert!(

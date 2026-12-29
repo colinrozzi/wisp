@@ -663,6 +663,14 @@ fn host_builtin(name: &str) -> Option<(String, &'static str)> {
     Some((wrapper, file))
 }
 
+/// A host wrapper called with `args`, if they fit in the memory limit written out
+/// (args-fit?, marshal.wisp), as the interpreter calls it.
+fn host_call(wrapper: &str, args: &str) -> String {
+    format!(
+        "(let (wisp-args {args}) (if (args-fit? wisp-args) ({wrapper} wisp-args) (limit-failure)))"
+    )
+}
+
 /// The host files host_builtin draws on, beside runtime.wisp.
 const HOST_FILES: [&str; 5] = [
     "host-filesystem.wisp",
@@ -1160,7 +1168,7 @@ impl Emitter {
                 if let Some((wrapper, file)) = host_builtin(h) {
                     self.host_files.insert(file);
                     return self.with_args(&v[1..], locals, move |_, names| {
-                        format!("({wrapper} {})", Self::list_of(&names))
+                        host_call(&wrapper, &Self::list_of(&names))
                     });
                 }
                 // An unsuffixed literal takes an unsigned cast's type, and must fit it, as
@@ -1517,7 +1525,7 @@ impl Emitter {
         let b = self.body(body, &inner)?;
         let n = params.len();
         self.lifted.push(format!(
-            "(fn wisp-lambda-{id} ((cap (list value)) (args (list value))) value\n  (if (i32.ne (list-len args) {n}) (failure \"wrong number of arguments\")\n    (if (wisp-out-of-steps) (failure \"evaluation step limit\")\n      {b})))"
+            "(fn wisp-lambda-{id} ((cap (list value)) (args (list value))) value\n  (if (i32.ne (list-len args) {n}) (failure \"wrong number of arguments\")\n    (if (wisp-out-of-steps) (limit-failure)\n      {b})))"
         ));
         Ok(id)
     }
@@ -1731,7 +1739,7 @@ pub(crate) fn emit_wisp_shared(
         granite_string(&runtime.display().to_string())
     );
     out.push_str(
-        "; the runtime's tables, set up once by every export before it runs (the interpreter's\n; ensure-started)\n(global $wisp-started s32 mut 0)\n(fn wisp-start () s32\n  (if (global.get $wisp-started) 0\n    (begin\n      (global.set $types (list-new named-type))\n      (global.set $instances (list-new trait-implementation))\n      (global.set $wisp-started 1)\n      0)))\n\n; the step budget: an export sets it, every compiled function entry spends one, and\n; what the builtins copied since the last (runtime-support.wisp's take-copy-steps)\n(global $wisp-steps s32 mut 0)\n(fn wisp-out-of-steps () s32\n  (begin\n    (global.set $wisp-steps (i32.sub (global.get $wisp-steps) (take-copy-steps)))\n    (if (i32.le_s (global.get $wisp-steps) 0) 1\n      (begin (global.set $wisp-steps (i32.sub (global.get $wisp-steps) 1)) 0))))\n\n",
+        "; the runtime's tables, set up once by every export before it runs (the interpreter's\n; ensure-started)\n(global $wisp-started s32 mut 0)\n(fn wisp-start () s32\n  (if (global.get $wisp-started) 0\n    (begin\n      (global.set $types (list-new named-type))\n      (global.set $instances (list-new trait-implementation))\n      (global.set $wisp-started 1)\n      0)))\n\n; the step budget: an export sets it, every compiled function entry spends one, and\n; what the builtins copied since the last (runtime-support.wisp's take-copy-steps)\n(global $wisp-steps s32 mut 0)\n(fn wisp-out-of-steps () s32\n  (begin\n    (global.set $wisp-steps (i32.sub (global.get $wisp-steps) (take-copy-steps)))\n    (if (if (i32.le_s (global.get $wisp-steps) 0) 1 (heap-short? 0s64)) 1\n      (begin (global.set $wisp-steps (i32.sub (global.get $wisp-steps) 1)) 0))))\n\n",
     );
     // every value define, in module and source order (each module's start, wisp-init--<m>)
     let mut value_defines: Vec<(String, String)> = Vec::new();
@@ -1784,7 +1792,7 @@ pub(crate) fn emit_wisp_shared(
                         .map(|p| format!("(p-{} value)", mangle(p)))
                         .collect();
                     out.push_str(&format!(
-                        "(fn {granite} ({}) value\n  (if (wisp-out-of-steps) (failure \"evaluation step limit\")\n    {body}))\n\n",
+                        "(fn {granite} ({}) value\n  (if (wisp-out-of-steps) (limit-failure)\n    {body}))\n\n",
                         ps.join(" ")
                     ));
                 }
@@ -1883,7 +1891,7 @@ pub(crate) fn emit_wisp_shared(
         let call = match (host_builtin(n), direct_builtin(n)) {
             (Some((wrapper, file)), _) => {
                 em.host_files.insert(file);
-                format!("({wrapper} args)")
+                host_call(&wrapper, "args")
             }
             (None, Some(direct)) => format!("({direct} args)"),
             (None, None) => "(call-builtin name args)".into(),

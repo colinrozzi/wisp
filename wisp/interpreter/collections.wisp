@@ -63,7 +63,7 @@
     (i32.or (string=? name "list-push") (i32.or (string=? name "list-get") (string=? name "list-len")))))
 ; The label for a payload of (ok v) / (err e): its type, the tuple marshal encodes
 ; for an untyped list, and otherwise (closures, symbols) the empty tuple marshal
-; encodes as a placeholder.
+; encodes as a placeholder. A list of lists has a type as big as it is written out.
 (fn inferred-type ((v value)) value
   (value-case v
     ((sequence items) (inferred-types items 0 (list-push (list-new value) (symbol "tuple"))))
@@ -71,7 +71,7 @@
       (let (ty (value-type v))
         (if (failed? ty) (sequence (list-push (list-new value) (symbol "tuple"))) ty)))))
 (fn inferred-types ((items (list value)) (index s32) (out (list value))) value
-  (if (i32.ge_s index (list-len items)) (sequence out)
+  (if (if (heap-short? 0s64) 1 (i32.ge_s index (list-len items))) (sequence out)
     (inferred-types items (i32.add index 1) (list-push out (inferred-type (list-get items index))))))
 ; The second list-push argument can adopt the list's element type when it is
 ; a literal. Stored values retain their types. Evaluation remains left-to-right.
@@ -104,7 +104,7 @@
           (if (string=? name "list-len") (integer (bytes-len b))
             (if (string=? name "list-push")
               (let (checked (list-element (list-get args 1) (symbol "u8")))
-                (if (failed? checked) checked (begin (charge-items (bytes-len b)) (typed-list (symbol "u8") (list-push (bytes-items b) checked)))))
+                (if (failed? checked) checked (begin (charge-items (bytes-len b)) (limited (typed-list (symbol "u8") (list-push (bytes-items b) checked))))))
               (value-case (list-get args 1)
                 ((integer index)
                   (if (i32.and (i32.ge_s index 0) (i32.lt_s index (bytes-len b)))

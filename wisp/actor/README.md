@@ -185,8 +185,10 @@ In a project, `<s>` may be left out of `eval`, `read`, `follow`, `wait`, `cursor
 | `upgrade` | download the latest release and replace this binary in place |
 
 **When a session ends by itself.** An `error:` answer is only an answer, and the session
-carries on. A trap in the interpreter (it ran out of memory, or one evaluation took over
-300 seconds) ends the session for good, with everything defined in it: Theater never runs
+carries on. That includes an evaluation that would take too long (`evaluation step limit`) or
+too much memory: over 256 MiB more than the session holds, or 1 GiB with it (`evaluation
+memory limit (256 MiB)`, `session memory limit (1 GiB)`). A trap in the interpreter (say, freeing
+lists nested a million deep) ends the session for good, with everything defined in it: Theater never runs
 a trapped actor again. The command that hit it prints `error: session ended: …`, and later
 ones `no such session`. `new` starts a fresh one, under the same name if you like. `repl`
 prints why and exits 1.

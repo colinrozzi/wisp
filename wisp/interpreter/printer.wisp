@@ -110,27 +110,41 @@
     (let (bad (invalid-utf8-bytes s 0 n 0))
       (if (i32.eq bad 0) s
         (let (size (i32.add n (i32.mul bad 3)))
+         (if (heap-short? (i64.mul (i64.extend_i32_u size) 2s64)) ""
           (let (buf (heap-alloc (i32.add size 4)))
             (begin
               (i32.store buf size)
               (copy-escaping s 0 n (i32.add buf 4))
               (let (out (string-from-addr buf))
-                (begin (heap-free buf) out)))))))))
+                (begin (heap-free buf) out))))))))))
 
 ; Granite has no tail-call optimization, so this recurses once per list element
 ; and would overflow the wasm stack on a long list (e.g. a (list u8) of hundreds
 ; of bytes drained from on-data events). Cap rendering at 64 elements and append
 ; a "... <k> more)" marker for the remainder. Lists of <= 64 elements render
-; exactly as before (the length check fires before the cap).
+; exactly as before (the length check fires before the cap). A small value can still print as
+; a huge one, a list being printed wherever it is held, so this stops at the memory limit;
+; what asked for the text then has a failure to give (limited).
 (fn show-list-at ((items (list value)) (index s32) (out string) (depth s32)) string
   (let (n (list-len items))
     (if (i32.ge_s index n) (string-append out ")")
-      (if (i32.ge_s index 64)
+      (if (if (heap-short? 0s64) 1 (i32.ge_s index 64))
         (string-append out (string-append " ... "
           (string-append (show-integer (i32.sub n index)) " more)")))
         (show-list-at items (i32.add index 1)
           (string-append (if (i32.eq index 0) out (string-append out " "))
             (show-at (list-get items index) (i32.add depth 1))) depth)))))
+
+; The same for packed bytes, unpacking only those it prints.
+(fn show-bytes ((b string) (index s32) (out string)) string
+  (let (n (bytes-len b))
+    (if (i32.ge_s index n) (string-append out ")")
+      (if (i32.ge_s index 64)
+        (string-append out (string-append " ... "
+          (string-append (show-integer (i32.sub n index)) " more)")))
+        (show-bytes b (i32.add index 1)
+          (string-append (if (i32.eq index 0) out (string-append out " "))
+            (show-at (bytes-ref b index) 0)))))))
 
 (fn show ((v value)) string
   (show-at v 0))
@@ -153,7 +167,7 @@
         (string-append " " (string-append (show-list-at items 0 "(" depth) ">")))))
     ; packed bytes print as the (list u8) they are
     ((bytes b)
-      (string-append "#<list u8 " (string-append (show-list-at (bytes-items b) 0 "(" depth) ">")))
+      (string-append "#<list u8 " (string-append (show-bytes b 0 "(") ">")))
     ((compound ty case-name fields) (show-compound case-name fields depth))
     ((text s) (string-append "\"" (string-append (escape-text s 0 "") "\"")))
     ((symbol s) s)

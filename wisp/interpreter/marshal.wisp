@@ -373,8 +373,12 @@
 ; node, so the shared buffer is grown before encoding instead of overrun.
 (fn pstring-len ((s string)) s32 (i32.load (string-addr s)))
 (fn sum-bounds ((items (list value)) (i s32) (acc s32)) s32
-  (if (i32.ge_s i (list-len items)) acc
+  (if (if (heap-short? (i64.extend_i32_u acc)) 1 (i32.ge_s i (list-len items))) acc
     (sum-bounds items (i32.add i (i32.const 1)) (i32.add acc (enc-bound (list-get items i))))))
+; Can a host call's ARGS be written out within the memory limit? Asked before the call, which
+; would otherwise get what was written of them.
+(fn args-fit? ((args (list value))) s32
+  (i32.eq (heap-short? (i64.extend_i32_u (sum-bounds args 0 0))) 0))
 ; Children plus a container of HEAD bytes and one index for each child.
 (fn children-bound ((head s32) (items (list value))) s32
   (i32.add head (i32.add (i32.mul (i32.const 4) (list-len items)) (sum-bounds items 0 0))))

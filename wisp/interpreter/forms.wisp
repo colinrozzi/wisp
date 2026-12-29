@@ -17,7 +17,7 @@
   (let (payload (eval expr env (i32.add depth 1) 0))
     (if (failed? payload) payload
       (if (string=? name "some") (some-value payload)
-      (let (ty (inferred-type payload))
+      (let (ty (limited (inferred-type payload)))
         (let (other (sequence (list-push (list-new value) (symbol "tuple"))))
           (compound (if (string=? name "ok") (result-type ty other) (result-type other ty))
             name (list-push (list-new value) payload))))))))
