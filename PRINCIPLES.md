@@ -120,6 +120,29 @@ module's edge, because a module that leaned on them would fail when loaded from 
 *Decided 2026-12-25 (ticket t-03a523,
 [docs/proposals/WISP-MACRO-EXPORTS.md](docs/proposals/WISP-MACRO-EXPORTS.md)).*
 
+## Wisp has one reader
+
+Compiled Wisp and a session read code the same way, so that what works in one doesn't fail, or
+mean something else, in the other. Granite's tokenizer used to read compiled Wisp, and the two
+had drifted: a quote, an unknown escape, an unclosed string.
+
+*Colin, 2026-12-28 (ticket t-d6e518): fix it at the root, with one definition of what Wisp's
+syntax is, that both use or are checked against, so they can't drift again.*
+
+These parts were decided in building it (ticket t-d6e518):
+
+- **They share the reader itself,** `wisp/interpreter/reader.wisp`, rather than a table of tests
+  that two readers must pass. A table finds only the drift somebody thought of: comparing the
+  two found more than the tickets had (malformed numbers, `'` before a `)`, `a"b"`, `"\xff"`).
+  The compiler builds the reader to wasm, once per process, and runs it. That takes about a
+  second in a debug build.
+- **Granite keeps its own tokenizer,** for Granite source. What the two languages have in
+  common (`<>`, strings and their escapes, raw strings) is held together by one table of tests
+  (`src/compiler/type_syntax.rs`).
+
+**So:** a change to Wisp's syntax is a change to `reader.wisp`, and no other part of the compiler
+or the tools should read Wisp in its own way.
+
 ## A `defmacro` isn't exported
 
 A module can provide a `define-syntax` macro but not a `defmacro`. A `defmacro`'s names are
@@ -185,8 +208,8 @@ These parts were decided in building it (ticket t-898007):
 - **The number of `#` is the writer's choice,** so no text is impossible to hold, and none
   needs an escape.
 - **Only reading changes.** It is an ordinary string from there on, and prints as one.
-- **Granite has them too.** Its tokenizer is what reads compiled Wisp, and source means the
-  same interpreted and compiled. One table of tests holds both readers to it.
+- **Granite has them too,** so that text moves between the two languages as it is. One table
+  of tests holds both readers to it.
 - **No interpolation.** It would need an escape of its own, and then the text isn't exact.
 
 **So:** embed another language in a raw string, not by escaping it.

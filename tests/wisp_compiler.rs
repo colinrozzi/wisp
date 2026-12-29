@@ -1565,3 +1565,174 @@ fn nested_patterns_match_compiled() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Forms of everything the reader accepts, for `compiled_wisp_is_read_as_the_session_reads_it`.
+const READS: &[&str] = &[
+    // quotes (t-0e8a9b)
+    "'x",
+    "'(\"p\" b)",
+    "('a '(b 'c) ' d a'b)",
+    "(`(a ,b ,@c) , d)",
+    "(#'x #`(a #,b #,@c))",
+    // strings, and every escape
+    r#"("" "a;b(c" "\n\t\r\e\0\"\\" "\x41\x00\x1b\x7f" "é — ü")"#,
+    r#"("\xff" "caf\xe9 \x80\x81é" "\xc3\xa9")"#,
+    "(\"two\nlines\" a\"b\"c)",
+    r###"(#"a "q" \n"# ##"b "# c"## #"d"#e)"###,
+    // numbers, and what only looks like one
+    "(1 -2 +3 007 5s64 -5s64 5u8 6u16 7u32 8u64)",
+    "(1.5 -.5 2. 1e3f64 1.5f32 0.1f32 0.1 -0.0 1.0e999 1e-400f64 inff64 -inff32 nanf64)",
+    "(- + ... -> a1 inf nan)",
+    // the names of true and false, and every other #
+    "(#t #f true false #a ## #<b>)",
+    // comments and space
+    "(a ; b ) \"\n c;d\n\t\r\n e)",
+    "()",
+    // types
+    "(list<s32> fn<a b -> list<c>> (< a b) (fn id<T> (x) T x))",
+];
+
+/// Text the reader refuses, inside a form of a module.
+const REFUSED: &[&str] = &[
+    // strings (t-102057)
+    r#""a\qb""#,
+    r#""\xg1""#,
+    r#""\x4""#,
+    "\"abc",
+    "\"abc\\",
+    "#\"abc",
+    "##\"abc\"#",
+    // brackets and quotes
+    "(a",
+    "a)))",
+    "'",
+    "list<a",
+    "list<a, b>",
+    // numbers
+    "1x",
+    "1+",
+    "1.2.3",
+    "300u8",
+    "5s32",
+    "99999999999999999999",
+];
+
+/// Compiled Wisp and a session read source the same way (t-d6e518): the same data from what
+/// the reader accepts, and the same error in the same place for what it refuses.
+#[test]
+fn compiled_wisp_is_read_as_the_session_reads_it() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let base = root.join(format!("target/wisp-reads/{}", std::process::id()));
+    std::fs::create_dir_all(&base).unwrap();
+    let evaluator = compile_big(
+        &root.join("wisp/interpreter/evaluator.wisp"),
+        &base.join("evaluator"),
+    );
+    let mut session = granite::interpreter::Interpreter::load(evaluator).unwrap();
+    let emit = |text: &str| {
+        let file = base.join("m.wisp");
+        std::fs::write(&file, text).unwrap();
+        compiler::emit_wisp_module(
+            &file,
+            &[root.join("wisp")],
+            &root.join("wisp/interpreter/runtime.wisp"),
+        )
+    };
+    let mut different = Vec::new();
+
+    let mut exports = String::from(
+        "(fn budget () s32 (begin (wisp-start) (global.set $wisp-steps 1000000) 0))\n",
+    );
+    let mut defines = String::new();
+    for (i, form) in READS.iter().enumerate() {
+        defines.push_str(&format!("(define f{i} (lambda () (quote {form})))\n"));
+        exports.push_str(&format!(
+            "(export (fn t{i} () string (begin (budget) (utf8-safe (show (w--m--f{i}))))))\n"
+        ));
+    }
+    match emit(&format!("(module m (provide f0)\n{defines})")) {
+        Ok(source) => {
+            let mut pkg = Package::compile(&format!("{source}\n{exports}"), "reads");
+            for (i, form) in READS.iter().enumerate() {
+                let compiled = pkg.call_granite(&format!("t{i}"), pack::abi::Value::Tuple(vec![]));
+                let interpreted = session.evaluate(&format!("(quote {form})")).unwrap();
+                if compiled != pack::abi::Value::String(interpreted.clone()) {
+                    different.push(format!("{form}\n  {interpreted}\n  {compiled:?}"));
+                }
+            }
+        }
+        Err(error) => different.push(format!("the forms aren't read: {error}")),
+    }
+
+    for bad in REFUSED {
+        let text = format!("(module m (provide f)\n  (define f (lambda () (quote {bad}))))");
+        let interpreted = session.evaluate(&text).unwrap();
+        // "error: line L, column C: why"
+        let (place, why) = interpreted
+            .strip_prefix("error: line ")
+            .and_then(|rest| rest.split_once(": "))
+            .unwrap_or_else(|| panic!("{bad}: {interpreted}"));
+        let place = format!("m.wisp:{}\n", place.replace(", column ", ":"));
+        match emit(&text) {
+            Ok(_) => different.push(format!("{bad}\n  {interpreted}\n  accepted")),
+            Err(error) if error.contains(why) && error.contains(&place) => {}
+            Err(error) => different.push(format!("{bad}\n  {interpreted}\n  {error}")),
+        }
+    }
+    // The session counts a column's bytes; the compiler, which shows the line, its characters.
+    let error = emit("(module é \"\\q\")").unwrap_err();
+    assert!(error.contains("m.wisp:1:12\n"), "{error}");
+    std::fs::remove_dir_all(&base).unwrap();
+    assert!(different.is_empty(), "{}", different.join("\n"));
+}
+
+/// What a compiled function answers with a quote in it is what the session answers (t-0e8a9b),
+/// and quasiquote, which isn't in the subset yet, is refused by name.
+#[test]
+fn compiled_quotes_are_quotes() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dir = module_files(
+        "quotes",
+        &[
+            (
+                "quotes.wisp",
+                "(module quotes (provide f g)
+                   (define f (lambda () '(\"p\" b)))
+                   (define g (lambda (x) (if (equal? x 'b) (list 'yes x) 'no))))",
+            ),
+            (
+                "quasi.wisp",
+                "(module quasi (provide f) (define f (lambda (x) `(a ,x))))",
+            ),
+        ],
+    );
+    let emit = |file: &str| {
+        compiler::emit_wisp_module(
+            &dir.join(file),
+            &[root.join("wisp")],
+            &root.join("wisp/interpreter/runtime.wisp"),
+        )
+    };
+    let quotes = emit("quotes.wisp");
+    let quasi = emit("quasi.wisp");
+    std::fs::remove_dir_all(&dir).unwrap();
+    let exports = r#"
+(fn shown ((v value)) string (show v))
+(fn budget () s32 (begin (wisp-start) (global.set $wisp-steps 1000000) 0))
+(export (fn t-f () string (begin (budget) (shown (w--quotes--f)))))
+(export (fn t-g () string (begin (budget) (shown (w--quotes--g (symbol "b"))))))
+"#;
+    let mut pkg = Package::compile(&format!("{}\n{exports}", quotes.unwrap()), "quotes");
+    for (f, want) in [("t-f", "(\"p\" b)"), ("t-g", "(yes b)")] {
+        assert_eq!(
+            pkg.call_granite(f, pack::abi::Value::Tuple(vec![])),
+            pack::abi::Value::String(want.into()),
+            "{f}"
+        );
+    }
+    let error = quasi.unwrap_err();
+    assert!(
+        error.contains("quasiquote isn't in the compiled subset"),
+        "{error}"
+    );
+}
