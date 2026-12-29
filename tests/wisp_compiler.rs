@@ -1566,6 +1566,78 @@ fn nested_patterns_match_compiled() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `_` in a compiled pattern takes any field and binds nothing, as interpreted
+/// (tests/interpreter.rs, test_interpreter_match_wildcards; t-c53965).
+#[test]
+fn wildcards_match_compiled() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let cases = [
+        ("(match (point 1 2) ((point _ _) 1))", "1"),
+        ("(match (point 1 2) ((point _ y) y))", "2"),
+        (
+            "(match (ok (point 1 2)) ((ok (point _ _)) 7) ((err _) 0))",
+            "7",
+        ),
+        (
+            "(match (line (point 1 2) (point 3 4)) ((line (point _ b) (point c _)) (list b c)))",
+            "(2 3)",
+        ),
+        (
+            "(match (line (point 1 2) (point 3 4)) ((line _ (point _ d)) d))",
+            "4",
+        ),
+        ("(let (_ 5) (match (ok 1) ((ok _) _)))", "5"),
+        // a lambda in the arm, or around the match, captures the outer one
+        (
+            "(let (_ 5) ((match (ok 1) ((ok _) (lambda (x) (+ x _)))) 1))",
+            "6",
+        ),
+        (
+            "(let (_ 5) ((lambda (r) (match r ((ok _) _))) (ok 1)))",
+            "5",
+        ),
+    ];
+    let mut defines = String::new();
+    let mut exports = String::from(
+        "(fn budget () s32 (begin (wisp-start) (global.set $wisp-steps 1000000) 0))\n",
+    );
+    for (i, (source, _)) in cases.iter().enumerate() {
+        defines += &format!("(define c{i} (lambda () {source}))\n");
+        exports += &format!("(export (fn t-{i} () string (begin (budget) (show (w--m--c{i})))))\n");
+    }
+    let module = |defines: &str| {
+        format!(
+            "(module m (provide c0) (record point (x s32) (y s32)) (record line (from point) (to point))\n{defines})"
+        )
+    };
+    let dir = module_files("wildcards", &[("m.wisp", &module(&defines))]);
+    let emit = || {
+        compiler::emit_wisp_module(
+            &dir.join("m.wisp"),
+            &[root.join("wisp")],
+            &root.join("wisp/interpreter/runtime.wisp"),
+        )
+    };
+    let mut pkg = Package::compile(&format!("{}\n{exports}", emit().unwrap()), "wildcards");
+    for (i, (source, want)) in cases.iter().enumerate() {
+        assert_eq!(
+            pkg.call(&format!("t-{i}"), pack::abi::Value::Tuple(vec![])),
+            pack::abi::Value::String((*want).into()),
+            "{source}"
+        );
+    }
+    // a name twice is still refused
+    let twice = "(ok (line (point _ a) (point _ a)))";
+    let text = module(&format!(
+        "(define c0 (lambda () (match (ok 1) ({twice} 1))))"
+    ));
+    std::fs::write(dir.join("m.wisp"), text).unwrap();
+    let error = emit().unwrap_err();
+    let why = format!("duplicate binding in match: {twice}");
+    assert!(error.contains(&why), "{error}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Forms of everything the reader accepts, for `compiled_wisp_is_read_as_the_session_reads_it`.
 const READS: &[&str] = &[
     // quotes (t-0e8a9b)

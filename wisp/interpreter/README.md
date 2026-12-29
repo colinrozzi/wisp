@@ -254,7 +254,14 @@ value's type has no case for is an error that names it, as is a wrong number of 
 ; error: wrong number of pattern bindings: (point x)
 ```
 
-Compiled Wisp has them too. Granite's own `match` binds names only.
+`_` takes any field and binds nothing, so a pattern can have several:
+
+```lisp
+(match (ok (point 20 22)) ((ok (point _ y)) y) ((err _) 0)) ; 22
+(match (point 20 22) ((point _ _) 1))                       ; 1
+```
+
+Compiled Wisp has nested patterns and `_` too. Granite's own `match` has no nested patterns.
 
 A list made with `list` goes where a `list<T>` is declared, if every item is a `T`, and is a
 `list<T>` from then on: `(team (list "x" "y"))` and `(team (list))` both make a

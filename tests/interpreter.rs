@@ -2968,6 +2968,47 @@ fn test_interpreter_match_nested_patterns() {
     );
 }
 
+/// `_` in a pattern takes any field and binds nothing, so a pattern can have several
+/// (t-c53965). Compiled, the same: tests/wisp_compiler.rs, wildcards_match_compiled.
+#[test]
+fn test_interpreter_match_wildcards() {
+    let mut s = session();
+    s.evaluate("(record point (x s32) (y s32)) (record line (from point) (to point))")
+        .unwrap();
+    for (source, expected) in [
+        ("(match (point 1 2) ((point _ _) 1))", "1"),
+        ("(match (point 1 2) ((point _ y) y))", "2"),
+        ("(match (point 1 2) ((point x _) x))", "1"),
+        (
+            "(match (ok (point 1 2)) ((ok (point _ _)) 7) ((err _) 0))",
+            "7",
+        ),
+        // the names around them still get their own fields
+        (
+            "(match (line (point 1 2) (point 3 4)) ((line (point _ b) (point c _)) (list b c)))",
+            "(2 3)",
+        ),
+        (
+            "(match (line (point 1 2) (point 3 4)) ((line _ (point _ d)) d))",
+            "4",
+        ),
+        // it binds nothing: a `_` from outside is still that one
+        ("(let (_ 5) (match (ok 1) ((ok _) _)))", "5"),
+        ("(match (ok 1) ((ok _) _))", "error: unbound symbol: _"),
+        // a name twice is still refused
+        (
+            "(match (line (point 1 2) (point 3 4)) ((line (point _ a) (point _ a)) 1))",
+            "error: duplicate binding in match: (line (point _ a) (point _ a))",
+        ),
+    ] {
+        eval(&mut s, source, expected);
+    }
+    // and in a macro's template
+    s.evaluate("(define-syntax second-of (syntax-rules () ((_ e) (match e ((line (point _ _) (point _ y)) y)))))")
+        .unwrap();
+    eval(&mut s, "(second-of (line (point 1 2) (point 3 4)))", "4");
+}
+
 /// (help) gives the step limit a session starts with (t-43897d).
 #[test]
 fn test_interpreter_help_names_the_step_limit() {

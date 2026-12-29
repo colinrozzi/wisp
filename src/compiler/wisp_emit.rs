@@ -701,7 +701,7 @@ fn number_literal(e: &SExpr) -> Option<String> {
 
 /// The names a `match` pattern binds, in the order they are written, whatever their depth
 /// (patterns.wisp's pattern-names). An error, in the interpreter's words, if it isn't a
-/// pattern: `(case part ...)`, each part a name or a pattern.
+/// pattern: `(case part ...)`, each part a name, `_`, which binds nothing, or a pattern.
 fn pattern_names(pattern: &SExpr, out: &mut Vec<String>) -> Result<(), String> {
     let parts = items(pattern)
         .filter(|p| p.first().and_then(sym).is_some())
@@ -710,7 +710,9 @@ fn pattern_names(pattern: &SExpr, out: &mut Vec<String>) -> Result<(), String> {
         if items(part).is_some() {
             pattern_names(part, out)?;
         } else if let Some(n) = sym(part) {
-            out.push(n.into());
+            if n != "_" {
+                out.push(n.into());
+            }
         } else {
             return Err(format!(
                 "match expects a name or a pattern, not {}: {}",
