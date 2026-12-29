@@ -446,4 +446,12 @@ impl SourceReader {
     pub(crate) fn read(&self, source: &str) -> Result<Value> {
         self.0.call("read-source", source)
     }
+
+    /// `unknown-name`'s answer: why compiled code can't use `name`, or "" if it can.
+    pub(crate) fn unknown_name(&self, name: &str) -> Result<String> {
+        match self.0.call("unknown-name", name)? {
+            Value::String(why) => Ok(why),
+            _ => bail!("reader returned a non-string value"),
+        }
+    }
 }

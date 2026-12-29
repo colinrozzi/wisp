@@ -175,6 +175,16 @@ something its package can't export, such as a value or a function with no contra
 
 *Ticket t-060483, which suggested it, and its PR.*
 
+These parts were decided in building it (ticket t-75562378f186):
+
+- **A name nothing defines is refused as it compiles,** with the session's error, even in a
+  branch that would never run. A session has to wait, because the name may be defined later;
+  a compiled module is complete, so a typo needn't wait for a user to reach it.
+- **A name the session has and compiled Wisp doesn't isn't called unbound:** it "isn't in the
+  compiled subset".
+- **The interpreter's own code says which names are builtins** (`unknown-name` in
+  `wisp/interpreter/read-module.wisp`), so the compiler has no list to fall behind.
+
 ## The self-hosted compiler is frozen
 
 The Granite compiler written in Granite is a demonstration that bootstrapping works. It is

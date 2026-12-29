@@ -22,7 +22,7 @@
 //! A record is the runtime's own `aggregate`, its type entered in the package's `$types` on
 //! first use, so constructors, accessors, type checks and `match` are the runtime's.
 
-use super::wisp_read::read_forms;
+use super::wisp_read::{check_builtin, read_forms};
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -820,6 +820,27 @@ const SPECIAL: &[&str] = &[
     "list-new",
 ];
 
+/// The session's other forms, which compiled code can't use inside a define.
+const SESSION_FORMS: &[&str] = &[
+    "some",
+    "none",
+    "global",
+    "global.get",
+    "global.set",
+    "module",
+    "provide",
+    "require",
+    "reload",
+    "trait",
+    "derive",
+    "instance",
+    "fn",
+    "record",
+    "variant",
+    "export",
+    "include",
+];
+
 /// What the reader gives for `x ,x ,@x #'x #`x #,x and #,@x.
 const TEMPLATES: &[&str] = &[
     "quasiquote",
@@ -878,6 +899,8 @@ struct Emitter {
     records: BTreeMap<String, BTreeMap<String, String>>,
     /// the builtin names the program uses as values, which `wisp-builtin` calls
     builtin_values: BTreeSet<String>,
+    /// the runtime (runtime.wisp), whose reader knows the builtins (check_builtin)
+    runtime: PathBuf,
     /// the host files (host_builtin) the program's host calls need
     host_files: BTreeSet<&'static str>,
     /// the host files' records (host_records), and those the program names
@@ -1016,6 +1039,15 @@ impl Emitter {
         }
     }
 
+    /// Refuse a name that is no local, define or import, unless it is a builtin that
+    /// compiled code can call.
+    fn check_builtin(&self, name: &str) -> Result<(), String> {
+        if direct_builtin(name).is_some() || host_builtin(name).is_some() {
+            return Ok(());
+        }
+        check_builtin(name, &self.runtime)
+    }
+
     fn var(&mut self, s: &str, locals: &[Local]) -> Result<String, String> {
         if let Some(l) = locals.iter().rev().find(|l| l.name == s) {
             return Ok(l.expr.clone());
@@ -1045,7 +1077,9 @@ impl Emitter {
             Some(Global::Field { name, id, index }) => {
                 format!("(field-reader {} ({id}) {index})", granite_string(&name))
             }
+            None if s == "nil" => "(nil)".into(),
             None => {
+                self.check_builtin(s)?;
                 self.builtin_values.insert(s.to_string());
                 format!("(builtin {})", granite_string(s))
             }
@@ -1053,6 +1087,12 @@ impl Emitter {
     }
 
     fn form(&mut self, v: &[SExpr], locals: &[Local]) -> Result<String, String> {
+        if let [_, colon, _] = v
+            && sym(colon) == Some(":")
+        {
+            let form = v.iter().map(shown).collect::<Vec<_>>().join(" ");
+            return Err(format!("({form}) isn't in the compiled subset"));
+        }
         let head = sym(&v[0]);
         let shadowed = head.is_some_and(|h| locals.iter().any(|l| l.name == h));
         if let (Some(h), false) = (head, shadowed) {
@@ -1100,9 +1140,9 @@ impl Emitter {
                     }
                     Global::Value { .. } => {}
                 }
-            } else if TEMPLATES.contains(&h) {
+            } else if TEMPLATES.contains(&h) || SESSION_FORMS.contains(&h) {
                 return Err(format!("{h} isn't in the compiled subset"));
-            } else {
+            } else if h != "nil" {
                 // not a local, not a define: a builtin. One with its own runtime function
                 // is called directly (the interpreter routes its name there too, so the
                 // code and messages are the same); any other goes by name.
@@ -1127,6 +1167,7 @@ impl Emitter {
                         format!("({direct} {})", Self::list_of(&names))
                     });
                 }
+                self.check_builtin(h)?;
                 let name = granite_string(h);
                 return self.with_args(&v[1..], locals, |_, names| {
                     format!("(call-builtin {name} {})", Self::list_of(&names))
@@ -1497,6 +1538,7 @@ pub(crate) fn emit_wisp_shared(
         lifted: vec![],
         records: BTreeMap::new(),
         builtin_values: BTreeSet::new(),
+        runtime: runtime.to_path_buf(),
         host_files: BTreeSet::new(),
         host_records: host_records(runtime.parent().unwrap_or(Path::new(".")))?,
         used_host_records: BTreeSet::new(),

@@ -1121,7 +1121,7 @@ The bridge (`interpreter/rpc.wisp`) is uniform, so adding a verb is small:
    bounds check, and `i32.and`/`i32.or` evaluate both sides, so guard an optional
    argument with `(if (i32.ge_s n 3) (check (list-get args 2)) 0)`, not
    `(i32.and (i32.ge_s n 3) (check (list-get args 2)))` (ticket 0050).
-3. One clause each in `host-builtin?` and `apply-host-verb` (flat `cond`), the verb
+3. One clause each in `host-builtin?` (`host-names.wisp`) and `apply-host-verb` (flat `cond`), the verb
    in `(help)` and in the table above (`tests/host_verb_docs.rs` checks the table).
 4. Register the interface's handler once in `legacy-host/src/lib.rs` (real Theater
    deployments enable handlers via the manifest instead), and stub it in

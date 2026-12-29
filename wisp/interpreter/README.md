@@ -65,7 +65,8 @@ than two, working from the left: `(- 10 1 2)` is 7. `#t` and `#f` read as `true`
 takes any number of values, with `cons`, `car`, and `cdr` for list operations.
 A name Lisp users expect but Wisp lacks (`print`, `set!`, `let*`, ...), or one from the
 standard library that isn't required yet (`map`, `split`, ...), gets an "unbound symbol"
-error that says what to write.
+error that says what to write. A session gives the error when the name is evaluated; a module
+compiled with `bundle --compile` is refused for it, even in code that would never run.
 An error raised inside a function ends with that function and its module:
 `error: car/cdr expects a list (in boom, module main)`. A `lambda` made inside a function
 counts as part of it, and one no `define` named is `a lambda`. A wrong argument (a count, a type
