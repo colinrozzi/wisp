@@ -170,6 +170,26 @@ get the Rust compiler's new features
   `f64`. `std/unsigned.wisp` includes it and adds the unsigned types, which wrap at
   their own width, and `=` for `bool`.
 
+### Match
+
+```lisp
+(record point (x s32) (y s32))
+(variant shape (dot point) (line point point) (blank))
+
+(fn f ((r result<shape string>)) s32
+  (match r
+    ((ok (dot (point x y))) (i32.add x y))
+    ((ok other) 1)
+    ((err e) (string-len e))))
+```
+
+- A part of a pattern is a name, which takes whatever is there, `_`, which takes it and binds
+  nothing, or a pattern it has to match.
+  A record is matched as a one-case variant named after it.
+- The first arm that matches is taken, and the wildcard `(_)` only when no other does.
+- Every value needs an arm: without `((ok other) 1)`, that one is refused with
+  `non-exhaustive match: missing (ok (line _ _))`.
+
 ### Contracts
 
 ```lisp

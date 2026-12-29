@@ -204,6 +204,21 @@ type arguments; any other `<` is part of a symbol.
 *Decided 2026-12-25 ([docs/proposals/TYPE-SYNTAX.md](docs/proposals/TYPE-SYNTAX.md), #222; ticket
 t-0d8c29).*
 
+## A pattern means the same in both languages
+
+Granite's `match` takes a pattern inside a pattern because Wisp's does, and reads it the same
+way: the first arm that matches is taken, a name takes anything, `_` does too and binds
+nothing, and a record is a one-case variant named after it.
+
+**Why:** Wisp is compiled through Granite and shaped to echo it, so a pattern that moves
+between them shouldn't change its meaning.
+
+**So:** they differ only in when a mistake is found. What Wisp reports as it runs (an unknown
+case, a wrong number of parts, a value with no arm), Granite refuses as it compiles.
+
+*That they mean the same: ticket t-b58e16. The reason, and records at the top of a pattern:
+decided in building it.*
+
 ## Text in another language is written as it is
 
 `#"..."#` is a raw string: everything up to the first `"#`, exactly, with no escapes. Text that

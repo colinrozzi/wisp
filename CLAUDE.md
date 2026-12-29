@@ -113,6 +113,8 @@ embedded in the module to convert arguments and results.
 - `type_syntax.rs` — the `<>` forms, read as lists: `list<T>` → `(list T)`; its tests hold
   Wisp's reader to the same table.
 - `macros.rs` — defmacro, syntax-rules, syntax-case, pattern matching.
+- `patterns.rs` — a `match` pattern inside a pattern, or on a record: what it binds, and whether
+  every value has an arm. Both back-ends try the arms in order (`match_arms`).
 - `lower.rs` — `expand_generics()`/`Lowering`: monomorphize generics/traits, expand
   `derive`, resolve generic ADTs by name.
 - `typecheck.rs` — `check_expr()` (inference with numeric widening; its errors are placed
@@ -155,7 +157,7 @@ Generics: `(fn name<T U> (params) ret body)` is a template, monomorphized per co
 Higher-order functions: a parameter typed `fn<arg... -> ret>` takes a function *name*, resolved at compile time — `(map f xs)` specializes to `map--f--T` with `f` inlined (defunctionalization; no runtime closures).
 Imports/Exports: `(import module func ((param type) ...) return-type)`; `(export name)` or `(export (fn ...))`.
 **Variants/records:** `(variant name (case payload...) ...)`, `(record name (field type) ...)`; both may be generic (`(variant Name<T ...> ...)`), monomorphized by name in lowering.
-**Match:** `(match e ((case binding...) body) ...)` — exhaustive, `_` wildcard supported.
+**Match:** `(match e ((case part...) body) ...)` — exhaustive; a part is a name, `_` (binds nothing) or a pattern, `((ok (point x y)) body)`; a record is matched as a one-case variant. The first arm that matches is taken, the wildcard `(_)` only when no other does.
 **Traits/instances:** `(trait Name<T ...> (fn method (params) : ret) ...)` + `(instance Name<Type ...> (fn method ... body) ...)`; resolve at compile time, expected type disambiguates return-typed methods.
 **Deriving:** `(derive Trait Type)` generates an instance at compile time (`Eq` on records and variants).
 **Substructural:** `lin<T>` = used exactly once, `aff<T>` = at most once; checker-only (erases to `T`). A variant case payload may be `lin<T>`/`aff<T>` — type-state (a linear value whose structural type narrows on `match`).
