@@ -344,6 +344,9 @@ const USES: &[&str] = &[
     "(cdr v)",
     "(string->bytes v)",
     "(bytes->string v)",
+    "(bytes-slice v 0 1)",
+    "(bytes-concat v)",
+    "(bytes-concat (list v v))",
     "(take v)",
 ];
 
