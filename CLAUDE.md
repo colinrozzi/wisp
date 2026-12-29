@@ -120,6 +120,8 @@ embedded in the module to convert arguments and results.
   `check_fn_linearity()`/`linear_uses()` (the substructural checker).
 - `contracts.rs` — `requires`/`ensures`: their operators (`ContractOp`), parsing, typing and
   the purity check. (`wisp_contract.rs` is something else: Wisp's contract-out.)
+- `contract_checks.rs` — writes contracts into the typed `Program` as ordinary code, before
+  either back-end (`contract_int.wisp`: their integers beyond 64 bits).
 - `codegen.rs` — `generate_wat_pack()` (the one code generator), `generate_pact()`, CGRF/Pack encode+decode glue.
 - `heap.rs` — the heap runtime it emits: block headers, size-class allocator, growth, debug heap.
 - `rc.rs` — reference counting: ownership, borrowing, drop functions, the heap verifier.
@@ -155,7 +157,7 @@ Imports/Exports: `(import module func ((param type) ...) return-type)`; `(export
 **Traits/instances:** `(trait Name<T ...> (fn method (params) : ret) ...)` + `(instance Name<Type ...> (fn method ... body) ...)`; resolve at compile time, expected type disambiguates return-typed methods.
 **Deriving:** `(derive Trait Type)` generates an instance at compile time (`Eq` on records and variants).
 **Substructural:** `lin<T>` = used exactly once, `aff<T>` = at most once; checker-only (erases to `T`). A variant case payload may be `lin<T>`/`aff<T>` — type-state (a linear value whose structural type narrows on `match`).
-**Contracts:** `(requires c ...)` then `(ensures (r) c ...)` between the return type (and `where`) and the body. Parsed and type-checked only: **not checked at run time yet**. Inside one: `and or not ==> ==`, `+ - *` and `< <= > >=` on unbounded integers, `(forall (i lo hi) c)`, `(exists (x xs) c)`; no impure calls. See `docs/proposals/VERIFICATION.md` §2.
+**Contracts:** `(requires c ...)` then `(ensures (r) c ...)` between the return type (and `where`) and the body. Checked at run time in both back-ends: `requires` by default, `ensures` with `--contracts all` (`GRANITE_CONTRACTS` overrides). Inside one: `and or not ==> ==`, `+ - *` and `< <= > >=` on unbounded integers, `(forall (i lo hi) c)`, `(exists (x xs) c)`; no impure calls. See `docs/proposals/VERIFICATION.md` §2.
 **Capabilities:** `(capability Name)` declares an unforgeable linear resource; `(with-cap (c Name) body)` mints it (RAII, released strictly last), `(& c)` borrows without consuming, `(release-cap c)` is the terminal consumer.
 **Macros:** `(defmacro name (params...) template)`; quasiquote `` `expr ``, unquote `,expr`, splice `,@expr`.
 **Globals:** `(global $name type mut|const init-value)`, `(global.get $name)`, `(global.set $name value)`.
