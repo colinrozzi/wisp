@@ -198,8 +198,7 @@ t-0d8c29).*
 
 Granite's `match` takes a pattern inside a pattern because Wisp's does, and reads it the same
 way: the first arm that matches is taken, a name takes anything, `_` does too and binds
-nothing, and a record is a one-case
-variant named after it.
+nothing, and a record is a one-case variant named after it.
 
 **Why:** Wisp is compiled through Granite and shaped to echo it, so a pattern that moves
 between them shouldn't change its meaning.
