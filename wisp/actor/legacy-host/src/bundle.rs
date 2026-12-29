@@ -274,7 +274,7 @@ fn compile_modules(
     }
     let runtime = scratch.join("interpreter/runtime.wisp");
     let roots = [src.clone(), scratch.to_path_buf()];
-    let shared = shared_modules(shape, sources, &src, scratch, &roots)?;
+    let shared = shared_modules(shape, sources, &src, scratch, &roots, &runtime)?;
     let mut emitted = vec![];
     for (module, shared) in shape.compile.iter().zip(&shared) {
         emitted.push(
@@ -381,6 +381,7 @@ fn shared_modules(
     src: &Path,
     scratch: &Path,
     roots: &[std::path::PathBuf],
+    runtime: &Path,
 ) -> Result<Vec<Vec<String>>> {
     let rel = |p: &Path| -> String {
         p.strip_prefix(src)
@@ -394,7 +395,7 @@ fn shared_modules(
         shape.compile.iter().map(|m| m.path.clone()).collect();
     let mut stateful: BTreeMap<String, usize> = BTreeMap::new();
     for (k, module) in shape.compile.iter().enumerate() {
-        let embedded = granite::compiler::wisp_embedded(&src.join(&module.path), roots)
+        let embedded = granite::compiler::wisp_embedded(&src.join(&module.path), roots, runtime)
             .map_err(|e| anyhow::anyhow!("compiling {}: {e}", module.path))?;
         for e in embedded {
             in_packages.insert(rel(&e.path));

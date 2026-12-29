@@ -1,4 +1,5 @@
-; Reader for the interpreted REPL. Adapted from examples/wisp-compiler.wisp.
+; Wisp's reader, and the one definition of its syntax. A session, `theater-repl check` and
+; the compiler (read-module.wisp) all read with it. Adapted from examples/wisp-compiler.wisp.
 ; Syntax and runtime data share the same values; malformed input is a failure.
 
 (include "values.wisp")
@@ -51,18 +52,6 @@
       (if (i32.or (string=? s "false") (string=? s "#f")) (boolean 0)
         (if (numeric-token? s) (read-number s) (symbol s))))))
 
-; A one-byte string holding `code` (0-255). A string is a [len:u32][bytes]
-; buffer, so build that buffer in a raw block, copy it into a string with
-; string-from-addr, and free the raw block.
-(fn byte->string ((code s32)) string
-  (let (buf (heap-alloc 5))
-    (begin
-      (i32.store buf 1)
-      (i32.store8 (i32.add buf 4) code)
-      (let (s (string-from-addr buf))
-        (begin (heap-free buf) s)))))
-
-
 ; The byte that the one-letter escape `\e` stands for, or -1 if it is unknown.
 ; \x is not here: it reads two more characters (see read-hex-escape).
 (fn simple-escape ((e s32)) s32
@@ -104,8 +93,7 @@
 
 ; ---- raw strings: #"..."# ----
 ; Everything up to the first `"#`, with no escapes. More `#`, as many at both ends, are for
-; text that contains that. Granite's tokenizer (src/compiler/tokenizer.rs), which reads
-; compiled Wisp, has the same rule.
+; text that contains that. Granite's tokenizer (src/compiler/tokenizer.rs) has the same rule.
 
 (fn skip-hashes ((src string) (pos s32)) s32
   (if (i32.ge_s pos (string-len src)) pos
