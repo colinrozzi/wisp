@@ -268,6 +268,8 @@ there these errors, and a value no arm is for, are found as it compiles.
 A list made with `list` goes where a `list<T>` is declared, if every item is a `T`, and is a
 `list<T>` from then on: `(team (list "x" "y"))` and `(team (list))` both make a
 `(record team (members list<string>))`.
+`call` does the same for a parameter that the other actor declares as a list: `(call core "f" (list "x"))`
+and `(call core "f" (list))` both fit a `list<string>`.
 
 A record a host call answers can be read by its fields, `(ticket.title t)`, at top level and in
 every module, once the first one has arrived. It needs no declaration.

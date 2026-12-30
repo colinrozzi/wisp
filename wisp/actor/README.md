@@ -918,6 +918,13 @@ missing here or is called differently in the two. Arguments in `[…]` are optio
 | chain recorder⁸ | `(chain-watch id)` · `(chain-head id)` · `(chain-tail id n)` · `(chain-verify id)` · `(chain-unwatch id)` |
 | meta | `(help)` · `(help "tcp")` · `(help "triggers")` · `(help "modules")` · `(help "fs-read")` → any name's argument and result types, and its module · `(help "signatures")` → all of them · `(events-after N)` · `(event-read c)` · `(event-ack c seq)` · `(event-cursors)` · `(event-cursor c)` · `(event-cursor-drop c)` · `(event-head)` · `(poll-events)` · `(event-buffer N)` · `(event-skip)` · `(handles)` · `(modules)` → `((name source) …)`, the modules loaded and what `reload` reads each from (`""` if defined in the session) · `(memory-stats)` · `(step-limit [N])` → the steps an evaluation or handler call may take; N (1000 to 20000000, the default) sets it from the next one and returns the old limit |
 
+`call` gives a plain list, `(list "a")`, `(list)` or `'()`, the type its parameter declares, on its
+own, in another list or in an option: a `list<string>` parameter takes it as it takes
+`(list-new string)`. It asks `describe` for the callee's types, and only when an argument has such a
+list. Items aren't converted (a `list<s64>` takes `(list 1s64)`, not `(list 1)`; a `list<u8>` does
+take bytes written as `(list 1 2)`), and a list that doesn't fit isn't sent:
+`(err "call: peers of ntwk:tickets/core.start takes list<string>, and got s32 where string goes")`.
+
 ¹ Self-targeted blocking calls — `(exports (self))`, `(implements (self) …)`,
 `(call (self) …)`, `(actor-state (self))` — would deadlock (the actor can't
 service its own request mid-eval), so they now return an immediate error instead

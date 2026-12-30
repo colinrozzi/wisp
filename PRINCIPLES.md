@@ -167,6 +167,24 @@ These parts were decided in building it (ticket t-d6e518):
 **So:** a change to Wisp's syntax is a change to `reader.wisp`, and no other part of the compiler
 or the tools should read Wisp in its own way.
 
+## An untyped list takes the type it is given to
+
+`(list "a")` says what is in the list and not its type. Where a type is declared, it becomes that
+type: in a record's field, a typed function's parameter, and a parameter of another actor's
+function, which `call` learns from `describe`.
+
+**Why:** the refusal it replaces said only "failed to convert parameter", and `(list-new string)`
+is hard to guess from that.
+
+These parts were decided in building it (ticket t-16ed9b), for `call`:
+
+- **Only the list is given a type, not its items.** An `s32` where the callee wants an `s64` is
+  refused, as in a record's field; a `list<u8>` takes integers in range, as `list-push` does.
+- **What doesn't fit isn't sent.** The answer is an `(err ...)`, as the callee's own refusal is,
+  that names the parameter and its type.
+- **What `describe` doesn't say is the callee's to judge:** the argument goes as it is.
+- **`marshal` still encodes a value by its own type alone.** The type is given before it.
+
 ## A `defmacro` isn't exported
 
 A module can provide a `define-syntax` macro but not a `defmacro`. A `defmacro`'s names are
