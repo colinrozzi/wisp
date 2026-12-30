@@ -548,15 +548,21 @@
   (if (i32.ge_s i (list-len args)) acc
     (args-from args (i32.add i (i32.const 1)) (list-push acc (list-get args i)))))
 
+; A plain list among them is given the type its parameter declares first.
+(include "call-lists.wisp")
 (fn apply-call ((args (list value))) value
   (if (i32.lt_s (list-len args) (i32.const 2)) (failure "call expects (call actor-id function arg ...)")
     (if (i32.and (string-arg? (list-get args 0)) (string-arg? (list-get args 1)))
       (if (self? (as-string (list-get args 0)))
         (failure "call on self deadlocks (an actor cannot call itself mid-eval); target another actor")
-        (let (params (sequence (args-from args (i32.const 2) (list-new value))))
-          (let (full (sequence (list-push (list-push (list-push (list-push (list-new value)
-                       (list-get args 0)) (list-get args 1)) params) (sequence (list-new value)))))
-            (unmarshal (call-raw (marshal full))))))
+        (let (params (call-arguments (as-string (list-get args 0)) (as-string (list-get args 1))
+                       (args-from args (i32.const 2) (list-new value))))
+          (value-case params
+            ((failure why) (unmarshal-failed why))   ; an err, as the callee's own refusal is
+            (else
+              (let (full (sequence (list-push (list-push (list-push (list-push (list-new value)
+                           (list-get args 0)) (list-get args 1)) params) (sequence (list-new value)))))
+                (unmarshal (call-raw (marshal full))))))))
       (failure "call expects actor-id and function as strings"))))
 
 ; Simple-typed host bindings: the typed wrapper's result is already an interp
@@ -929,7 +935,7 @@
 ; (marshal value) -> list<u8>: the Pack `any` CGRF blob ([len:u32][cgrf]) as bytes.
 ; (unmarshal bytes) -> value: decode such a blob back to a Wisp value. These expose
 ; the interpreter's own codec so Wisp can speak CGRF v3 wires directly (e.g. framed
-; pact payloads over tcp). marshal/read-bytes/write-bytes/any-* live in marshal.wisp.
+; pact payloads over tcp). marshal/read-elements/write-elements/any-* live in marshal.wisp.
 (fn apply-marshal ((args (list value))) value
   (if (i32.ne (list-len args) 1) (failure "marshal expects (marshal value)")
     (let (addr (any-addr (marshal (list-get args 0))))
@@ -939,7 +945,7 @@
 (fn unmarshal-bytevals ((items (list value))) value
   (let (buf (heap-alloc (i32.add (list-len items) (i32.const 16))))
     (begin
-      (write-bytes buf items (i32.const 0))
+      (write-elements buf (i32.const 1) items (i32.const 0))
       (if (if (i32.ge_s (list-len items) (i32.const 4))
             (i32.le_u (i32.load buf) (i32.sub (list-len items) (i32.const 4))) 0)
         (let (blob (any-from-addr buf))

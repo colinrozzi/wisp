@@ -1,9 +1,8 @@
 ; marshal.wisp — convert an interpreter `value` to a Pack dynamic `any` (CGRF).
 ;
 ; One recursive, tag-directed, TOTAL map: each interpreter type has exactly one
-; Pack type. No coercion, no target type, no consulting rpc.describe — the value's
-; own type decides its encoding. A type mismatch against a callee's parameter is
-; a type error at the call site, not papered over here.
+; Pack type. No coercion and no target type here: the value's own type decides its
+; encoding. `call` gives a plain list its callee's type first (call-lists.wisp).
 ;
 ; Built entirely in Wisp over the `any` byte-view primitives (heap-alloc,
 ; any-from-addr, string-addr) + raw stores — no per-type compiler support.
@@ -178,23 +177,52 @@
           (i32.store (i32.add cur (i32.const 4)) (i32.sub (i32.add e (i32.const 9)) (i32.add cur (i32.const 8))))
           (take-node (i32.sub (i32.add e (i32.const 9)) cur)))))))
 
-; list<u8> -> Array node (0x15): [elem-tag:u8][count:u32][contiguous bytes].
-(fn byte-of ((v value)) s32 (value-case v ((byte-value b) b) (else 0)))
-(fn write-bytes ((addr s32) (items (list value)) (i s32)) s32
+; list<u8> and the other fixed-width elements (numbers, bools) -> Array node (0x15):
+; [elem-tag:u8][count:u32][contiguous elements]. Pack refuses a List node of these.
+;
+; The bytes an element with type tag TAG takes there; 0 if it isn't fixed-width.
+(fn array-width ((tag s32)) s32
+  (if (i32.or (i32.eq tag 1) (i32.or (i32.eq tag 12) (i32.eq tag 16))) 1        ; bool u8 s8
+    (if (i32.or (i32.eq tag 13) (i32.eq tag 17)) 2                              ; u16 s16
+      (if (i32.or (i32.or (i32.eq tag 2) (i32.eq tag 4)) (i32.or (i32.eq tag 14) (i32.eq tag 18))) 4   ; s32 f32 u32 char
+        (if (i32.or (i32.or (i32.eq tag 3) (i32.eq tag 5)) (i32.or (i32.eq tag 15) (i32.eq tag 19))) 8 ; s64 f64 u64 flags
+          0)))))
+(fn store-bits ((addr s32) (width s32) (n s32)) s32
+  (begin
+    (if (i32.eq width 1) (begin (i32.store8 addr n) 0)
+      (if (i32.eq width 2) (begin (i32.store16 addr n) 0)
+        (if (i32.eq width 4) (begin (i32.store addr n) 0) (begin (i64.store addr (i64.extend_i32_s n)) 0))))
+    0))
+(fn store-wide ((addr s32) (width s32) (n s64)) s32
+  (if (i32.eq width 8) (begin (i64.store addr n) 0) (store-bits addr width (i32.wrap_i64 n))))
+(fn store-element ((addr s32) (width s32) (v value)) s32
+  (value-case v
+    ((integer n) (store-bits addr width n))
+    ((byte-value n) (store-bits addr width n))
+    ((boolean b) (store-bits addr width b))
+    ((u16-value n) (store-bits addr width n))
+    ((u32-value n) (store-bits addr width n))
+    ((wide-integer n) (store-wide addr width n))
+    ((u64-value n) (store-wide addr width n))
+    ((single f) (if (i32.eq width 4) (begin (f32.store addr f) 0) (store-bits addr width 0)))
+    ((double d) (if (i32.eq width 8) (begin (f64.store addr d) 0) (store-bits addr width 0)))
+    (else (store-bits addr width 0))))
+(fn write-elements ((addr s32) (width s32) (items (list value)) (i s32)) s32
   (if (i32.ge_s i (list-len items)) (i32.const 0)
     (begin
-      (i32.store8 (i32.add addr i) (byte-of (list-get items i)))
-      (write-bytes addr items (i32.add i (i32.const 1))))))
-(fn enc-array-u8 ((items (list value))) s32
+      (store-element (i32.add addr (i32.mul i width)) width (list-get items i))
+      (write-elements addr width items (i32.add i (i32.const 1))))))
+(fn enc-array ((tag s32) (items (list value))) s32
   (let (count (list-len items))
-    (let (cur (global.get $enc-cur))
-      (begin
-        (i32.store cur (i32.const 21))                                 ; kind=Array 0x15
-        (i32.store (i32.add cur (i32.const 4)) (i32.add (i32.const 5) count)) ; payload_len
-        (i32.store8 (i32.add cur (i32.const 8)) (i32.const 12))        ; elem tag = u8
-        (i32.store (i32.add cur (i32.const 9)) count)
-        (write-bytes (i32.add cur (i32.const 13)) items 0)
-        (take-node (i32.add (i32.const 13) count))))))
+    (let (size (i32.mul count (array-width tag)))
+      (let (cur (global.get $enc-cur))
+        (begin
+          (i32.store cur (i32.const 21))                                 ; kind=Array 0x15
+          (i32.store (i32.add cur (i32.const 4)) (i32.add (i32.const 5) size)) ; payload_len
+          (i32.store8 (i32.add cur (i32.const 8)) tag)
+          (i32.store (i32.add cur (i32.const 9)) count)
+          (write-elements (i32.add cur (i32.const 13)) (array-width tag) items 0)
+          (take-node (i32.add (i32.const 13) size)))))))
 
 ; Packed bytes -> the same Array node, its data copied in one block.
 (fn enc-array-u8-bytes ((b string)) s32
@@ -270,13 +298,11 @@
     ; A heterogeneous s-expression marshals to a positional Tuple.
     ((sequence items)
       (enc-tuple-node (enc-children items 0 (list-new s32))))
-    ; Homogeneous list: fixed-width primitives (u8) -> Array; string -> List node.
-    ; Other element types (s32/s64/.../nested) are the next increment.
-    ; u8 lists use the packed Array node; every other element type (string,
-    ; nested) uses a List node whose element type-tag write-type-tag now encodes.
+    ; Homogeneous list: fixed-width elements -> the packed Array node; every other type
+    ; (string, nested) -> a List node, whose element type-tag write-type-tag encodes.
     ((typed-list element items)
-      (if (i32.eq (tag-of-type element) (i32.const 12)) (enc-array-u8 items)
-        (enc-list-node element items)))
+      (let (tag (tag-of-type element))
+        (if (array-width tag) (enc-array tag items) (enc-list-node element items))))
     ((bytes b) (enc-array-u8-bytes b))
     ; Typed compound values: tuple -> Tuple, some/none -> Option, ok/err -> Result.
     ; `ty` is the type descriptor; its inner/ok/err types (possibly compound) are
@@ -405,7 +431,7 @@
     ((text s) (i32.add (i32.const 12) (pstring-len s)))
     ((sequence items) (children-bound (i32.const 12) items))
     ((typed-list element items)
-      (if (i32.eq (tag-of-type element) (i32.const 12)) (i32.add (i32.const 13) (list-len items))
+      (if (array-width (tag-of-type element)) (i32.add (i32.const 13) (i32.mul (list-len items) (array-width (tag-of-type element))))
         (children-bound (i32.add (i32.const 12) (tag-bound element)) items)))
     ((bytes b) (i32.add (i32.const 13) (bytes-len b)))
     ((compound ty case fields)
@@ -444,6 +470,7 @@
 (global $dec-why string mut 0)         ; the first failure's reason
 (global $dec-max-depth s32 const 256)
 (global $dec-u8-text s32 mut 0)        ; 1: a u8 array decodes to one string (unmarshal-text)
+(global $dec-plain s32 mut 0)          ; 1: a record decodes to its fields, by name (unmarshal-plain)
 
 (fn dec-fail ((why string)) s32
   (begin
@@ -579,24 +606,42 @@
       (typed-list elem
         (unmarshal-children (i32.add p (i32.const 4)) (rd32 p) 0 (list-new value))))))
 
-; Array node (0x15): [elem-type-tag][count:u32][contiguous data]. Only u8 (width 1)
-; is handled for now; other widths are the next increment.
-(fn read-bytes ((addr s32) (count s32) (i s32) (acc (list value))) (list value)
+; Array node (0x15): [elem-type-tag][count:u32][contiguous data], as enc-array writes it.
+(fn read-element ((addr s32) (tag s32)) value
+  (if (i32.eq tag 1) (boolean (i32.ne (i32.load8_u addr) 0))
+    (if (i32.eq tag 2) (integer (i32.load addr))
+      (if (i32.eq tag 3) (wide-integer (i64.load addr))
+        (if (i32.eq tag 4) (single (f32.load addr))
+          (if (i32.eq tag 5) (double (f64.load addr))
+            (if (i32.eq tag 12) (byte-value (i32.load8_u addr))
+              (if (i32.eq tag 13) (u16-value (i32.load16_u addr))
+                (if (i32.eq tag 14) (u32-value (i32.load addr))
+                  (if (i32.eq tag 16) (integer (i32.load8_s addr))
+                    (if (i32.eq tag 17) (integer (i32.load16_s addr))
+                      (if (i32.eq tag 18) (integer (i32.load addr))       ; char: its code point
+                        (u64-value (i64.load addr))))))))))))))            ; u64, flags
+(fn read-elements ((addr s32) (tag s32) (width s32) (count s32) (i s32) (acc (list value))) (list value)
   (if (i32.ge_s i count) acc
-    (read-bytes addr count (i32.add i (i32.const 1))
-      (list-push acc (byte-value (i32.load8_u (i32.add addr i)))))))
+    (read-elements addr tag width count (i32.add i (i32.const 1))
+      (list-push acc (read-element (i32.add addr (i32.mul i width)) tag)))))
 (fn unmarshal-array ((payload s32)) value
   (let (elem (read-type-tag payload))
     (let (p (global.get $tag-end))
       (let (count (rd32 p))
-        (if (dec-has (i32.add p (i32.const 4)) count)
-          ; [count:u32][bytes] is a Pack string's layout, so u8 data is read in
-          ; one piece, as text if that is wanted, else as packed bytes: no boxed
-          ; byte per byte (0157)
-          (if (i32.eq (rd8 payload) (i32.const 12))
-            (if (global.get $dec-u8-text) (text (rdstr p)) (bytes (rdstr p)))
-            (typed-list elem (read-bytes (i32.add p (i32.const 4)) count 0 (list-new value))))
-          (nil))))))
+        (let (data (i32.add p (i32.const 4)))
+          (if (dec-has data count)
+            ; [count:u32][bytes] is a Pack string's layout, so u8 data is read in
+            ; one piece, as text if that is wanted, else as packed bytes: no boxed
+            ; byte per byte (0157)
+            (if (i32.eq (rd8 payload) (i32.const 12))
+              (if (global.get $dec-u8-text) (text (rdstr p)) (bytes (rdstr p)))
+              (let (width (array-width (rd8 payload)))
+                (if (i32.eq width 0) (begin (dec-fail "unmarshal: an array of elements that aren't fixed-width") (nil))
+                  ; by division: COUNT * WIDTH can wrap
+                  (if (i32.gt_u count (i32.div_u (i32.sub (global.get $dec-end) data) width))
+                    (begin (dec-fail "unmarshal: data runs past the end") (nil))
+                    (typed-list elem (read-elements data (rd8 payload) width count 0 (list-new value)))))))
+            (nil)))))))
 
 ; Result node (0x14): [ok-type-tag][err-type-tag][tag:u32][has:u8][child:u32].
 ; The type tags are variable-length (recursive), so read them to find the fields.
@@ -665,6 +710,13 @@
     (global.set $dec-u8-text 1)
     (let (v (unmarshal x))
       (begin (global.set $dec-u8-text 0) v))))
+; unmarshal for the interpreter's own use: a record is an open-variant of (name value) pairs,
+; and its type isn't registered, so the session gets no names from it.
+(fn unmarshal-plain ((x any)) value
+  (begin
+    (global.set $dec-plain 1)
+    (let (v (unmarshal x))
+      (begin (global.set $dec-plain 0) v))))
 
 ; ---------------------------------------------------------------------------
 ; record register-on-arrival (nominal). The codec now lives in the interpreter,
@@ -767,6 +819,12 @@
                 (if (string=? ty "u16") (u16-value n) (list-get values i)))))
           (else (list-get values i)))))))
 
+; The (name value) pairs of a record unmarshal-plain reads.
+(fn plain-fields ((names (list value)) (values (list value)) (i s32) (out (list value))) (list value)
+  (if (i32.ge_s i (list-len names)) out
+    (plain-fields names values (i32.add i (i32.const 1))
+      (list-push out (sequence (list-push (list-push (list-new value) (list-get names i)) (list-get values i)))))))
+
 ; Record node (0x09): [name][field_count][field-names][child-indices].
 ; Nothing is registered from bytes that failed a check.
 (fn unmarshal-record ((payload s32)) value
@@ -777,11 +835,12 @@
           (let (names (read-field-names names-start fcount 0 (list-new value)))
             (let (values (unmarshal-children (skip-field-names names-start fcount 0) fcount 0 (list-new value)))
               (if (global.get $dec-bad) (nil)
+                (if (global.get $dec-plain) (open-variant name name 0 (plain-fields names values 0 (list-new value)))
                 (let (id (register-record name names values))
                   (begin
                     (record-arrived id)
                     (aggregate name id name
-                      (declared-values (named-type.schema (list-get (global.get $types) id)) values 0 (list-new value)))))))))))))
+                      (declared-values (named-type.schema (list-get (global.get $types) id)) values 0 (list-new value))))))))))))))
 
 ; ---------------------------------------------------------------------------
 ; Variants. A *sum* value reveals only its active case, so a single value can
