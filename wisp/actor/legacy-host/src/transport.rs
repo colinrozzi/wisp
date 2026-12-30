@@ -49,13 +49,8 @@ pub async fn request(port: u16, req: Value) -> Result<(bool, String)> {
 /// [`request`], for the whole response, with any `data`.
 pub async fn ask(port: u16, req: Value) -> Result<Value> {
     let stream = TcpStream::connect(("127.0.0.1", port)).await.map_err(|error| {
-        let hint = if port == 7777 {
-            String::new()
-        } else {
-            format!(" -p {port}")
-        };
         anyhow::anyhow!(
-            "no theater-repl daemon on 127.0.0.1:{port} ({error})\nstart one with: theater-repl serve{hint}"
+            "no theater-repl daemon on 127.0.0.1:{port} ({error})\nstart one with: theater-repl serve -p {port}"
         )
     })?;
     respond(stream, req).await

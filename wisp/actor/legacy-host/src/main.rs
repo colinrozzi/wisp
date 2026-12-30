@@ -69,17 +69,17 @@ struct Args {
     /// that the standard library (std/*) stays unless this file has its own entry for that path.
     #[arg(long, global = true)]
     bundle: Option<PathBuf>,
-    /// Path to a theater-repl config file (TOML). Without one, the default config
-    /// path (~/.config/theater-repl/config.toml) is used if it exists; otherwise the
-    /// REPL's filesystem capability is an ephemeral sandbox. In a project, its
-    /// .theater-repl.toml takes the default config's place. Only `serve` and `repl`
-    /// use it.
+    /// Path to a theater-repl config file (TOML). Without one, a project's
+    /// .theater-repl.toml is the config. In a folder with none, it is the user's
+    /// (~/.config/theater-repl/config.toml), if there is one, with the folder as the
+    /// filesystem root. With -p, it is the user's as it stands, and with no root there
+    /// the filesystem is an ephemeral sandbox. Only `serve` and `repl` use it.
     #[arg(long, global = true)]
     config: Option<PathBuf>,
     /// Which daemon to talk to (loopback port). Resolves: this flag, then
-    /// $THEATER_REPL_PORT, then the project's (the nearest .theater-repl.toml going
-    /// up from the current folder), then 7777. With the flag or the variable, the
-    /// project file isn't used at all.
+    /// $THEATER_REPL_PORT, then the project's (the folder of the nearest
+    /// .theater-repl.toml going up from the current one, else the current folder). With
+    /// the flag or the variable, the folder and its file aren't used at all.
     #[arg(short = 'p', long, global = true)]
     port: Option<u16>,
     #[command(subcommand)]
@@ -98,8 +98,8 @@ enum Command {
         #[arg(long)]
         owned: bool,
     },
-    /// Spawn an interpreter actor (a session) named NAME and print its id. In a
-    /// project, a NAME that is already running is left as it is and its id printed.
+    /// Spawn an interpreter actor (a session) named NAME and print its id. A NAME that is
+    /// already running is left as it is and its id printed (with -p, that is an error).
     New {
         name: Option<String>,
         /// Start this session from the actor this manifest names, instead of the
@@ -121,8 +121,8 @@ enum Command {
     /// List every interpreter actor in the runtime.
     List,
     /// Evaluate a form in a session, by name or id. FORM may be omitted or "-" to
-    /// read stdin. In a project (.theater-repl.toml), the session may be omitted too:
-    /// `eval -` and `eval '(f 1)'` use the project's.
+    /// read stdin. Without -p, the session may be omitted too: `eval -` and
+    /// `eval '(f 1)'` use the project's.
     /// A string result prints raw (its text, real newlines); other values print
     /// as Wisp. For scripts, parse --literal output.
     Eval {
@@ -170,7 +170,7 @@ enum Command {
     Cursors { id: Option<String> },
     /// Print, as JSON, the daemon and session a command here means: the project's folder,
     /// its port and its default session ("dir" and "session" are null when a port was
-    /// given outright or there is no project). For a program that speaks the daemon's
+    /// given outright). For a program that speaks the daemon's
     /// protocol itself. The daemon needn't be running.
     Project,
     /// Show a session (with id) or the daemon (without).
@@ -303,12 +303,12 @@ async fn main() -> Result<()> {
             let mut owner = owned.then(Owner::take).transpose()?;
             let served = async {
                 let (port, project) = which_daemon(args.port)?;
-                let name = project.as_ref().map(Project::name);
+                let whose = project.as_ref().map(|p| (p.name(), p.marker()));
                 serve(
                     load(&args.actor_dir, &args.bundle)?,
                     load_config(&args.config, project)?,
                     port,
-                    name,
+                    whose,
                     &mut owner,
                 )
                 .await
@@ -392,7 +392,7 @@ async fn main() -> Result<()> {
 }
 
 /// The daemon a command means, and the project it is in. `-p` and
-/// $THEATER_REPL_PORT name a daemon outright, so then there is no project.
+/// $THEATER_REPL_PORT name a daemon outright, and only then there is no project.
 fn which_daemon(flag: Option<u16>) -> Result<(u16, Option<Project>)> {
     if let Some(port) = flag {
         return Ok((port, None));
@@ -415,7 +415,7 @@ fn which_daemon(flag: Option<u16>) -> Result<(u16, Option<Project>)> {
         return Ok((port, None));
     }
     let project = Project::here()?;
-    Ok((project.as_ref().map_or(7777, |p| p.port), project))
+    Ok((project.port, Some(project)))
 }
 
 /// Re-run the installer, targeting this binary's own location so the running
@@ -529,6 +529,9 @@ struct ReplConfig {
     podman: Option<PodmanConfig>,
     #[serde(rename = "service")]
     services: Vec<boot::ServiceConfig>,
+    /// What to say at start about how the config was used.
+    #[serde(skip)]
+    note: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -679,21 +682,82 @@ impl ReplConfig {
             *path = dir.join(&*path).components().collect();
         }
     }
+
+    /// The user's config, read from `path`, for the daemon of a project with no file: `dir`.
+    /// Every such folder's daemon uses it, so what describes one daemon is left out: the
+    /// filesystem (which is the folder), the services and the inspect port.
+    fn for_folder(mut self, dir: PathBuf, path: Option<&Path>) -> Self {
+        if let Some(home) = path.and_then(Path::parent) {
+            self.paths_from(home);
+        }
+        let filesystem = std::mem::take(&mut self.filesystem);
+        let left_out: Vec<&str> = [
+            (
+                "[filesystem]",
+                filesystem.root.is_some() || !filesystem.read || !filesystem.write,
+            ),
+            (
+                "[[service]]",
+                !std::mem::take(&mut self.services).is_empty(),
+            ),
+            ("[inspect]", self.inspect.take().is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(section, there)| there.then_some(section))
+        .collect();
+        if let Some(path) = path
+            && !left_out.is_empty()
+        {
+            self.note = Some(format!(
+                "theater-repl: not using {} from {}: that is for a daemon named by its port \
+                 (theater-repl -p PORT serve), and this one is the folder's",
+                left_out.join(", "),
+                path.display()
+            ));
+        }
+        self.filesystem.root = Some(dir);
+        if self.keys.is_none() {
+            self.keys = default_keys_dir().map(|dir| KeysConfig { dir });
+        }
+        self
+    }
 }
 
-/// Resolve config: an explicit `--config`, else the project's file, else the default
-/// path if it exists, else the default (ephemeral filesystem). An explicit path that is
-/// missing is an error; a missing default path is not.
+/// `$XDG_DATA_HOME/theater-repl/keys`, by default under ~/.local/share: where a project
+/// with no file keeps keys, if the user's config doesn't say.
+fn default_keys_dir() -> Option<PathBuf> {
+    let data = match std::env::var_os("XDG_DATA_HOME").filter(|dir| !dir.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(std::env::var_os("HOME")?).join(".local/share"),
+    };
+    Some(data.join("theater-repl/keys"))
+}
+
+/// Resolve config: an explicit `--config`, else the project's file, else the user's
+/// (the default path, if it exists), which a project with no file adapts
+/// ([`ReplConfig::for_folder`]), else the default. An explicit path that is missing is an
+/// error; a missing default path is not.
 fn load_config(explicit: &Option<PathBuf>, project: Option<Project>) -> Result<ReplConfig> {
     let (path, config) = match (explicit, project) {
-        (None, Some(project)) => (project.dir.join(project::FILE), project.config),
-        (explicit, _) => {
+        (
+            None,
+            Some(Project {
+                file: Some(file), ..
+            }),
+        ) => file,
+        (explicit, project) => {
+            // `--config` is the whole config, wherever it is used.
+            let folder = project.filter(|_| explicit.is_none()).map(|p| p.dir);
             let path = match explicit {
                 Some(p) => Some(p.clone()),
                 None => default_config_path().filter(|p| p.exists()),
             };
             let Some(path) = path else {
-                return Ok(ReplConfig::default());
+                let config = ReplConfig::default();
+                return Ok(match folder {
+                    Some(dir) => config.for_folder(dir, None),
+                    None => config,
+                });
             };
             let config = parse_config(&path)?;
             anyhow::ensure!(
@@ -702,6 +766,10 @@ fn load_config(explicit: &Option<PathBuf>, project: Option<Project>) -> Result<R
                 path.display(),
                 project::FILE
             );
+            let config = match folder {
+                Some(dir) => config.for_folder(dir, Some(&path)),
+                None => config,
+            };
             (path, config)
         }
     };
@@ -826,7 +894,8 @@ async fn serve(
     loaded: Loaded,
     config: ReplConfig,
     port: u16,
-    project: Option<String>,
+    // the project's name, and its marker
+    project: Option<(String, PathBuf)>,
     owner: &mut Option<Owner>,
 ) -> Result<()> {
     // said at start, so a daemon that trusts only its own CA is plain to see (lux, field 0268)
@@ -836,6 +905,7 @@ async fn serve(
             ca.ca_cert.display()
         );
     }
+    let (project, marker) = project.unzip();
     let runtime = new_runtime(&loaded, &config).await?;
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let taken = |error: &std::io::Error| error.kind() == std::io::ErrorKind::AddrInUse;
@@ -858,6 +928,9 @@ async fn serve(
         }
         None => None,
     };
+    if let Some(note) = &config.note {
+        eprintln!("{note}");
+    }
     let reports = match &config.inspect {
         Some(inspect) => {
             let address = std::net::SocketAddr::from(([127, 0, 0, 1], inspect.port));
@@ -893,8 +966,7 @@ async fn serve(
     boot::boot(&daemon);
     eprintln!("theater-repl daemon on {address}");
     match &daemon.project {
-        Some(dir) => eprintln!("evaluate, anywhere in {dir}:  theater-repl eval '(+ 1 2)'"),
-        None if port == 7777 => eprintln!("create a session:  theater-repl new"),
+        Some(dir) => eprintln!("evaluate, in {dir}:  theater-repl eval '(+ 1 2)'"),
         None => eprintln!("create a session:  theater-repl new -p {port}"),
     }
 
@@ -907,7 +979,7 @@ async fn serve(
     let mut connections = tokio::task::JoinSet::new();
     let (mut control, mut inspect) = (AcceptBackoff::default(), AcceptBackoff::default());
     let stop = tokio::signal::ctrl_c();
-    let gone = project::gone(daemon.project.as_deref());
+    let gone = project::gone(marker.as_deref());
     let owner_gone = async {
         match &*owner {
             Some(owner) => owner.gone().await,
@@ -923,11 +995,9 @@ async fn serve(
                 break;
             }
             _ = &mut gone => {
-                let dir = Path::new(daemon.project.as_deref().unwrap_or_default());
-                let file = dir.join(project::FILE);
                 eprintln!(
                     "theater-repl daemon going down: its project {} is gone",
-                    file.display()
+                    marker.as_deref().unwrap_or(Path::new("")).display()
                 );
                 break;
             }
@@ -1171,7 +1241,7 @@ async fn dispatch(request: &Value, daemon: &Arc<Daemon>) -> (bool, String) {
             daemon.shutdown.notify_one();
             (true, "daemon going down".to_string())
         }
-        // Which project's daemon is this? A client in a project asks first.
+        // Which project's daemon is this? A client that wasn't given a port asks first.
         "project" => (true, daemon.project.clone().unwrap_or_default()),
         "new" => match new_session(request, daemon).await {
             Ok((id, _)) => (true, id),
@@ -1629,8 +1699,8 @@ async fn cursors(daemon: &Daemon, target: &str) -> (bool, String) {
 
 // ---- the client -----------------------------------------------------------
 
-/// The session a command means: the one it names, or in a project, the project's when
-/// it names none. The project's session is made if it isn't there.
+/// The session a command means: the one it names, else the project's, unless a port was
+/// given outright. The project's session is made if it isn't there.
 async fn session(port: u16, project: &Option<Project>, id: Option<String>) -> Result<String> {
     let name = match (id, project) {
         (None, Some(project)) => project.session.clone(),
@@ -1641,10 +1711,8 @@ async fn session(port: u16, project: &Option<Project>, id: Option<String>) -> Re
             Args::command()
                 .error(
                     ErrorKind::MissingRequiredArgument,
-                    format!(
-                        "which session? Name one, or run this in a project (a folder with a {})",
-                        project::FILE
-                    ),
+                    "which session? Name one: with the daemon's port given (-p or \
+                     $THEATER_REPL_PORT) there is no default",
                 )
                 .exit()
         }
@@ -2047,6 +2115,9 @@ async fn legacy_follow(port: u16, id: String, full: bool) -> Result<()> {
 
 /// Interactive stdin/stdout prompt against one private session.
 async fn repl(loaded: Loaded, config: ReplConfig) -> Result<()> {
+    if let Some(note) = &config.note {
+        eprintln!("{note}");
+    }
     let runtime = new_runtime(&loaded, &config).await?;
     let session = runtime
         .spawn_with_manifest((*loaded.actor.wasm).clone(), loaded.actor.manifest)

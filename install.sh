@@ -10,8 +10,8 @@
 #
 # Downloads a prebuilt, self-contained `theater-repl` into ~/.local/bin (or
 # $THEATER_REPL_BIN), for Linux x86_64 or macOS (Apple silicon or Intel). The binary
-# carries its own actor + Theater runtime, so nothing else is needed: in a folder with a
-# `.theater-repl.toml` (it may be empty), `theater-repl serve` runs its daemon.
+# carries its own actor + Theater runtime, so nothing else is needed: `theater-repl
+# serve` in a folder runs that folder's daemon.
 #
 # Releases are kept side by side as theater-repl-vX.Y.Z, and `theater-repl` is a symlink
 # to the one in use, swapped in one rename. Rolling back is installing an older version:
@@ -174,7 +174,7 @@ if [ "$BIN" = theater-repl-mcp ]; then
     echo "note: it needs theater-repl too: run this again without --mcp"
   cat <<EOF
 
-done. to add it to Claude Code, in a project (a folder with a .theater-repl.toml):
+done. to add it to Claude Code, in the folder you work in:
 
   claude mcp add theater-repl -- theater-repl-mcp
 
@@ -187,10 +187,9 @@ cat <<EOF
 
 done. usage:
 
-  cd my-project
-  touch .theater-repl.toml                 # makes the folder a project; empty is enough
+  cd my-project                    # any folder: sessions read and write it
 
-  $BIN serve                       # the project's daemon, for as long as this terminal
+  $BIN serve                       # the folder's daemon, for as long as this terminal
 
 then, in another terminal, in the same folder:
 
@@ -200,8 +199,8 @@ then, in another terminal, in the same folder:
 LISP
   $BIN eval '(greet "again")'      # the same live session
   $BIN eval '(help)'               # catalog of Theater host verbs
-  $BIN down                        # stop the project's daemon
+  $BIN down                        # stop the folder's daemon
 
-without a project: $BIN serve, then new and eval ID, on 127.0.0.1:7777.
+settings, all optional: a .theater-repl.toml in the folder.
 more: https://github.com/$REPO/blob/main/wisp/actor/README.md
 EOF

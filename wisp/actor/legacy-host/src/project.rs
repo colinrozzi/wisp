@@ -1,8 +1,8 @@
 //! The project a command runs in: the nearest folder, walking up from the current
-//! one, that has a [`FILE`]. The folder carries what a shell would otherwise have to
-//! remember between commands: which daemon (its port), what that daemon's sessions
-//! may read and write (the folder, by default), and which session a command means
-//! when it names none.
+//! one, that has a [`FILE`], else the current folder itself. The folder carries what a
+//! shell would otherwise have to remember between commands: which daemon (its port),
+//! what that daemon's sessions may read and write (the folder, by default), and which
+//! session a command means when it names none. The file is settings, and optional.
 //!
 //! A command starts no daemon: one belongs to the terminal that runs `serve`, or to the
 //! MCP server that started it, and ends with it. [`Project::running`] runs before every
@@ -10,7 +10,7 @@
 //! command never reaches a daemon that happens to have the same port. It also stops when
 //! the project is [`gone`].
 //!
-//! `-p` or `$THEATER_REPL_PORT` names a daemon outright, and then no project file is
+//! `-p` or `$THEATER_REPL_PORT` names a daemon outright, and then the folder isn't
 //! used, as `GIT_DIR` does for git.
 use crate::{ReplConfig, parse_config};
 use anyhow::{Context, Result};
@@ -23,6 +23,9 @@ use wisp_interpreter_actor::transport;
 
 pub const FILE: &str = ".theater-repl.toml";
 
+/// The session a command means when neither it nor a file names one.
+const SESSION: &str = "main";
+
 /// How long a daemon may take to say which project it is.
 const ANSWER_LIMIT: Duration = Duration::from_secs(60);
 
@@ -34,8 +37,8 @@ pub struct Project {
     pub port: u16,
     /// The session a command uses when it names none; made when it's missing.
     pub session: String,
-    /// The file, as the config of the project's daemon.
-    pub config: ReplConfig,
+    /// The project's file, and what it says, as the config of its daemon.
+    pub file: Option<(PathBuf, ReplConfig)>,
 }
 
 /// The nearest project file at or above `start`.
@@ -46,17 +49,15 @@ pub fn find(start: &Path) -> Option<PathBuf> {
         .find(|file| file.is_file())
 }
 
-/// Return once the project in `dir` is gone: its [`FILE`] was missing twice in a row,
-/// `every` apart. Once isn't enough, as an editor or git may replace the file by
-/// removing it first. Not being able to look (no permission, an I/O error) isn't
-/// gone either.
-async fn gone_checking(dir: &Path, every: Duration) {
-    let file = dir.join(FILE);
+/// Return once `marker` was missing twice in a row, `every` apart. Once isn't enough, as
+/// an editor or git may replace a file by removing it first. Not being able to look (no
+/// permission, an I/O error) isn't gone either.
+async fn gone_checking(marker: &Path, every: Duration) {
     let mut missing = false;
     loop {
         tokio::time::sleep(every).await;
-        let now = match tokio::fs::metadata(&file).await {
-            Ok(found) => !found.is_file(),
+        let now = match tokio::fs::metadata(marker).await {
+            Ok(_) => false,
             Err(error) => matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
         };
         if missing && now {
@@ -66,23 +67,37 @@ async fn gone_checking(dir: &Path, every: Duration) {
     }
 }
 
-/// For a daemon: return once its project is gone. Never, for a daemon that is no
-/// project's.
-pub async fn gone(dir: Option<&str>) {
-    match dir {
-        Some(dir) => gone_checking(Path::new(dir), CHECK).await,
+/// For a daemon: return once its project's [`Project::marker`] is gone. Never, for a
+/// daemon that is no project's.
+pub async fn gone(marker: Option<&Path>) {
+    match marker {
+        Some(marker) => gone_checking(marker, CHECK).await,
         None => std::future::pending().await,
     }
 }
 
 impl Project {
-    /// The project the current folder is in, if any.
-    pub fn here() -> Result<Option<Self>> {
-        // A folder that has been deleted is in no project.
-        let Ok(cwd) = std::env::current_dir() else {
-            return Ok(None);
-        };
-        find(&cwd).map(|file| Self::read(&file)).transpose()
+    /// The project the current folder is in, or is.
+    pub fn here() -> Result<Self> {
+        let cwd = std::env::current_dir()
+            .context("the current folder is gone (-p PORT names a daemon from anywhere)")?;
+        match find(&cwd) {
+            Some(file) => Self::read(&file),
+            None => Ok(Self {
+                port: derived_port(&cwd),
+                session: SESSION.into(),
+                dir: cwd,
+                file: None,
+            }),
+        }
+    }
+
+    /// What the project lasts as long as: its file, or without one, its folder.
+    pub fn marker(&self) -> PathBuf {
+        match &self.file {
+            Some((file, _)) => file.clone(),
+            None => self.dir.clone(),
+        }
     }
 
     fn read(file: &Path) -> Result<Self> {
@@ -92,7 +107,7 @@ impl Project {
         config.filesystem.root.get_or_insert_with(|| dir.clone());
         let port = config.port.unwrap_or_else(|| derived_port(&dir));
         anyhow::ensure!(port != 0, "{}: port 0 is no port", file.display());
-        let session = config.session.clone().unwrap_or_else(|| "main".into());
+        let session = config.session.clone().unwrap_or_else(|| SESSION.into());
         anyhow::ensure!(
             !session.is_empty() && !is_form(&session),
             "{}: session {session:?} must be one word",
@@ -102,7 +117,7 @@ impl Project {
             dir,
             port,
             session,
-            config,
+            file: Some((file.to_path_buf(), config)),
         })
     }
 
@@ -117,14 +132,26 @@ impl Project {
         loop {
             match self.ask().await? {
                 Answer::Ours => return Ok(()),
-                Answer::NotRunning => anyhow::bail!(
-                    "no theater-repl daemon is running for this project ({}, port {})\n\
-                     start one with: theater-repl serve (it runs in that terminal, and ends \
-                     with it)\n\
-                     or use the MCP server, theater-repl-mcp, which runs its own",
-                    self.name(),
-                    self.port
-                ),
+                Answer::NotRunning => {
+                    let (what, more) = match self.file {
+                        Some(_) => ("project", String::new()),
+                        None => (
+                            "folder",
+                            format!(
+                                "\nif it runs in a folder above, an empty {FILE} there makes it \
+                                 this folder's too; -p PORT names any daemon"
+                            ),
+                        ),
+                    };
+                    anyhow::bail!(
+                        "no theater-repl daemon is running for this {what} ({}, port {})\n\
+                         start one with: theater-repl serve (it runs in that terminal, and ends \
+                         with it)\n\
+                         or use the MCP server, theater-repl-mcp, which runs its own{more}",
+                        self.name(),
+                        self.port
+                    )
+                }
                 // A daemon going down: wait until its port is free.
                 Answer::Closed => {}
             }
@@ -164,10 +191,11 @@ impl Project {
             Err(_) => return Ok(Answer::Closed),
         };
         anyhow::bail!(
-            "port {port} is this project's ({file}), but {whose} is on it\n\
-             give this project another port there (port = N), or stop that daemon: \
+            "port {port} is this project's ({dir}), but {whose} is on it\n\
+             give this project another port (port = N in {file}), or stop that daemon: \
              theater-repl -p {port} down",
             port = self.port,
+            dir = self.name(),
             file = self.dir.join(FILE).display(),
         )
     }
@@ -180,7 +208,7 @@ enum Answer {
     Closed,
 }
 
-/// The port of a project whose file names none: 20000 to 31999, from its folder's
+/// The port of a project that sets none: 20000 to 31999, from its folder's
 /// path, so it is the same every time and two checkouts of one repo differ. (Below
 /// the ports Linux and macOS hand out to outgoing connections.)
 fn derived_port(dir: &Path) -> u16 {
@@ -225,7 +253,7 @@ mod tests {
         let file = dir.join(FILE);
         std::fs::write(&file, "").unwrap();
         let every = Duration::from_secs(2);
-        let gone = gone_checking(&dir, every);
+        let gone = gone_checking(&file, every);
         tokio::pin!(gone);
         // there; then missing at one check only (at 4 s); then there again
         let there = tokio::time::timeout(Duration::from_secs(3), &mut gone).await;
@@ -248,7 +276,8 @@ mod tests {
         let file = dir.join(FILE);
         std::fs::write(&file, "").unwrap();
         let project = Project::read(&file).unwrap();
-        assert_eq!(project.config.filesystem.root.as_ref(), Some(&dir));
+        let config = &project.file.as_ref().unwrap().1;
+        assert_eq!(config.filesystem.root.as_ref(), Some(&dir));
         assert_eq!(project.session, "main");
         assert!((20000..32000).contains(&project.port));
         assert_eq!(project.port, Project::read(&file).unwrap().port);
@@ -269,7 +298,7 @@ mod tests {
         .unwrap();
         let project = Project::read(&file).unwrap();
         assert_eq!((project.port, project.session.as_str()), (7801, "dev"));
-        let config = project.config;
+        let config = project.file.unwrap().1;
         assert_eq!(config.filesystem.root, Some(dir.join("a")));
         assert_eq!(config.keys.unwrap().dir, PathBuf::from("/k"));
         assert_eq!(

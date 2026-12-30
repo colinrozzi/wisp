@@ -81,7 +81,7 @@ detaches one.
   or `prctl` is involved. The daemon writes one line to stdout, `{"port":N,"log":"PATH"}` once
   it listens or `{"error":"..."}` if it can't, then logs to `PORT.log` and leaves both of the
   owner's streams alone, so that no actor reads the pipe.
-- **Its port** is the project's, or a free one if that is taken, which only `--owned` allows:
+- **Its port** is the folder's, or a free one if that is taken, which only `--owned` allows:
   the owner is told the port, and a person at a terminal would have to go and look for it.
 - **Going down** takes at most 3 seconds. After that a session still in a long evaluation is
   cut off.

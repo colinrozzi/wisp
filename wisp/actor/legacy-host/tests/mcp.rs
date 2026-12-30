@@ -1,5 +1,5 @@
 //! `theater-repl-mcp`: the MCP server an agent talks to instead of a shell. Driven as a
-//! client drives it, over its stdin and stdout, in a project folder and with no variables.
+//! client drives it, over its stdin and stdout, in a folder and with no variables.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 const REPL: &str = env!("CARGO_BIN_EXE_theater-repl");
 const MCP: &str = env!("CARGO_BIN_EXE_theater-repl-mcp");
 
-/// An MCP server running in `dir`, a project unless `file` is None.
+/// An MCP server running in `dir`.
 struct Server {
     home: PathBuf,
     dir: PathBuf,
@@ -26,12 +26,13 @@ fn command(program: &str, home: &Path, dir: &Path) -> Command {
         .current_dir(dir)
         .env("HOME", home)
         .env_remove("XDG_STATE_HOME")
+        .env_remove("XDG_DATA_HOME")
         .env_remove("THEATER_REPL_PORT")
         .stdin(Stdio::null());
     command
 }
 
-/// A home with a folder in it, a project unless `file` is None.
+/// A home with a folder in it, which has this project file unless it is None.
 fn home(name: &str, file: Option<&str>) -> PathBuf {
     let home = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("target/mcp-test")
@@ -114,8 +115,12 @@ impl Server {
 
     fn start_in(home: PathBuf, variables: &[(&str, &str)]) -> Self {
         let dir = home.join("app");
-        // From a folder below the project's, as it is found by walking up.
-        let mut child = command(MCP, &home, &dir.join("src"))
+        // A project file is found from a folder below it. Without one, the folder is it.
+        let from = match dir.join(".theater-repl.toml").exists() {
+            true => dir.join("src"),
+            false => dir.clone(),
+        };
+        let mut child = command(MCP, &home, &from)
             .envs(variables.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -554,14 +559,101 @@ fn the_protocol() {
     assert!(server.child.wait().unwrap().success());
 }
 
-/// Outside a project there's nothing to go by, and the error says how to make one.
+/// No project file (ticket t-967ce8): the folder it runs in is the agent's working
+/// directory, with a daemon and a default session of its own.
 #[test]
-fn outside_a_project() {
+fn a_folder_with_no_project_file() {
+    let mut server = Server::new("plain", None);
+    assert_eq!(
+        server.ok("eval", json!({ "code": "(define n 41) (+ n 1)" })),
+        json!({ "value": "42", "type": "s32", "session": "main", "new_session": true })
+    );
+    let daemon = daemon_of(server.child.id());
+
+    // Sessions read and write the folder.
+    server.write("lib.wisp", "(module lib (provide seven) (define seven 7))");
+    let code = "(require lib \"lib.wisp\") (fs-write \"out.txt\" \"hi\") (+ seven 0)";
+    assert_eq!(server.ok("eval", json!({ "code": code }))["value"], "7");
+    let written = std::fs::read_to_string(server.dir.join("out.txt")).unwrap();
+    assert_eq!(written, "hi");
+
+    let sessions = server.ok("sessions", json!({}));
+    assert_eq!(sessions["project"], server.dir.to_str().unwrap());
+    assert_eq!(sessions["default"], "main");
+
+    // The CLI in the folder reaches the same session.
+    let out = server.cli(&["eval", "(+ n 0)"]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "41");
+
+    // Keys work with nothing configured, and are kept outside the folder.
+    let made = server.ok("eval", json!({ "code": "(key-new \"k\")" }));
+    assert!(
+        made["value"].as_str().unwrap().starts_with("(ok "),
+        "{made}"
+    );
+    let keys = server.home.join(".local/share/theater-repl/keys");
+    assert!(keys.join("k.key").is_file());
+
+    assert!(!server.dir.join(".theater-repl.toml").exists());
+    server.stdin.take();
+    ends("the daemon", daemon);
+}
+
+/// The user's config is where settings live without a project file. What it says about one
+/// daemon (its root and its services) isn't every folder's.
+#[test]
+fn a_folder_with_no_project_file_has_the_users_settings() {
+    let home = home("user", None);
+    let config = home.join(".config/theater-repl");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(home.join("elsewhere")).unwrap();
+    std::fs::write(home.join("elsewhere/web.wisp"), "1").unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "[keys]\ndir = \"my-keys\"\n[http]\nallowed_hosts = [\"127.0.0.1\"]\n\
+         [filesystem]\nroot = \"~/elsewhere\"\n\
+         [[service]]\nname = \"web\"\nstart = \"web.wisp\"\n",
+    )
+    .unwrap();
+    let mut server = Server::start_in(home, &[]);
+
+    server.ok("eval", json!({ "code": "(key-new \"k\")" }));
+    assert!(config.join("my-keys/k.key").is_file());
+
+    let mut get = |url: &str| {
+        let answer = server.ok("eval", json!({ "code": format!("(http-get \"{url}\")") }));
+        answer["value"].as_str().unwrap().to_string()
+    };
+    let allowed = get(&format!("http://127.0.0.1:{}/", free_port()));
+    assert!(!allowed.contains("not in allowed_hosts"), "{allowed}");
+    let other = get("http://example.com/");
+    assert!(other.contains("not in allowed_hosts"), "{other}");
+
+    server.ok("eval", json!({ "code": "(fs-write \"out.txt\" \"hi\")" }));
+    assert!(server.dir.join("out.txt").is_file());
+    let sessions = server.ok("sessions", json!({}));
+    assert_eq!(
+        sessions["sessions"].as_array().unwrap().len(),
+        1,
+        "{sessions}"
+    );
+    let log = std::fs::read_to_string(sessions["log"].as_str().unwrap()).unwrap();
+    assert!(log.contains("[filesystem], [[service]]"), "{log}");
+}
+
+/// A port given outright is some other program's daemon: none is started, and it has no
+/// default session.
+#[test]
+fn a_port_given_outright() {
     let port = free_port();
-    let mut server = Server::with("outside", None, &[("THEATER_REPL_PORT", &port.to_string())]);
+    let mut server = Server::with(
+        "outright",
+        None,
+        &[("THEATER_REPL_PORT", &port.to_string())],
+    );
     let error = server.fails("eval", json!({ "code": "1" }));
     let message = error["message"].as_str().unwrap();
-    assert!(message.contains(".theater-repl.toml"), "{message}");
+    assert!(message.contains("name a session"), "{message}");
     let error = server.fails("sessions", json!({}));
     let message = error["message"].as_str().unwrap();
     assert!(
