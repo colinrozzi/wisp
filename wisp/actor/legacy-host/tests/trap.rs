@@ -104,8 +104,10 @@ fn the_repl_says_the_session_ended_and_exits() {
         stdout,
         "wisp> 42\nwisp> error: car/cdr expects a list\nwisp> "
     );
-    // Two lines after the greeting, and no backtrace or runtime log.
-    let said: Vec<&str> = stderr.lines().skip(1).collect();
+    // The folder it works in and the greeting, then two lines, and no backtrace or
+    // runtime log.
+    assert!(stderr.starts_with("filesystem root: "), "{stderr}");
+    let said: Vec<&str> = stderr.lines().skip(2).collect();
     assert_eq!(said.len(), 2, "{stderr}");
     assert!(
         said[0].starts_with("session ended: the interpreter trapped"),
