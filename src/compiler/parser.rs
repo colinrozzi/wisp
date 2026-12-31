@@ -1009,6 +1009,41 @@ pub(crate) fn is_type_symbol(sym: &str) -> bool {
     )
 }
 
+/// Parse a `match` pattern: a name, added to `vars`, `_`, or `(case-name part ...)`, each
+/// part a pattern. `unnamed` counts the `_`s: each is kept under a name no program can
+/// write, so that a linear value there is still found to be dropped.
+fn parse_pattern(
+    e: &SExpr,
+    vars: &mut Vec<Binding>,
+    unnamed: &mut usize,
+    ctx: &CompileContext,
+) -> Result<MatchPattern> {
+    match e {
+        SExpr::Sym(s, _) if s == "_" => {
+            *unnamed += 1;
+            Ok(MatchPattern::Name(format!("_ {unnamed}")))
+        }
+        SExpr::Sym(s, span) => {
+            let binding = Binding::new(s.clone(), span.scopes.clone());
+            let name = binding.mangled_name();
+            vars.push(binding);
+            Ok(MatchPattern::Name(name))
+        }
+        SExpr::List(items, span) => match items.split_first() {
+            None => Err(ctx.error("match pattern cannot be empty", span)),
+            Some((SExpr::Sym(name, _), parts)) => Ok(MatchPattern::Case {
+                name: name.clone(),
+                parts: parts
+                    .iter()
+                    .map(|p| parse_pattern(p, vars, unnamed, ctx))
+                    .collect::<Result<_>>()?,
+            }),
+            Some((other, _)) => Err(ctx.error("case name must be a symbol", other.span())),
+        },
+        other => Err(ctx.error("match expects a name or a pattern", other.span())),
+    }
+}
+
 /// Parse an expression, keeping where it was written (`Expr::At`).
 pub(crate) fn parse_expr(
     sexpr: &SExpr,
@@ -1046,6 +1081,7 @@ fn parse_bare_expr(
             ty: ty.clone(),
         }),
         SExpr::Str(s, _) => Ok(Expr::StringLiteral(s.clone())),
+        SExpr::Bytes(_, span) => Err(ctx.error("a string literal must be UTF-8", span)),
         SExpr::Sym(s, span) => {
             // Hygienic variable resolution: find bindings with matching name
             // where the binding's scopes are a subset of the reference's scopes
@@ -1453,42 +1489,20 @@ fn parse_bare_expr(
                             ));
                         }
 
-                        // Parse pattern: (case-name binding1 binding2 ...)
-                        let pattern = match &case_parts[0] {
-                            SExpr::List(pat_parts, _) => pat_parts,
-                            other => {
-                                return Err(ctx.error("match pattern must be a list", other.span()));
-                            }
-                        };
-
-                        if pattern.is_empty() {
-                            return Err(
-                                ctx.error("match pattern cannot be empty", case_parts[0].span())
-                            );
-                        }
-
-                        let case_name = match &pattern[0] {
-                            SExpr::Sym(s, _) => s.clone(),
-                            other => {
-                                return Err(ctx.error("case name must be a symbol", other.span()));
-                            }
-                        };
-
-                        // Collect bindings
-                        let mut bindings = Vec::new();
+                        // Parse pattern: (case-name part ...), each part a name or a pattern
                         let mut next_vars = vars.to_vec();
-                        for binding in &pattern[1..] {
-                            let (name, name_scopes) = match binding {
-                                SExpr::Sym(s, span) => (s.clone(), span.scopes.clone()),
-                                other => {
-                                    return Err(ctx.error("binding must be a symbol", other.span()));
-                                }
-                            };
-                            let new_binding = Binding::new(name, name_scopes);
-                            let mangled_name = new_binding.mangled_name();
-                            bindings.push(mangled_name);
-                            next_vars.push(new_binding);
-                        }
+                        let pattern = parse_pattern(&case_parts[0], &mut next_vars, &mut 0, ctx)?;
+                        let MatchPattern::Case {
+                            name: case_name,
+                            parts,
+                        } = pattern
+                        else {
+                            return Err(
+                                ctx.error("match pattern must be a list", case_parts[0].span())
+                            );
+                        };
+                        let mut bindings = Vec::new();
+                        parts.iter().for_each(|p| p.names(&mut bindings));
 
                         // Parse body with extended bindings
                         let body = parse_expr(
@@ -1502,20 +1516,30 @@ fn parse_bare_expr(
 
                         // The bindings' multiplicities come from the matched case's
                         // payload (a `(lin T)` payload binds a linear value). Unknown
-                        // cases (`_`, option/result) carry unrestricted bindings.
+                        // cases (`_`, option/result) carry unrestricted bindings, and a
+                        // nested pattern's are found with its types (`record_arm_mults`).
+                        let flat = parts.iter().all(|p| matches!(p, MatchPattern::Name(_)));
                         let binding_mult = find_variant_by_case(&case_name, variants)
                             .and_then(|vd| {
                                 vd.find_case(&case_name)
                                     .map(|(_, c)| c.payload_mult.clone())
                             })
-                            .filter(|m| m.len() == bindings.len())
+                            .filter(|m| flat && m.len() == bindings.len())
                             .unwrap_or_else(|| vec![Multiplicity::Un; bindings.len()]);
-                        arms.push(MatchArm {
+                        let arm = MatchArm {
                             case_name,
+                            parts,
                             bindings,
                             binding_mult,
                             body,
-                        });
+                        };
+                        if !flat && let Some(name) = arm.duplicate() {
+                            return Err(ctx.error(
+                                format!("duplicate binding '{name}' in match: {arm}"),
+                                case_parts[0].span(),
+                            ));
+                        }
+                        arms.push(arm);
                     }
 
                     Ok(Expr::Match {
@@ -1589,15 +1613,8 @@ fn parse_bare_expr(
                         value: Box::new(value),
                     })
                 }
-                // Tuple constructor: (tuple expr1 expr2 ...)
+                // Tuple constructor: (tuple expr ...); (tuple) is the value of `unit`
                 SExpr::Sym(sym, _sym_span) if sym == "tuple" => {
-                    if items.len() < 2 {
-                        return Err(ctx.error_with_note(
-                            "invalid 'tuple' expression",
-                            list_span,
-                            "expected: (tuple value1 value2 ...)",
-                        ));
-                    }
                     let values: Vec<Expr> = items[1..]
                         .iter()
                         .map(|item| parse_expr(item, vars, functions, records, variants, ctx))

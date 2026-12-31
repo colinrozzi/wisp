@@ -65,7 +65,8 @@ than two, working from the left: `(- 10 1 2)` is 7. `#t` and `#f` read as `true`
 takes any number of values, with `cons`, `car`, and `cdr` for list operations.
 A name Lisp users expect but Wisp lacks (`print`, `set!`, `let*`, ...), or one from the
 standard library that isn't required yet (`map`, `split`, ...), gets an "unbound symbol"
-error that says what to write.
+error that says what to write. A session gives the error when the name is evaluated; a module
+compiled with `bundle --compile` is refused for it, even in code that would never run.
 An error raised inside a function ends with that function and its module:
 `error: car/cdr expects a list (in boom, module main)`. A `lambda` made inside a function
 counts as part of it, and one no `define` named is `a lambda`. A wrong argument (a count, a type
@@ -254,11 +255,21 @@ value's type has no case for is an error that names it, as is a wrong number of 
 ; error: wrong number of pattern bindings: (point x)
 ```
 
-Compiled Wisp has them too. Granite's own `match` binds names only.
+`_` takes any field and binds nothing, so a pattern can have several:
+
+```lisp
+(match (ok (point 20 22)) ((ok (point _ y)) y) ((err _) 0)) ; 22
+(match (point 20 22) ((point _ _) 1))                       ; 1
+```
+
+Compiled Wisp has nested patterns and `_` too, and so has Granite's own `match`, meaning the same;
+there these errors, and a value no arm is for, are found as it compiles.
 
 A list made with `list` goes where a `list<T>` is declared, if every item is a `T`, and is a
 `list<T>` from then on: `(team (list "x" "y"))` and `(team (list))` both make a
 `(record team (members list<string>))`.
+`call` does the same for a parameter that the other actor declares as a list: `(call core "f" (list "x"))`
+and `(call core "f" (list))` both fit a `list<string>`.
 
 A record a host call answers can be read by its fields, `(ticket.title t)`, at top level and in
 every module, once the first one has arrived. It needs no declaration.

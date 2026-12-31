@@ -83,10 +83,10 @@ The REPL session, and any plain top-level file, is itself a module (the implicit
 ```
 Module = {
   name     : string
-  env      : (list binding)     ; the module's own definitions (private)
-  exports  : (list string)      ; names made public via provide
-  imports  : (list imported)    ; names brought in: as what, from which module, its name there
-  requires : (list string)      ; dependency module names (for load-once + cycles)
+  env      : list<binding>      ; the module's own definitions (private)
+  exports  : list<string>       ; names made public via provide
+  imports  : list<imported>     ; names brought in: as what, from which module, its name there
+  requires : list<string>       ; dependency module names (for load-once + cycles)
 }
 ```
 
@@ -160,7 +160,7 @@ layer").
 
 ## Implementation plan (grounded in the interpreter)
 
-The top-level namespace today is a single flat global, `$bindings : (list binding)`,
+The top-level namespace today is a single flat global, `$bindings : list<binding>`,
 written **only** through one function —
 `publish name v = (global.set $bindings (list-push (global.get $bindings) (binding name v)))`
 — and read through `lookup` (local env → `$bindings` → builtins). `$bindings` is
@@ -171,7 +171,7 @@ rewrite `publish`/`lookup` (and every top-level binder that routes through `publ
 `define`, `fn`, `record`/`variant` fields+ctors, trait methods, generics), keep them
 untouched and make `$bindings` hold the *current* module's env, backed by a registry:
 
-- `$modules : (list module)` — the registry; `module = { name, env, exports }` (the
+- `$modules : list<module>` — the registry; `module = { name, env, exports }` (the
   saved env per non-current module). `$current-module : string` (default `"main"`).
 - The implicit top level / REPL session is the `main` module — identical to today.
 - `enter-module name`: save `$bindings` into the registry under `$current-module`,
@@ -231,13 +231,13 @@ untouched and make `$bindings` hold the *current* module's env, backed by a regi
     blames `c`, not whoever called the helper). `NAME: PROVIDER returned TYPE where
     C was promised` blames the providing module. Wrong argument counts blame the
     caller. An error the function itself returns passes through unchanged.
-  - **Contract language.** `s32 s64 u16 u32 u64 f32 f64 bool string bytes`, `(list c)`,
-    `(option c)`, `(result c e)`, `(tuple c ...)`, records and variants by name
+  - **Contract language.** `s32 s64 u16 u32 u64 f32 f64 bool string bytes`, `list<c>`,
+    `option<c>`, `result<c e>`, `tuple<c ...>`, records and variants by name
     (by nominal type id, so a record of the same shape from elsewhere is refused),
     `(and c (max-len n) (one-of v ...))`, and `(or c ...)` (interpreted only: beck,
     12-06; the compiler must refuse it outside a variant, M2). An s32 is admitted
     where s64 is promised, because an integer literal reads as s32. A `tuple`
-    contract admits only a tuple, never a list of the right length. `(list c)`
+    contract admits only a tuple, never a list of the right length. `list<c>`
     admits an untyped list, a typed list, or bytes whose items all meet `c`. A
     function contract inside an argument or result is refused.
   - **When checked.** The shape of a contract is checked at `provide`; type names

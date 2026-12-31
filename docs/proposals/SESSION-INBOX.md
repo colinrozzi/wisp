@@ -176,7 +176,7 @@ If N is larger than the head (a cursor from an earlier actor, §4.5),
 ### 3.3 Cursors
 
 ```lisp
-(global $cursors (list value) mut 0)   ; ((name seq last-use) ...), at most 16
+(global $cursors list<value> mut 0)   ; ((name seq last-use) ...), at most 16
 ```
 
 | Verb | Does |

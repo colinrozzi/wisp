@@ -21,7 +21,7 @@
   (sym string)            ; symbol/identifier
   (num s32)               ; number literal
   (str string)            ; string literal
-  (lst (list sexpr)))     ; list of s-expressions
+  (lst list<sexpr>))      ; list of s-expressions
 
 ; ============================================================
 ; Character Classification (from tokenizer)
@@ -165,7 +165,7 @@
           (skip-ignored-at src (skip-eol src pos2 len) len)
           pos2)))))
 
-(fn tokenize-acc ((src string) (pos s32) (len s32) (tokens (list token))) (list token)
+(fn tokenize-acc ((src string) (pos s32) (len s32) (tokens list<token>)) list<token>
   (let (pos2 (skip-ignored-at src pos len))
     (if (i32.ge_s pos2 len)
       tokens
@@ -173,7 +173,7 @@
         (let (new-tokens (list-push tokens (token-result.tok result)))
           (tokenize-acc src (token-result.new-pos result) len new-tokens))))))
 
-(fn tokenize ((src string)) (list token)
+(fn tokenize ((src string)) list<token>
   (tokenize-acc src (i32.const 0) (string-len src) (list-new token)))
 
 ; ============================================================
@@ -213,12 +213,12 @@
     ((str-lit s) (str s))))
 
 ; Parse one atom (non-list) at position
-(fn parse-atom ((tokens (list token)) (pos s32)) parse-result
+(fn parse-atom ((tokens list<token>) (pos s32)) parse-result
   (let (tok (list-get tokens pos))
     (parse-result (token-to-sexpr tok) (i32.add pos (i32.const 1)))))
 
 ; Parse list items - separate function for clarity
-(fn parse-list-items ((tokens (list token)) (pos s32) (len s32) (items (list sexpr))) parse-result
+(fn parse-list-items ((tokens list<token>) (pos s32) (len s32) (items list<sexpr>)) parse-result
   (if (i32.ge_s pos len)
     (parse-result (lst items) pos)
     (let (tok (list-get tokens pos))
@@ -235,7 +235,7 @@
               (parse-list-items tokens (parse-result.new-pos atom) len new-items))))))))
 
 ; Parse one s-expression at position
-(fn parse-one ((tokens (list token)) (pos s32) (len s32)) parse-result
+(fn parse-one ((tokens list<token>) (pos s32) (len s32)) parse-result
   (if (i32.ge_s pos len)
     (parse-result (sym "error-eof") pos)
     (let (tok (list-get tokens pos))
@@ -244,7 +244,7 @@
         (parse-atom tokens pos)))))
 
 ; Parse all s-expressions from tokens
-(fn parse-all-acc ((tokens (list token)) (pos s32) (len s32) (exprs (list sexpr))) (list sexpr)
+(fn parse-all-acc ((tokens list<token>) (pos s32) (len s32) (exprs list<sexpr>)) list<sexpr>
   (if (i32.ge_s pos len)
     exprs
     (let (result (parse-one tokens pos len))
@@ -252,11 +252,11 @@
         (parse-all-acc tokens (parse-result.new-pos result) len new-exprs)))))
 
 ; Parse all s-expressions from a token list
-(fn parse-all ((tokens (list token))) (list sexpr)
+(fn parse-all ((tokens list<token>)) list<sexpr>
   (parse-all-acc tokens (i32.const 0) (list-len tokens) (list-new sexpr)))
 
 ; Parse a single s-expression from tokens (convenience)
-(fn parse ((tokens (list token))) sexpr
+(fn parse ((tokens list<token>)) sexpr
   (let (result (parse-one tokens (i32.const 0) (list-len tokens)))
     (parse-result.expr result)))
 
@@ -265,7 +265,7 @@
   (parse (tokenize src)))
 
 ; Full pipeline: source string -> list of sexprs
-(fn read-all ((src string)) (list sexpr)
+(fn read-all ((src string)) list<sexpr>
   (parse-all (tokenize src)))
 
 ; ============================================================
@@ -326,7 +326,7 @@
     ((lst l) "")))
 
 ; Get list items (returns empty list if not a list)
-(fn get-lst ((e sexpr)) (list sexpr)
+(fn get-lst ((e sexpr)) list<sexpr>
   (match e
     ((sym s) (list-new sexpr))
     ((num n) (list-new sexpr))

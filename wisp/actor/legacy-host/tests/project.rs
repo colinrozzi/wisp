@@ -1,6 +1,7 @@
-//! A project folder (one with a `.theater-repl.toml`) carries the daemon's port, its
-//! filesystem root and the default session, and its daemon starts itself. Driven
-//! through the real `theater-repl` binary, with no variables set.
+//! A folder carries the daemon's port, its filesystem root and the default session, with
+//! or without a `.theater-repl.toml` to set them. Here a terminal runs the daemon
+//! (`theater-repl serve`); mcp.rs has the one an MCP server runs. Driven through the real
+//! `theater-repl` binary, with no variables set.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -10,11 +11,21 @@ use std::time::{Duration, Instant};
 const BIN: &str = env!("CARGO_BIN_EXE_theater-repl");
 const FILE: &str = ".theater-repl.toml";
 
-/// A project folder with this file. Its daemon is brought down when dropped.
+/// A project folder with this file, and its daemon once it is served.
 struct Project {
     home: PathBuf,
     dir: PathBuf,
-    file: String,
+    daemon: Option<Running>,
+}
+
+/// Killed when dropped, so a failing test leaves nothing running.
+struct Running(std::process::Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 impl Project {
@@ -27,8 +38,52 @@ impl Project {
         let home = std::fs::canonicalize(home).unwrap();
         let dir = home.join("app");
         std::fs::write(dir.join(FILE), file).unwrap();
-        let file = file.to_string();
-        Self { home, dir, file }
+        Self {
+            home,
+            dir,
+            daemon: None,
+        }
+    }
+
+    /// A project with its daemon running, as in a terminal of its own.
+    fn served(name: &str, file: &str) -> Self {
+        let mut project = Self::new(name, file);
+        project.serve();
+        project
+    }
+
+    fn serve(&mut self) {
+        let log = std::fs::File::create(self.log()).unwrap();
+        let child = self
+            .command(&self.dir, &["serve"])
+            .stderr(log)
+            .spawn()
+            .unwrap();
+        self.daemon = Some(Running(child));
+        eventually("the daemon answers", || {
+            let daemon = &mut self.daemon.as_mut().unwrap().0;
+            assert!(daemon.try_wait().unwrap().is_none(), "{}", self.logged());
+            self.cli(&["status"]).status.success()
+        });
+    }
+
+    fn log(&self) -> PathBuf {
+        self.home.join("serve.log")
+    }
+
+    fn logged(&self) -> String {
+        std::fs::read_to_string(self.log()).unwrap()
+    }
+
+    /// The daemon's exit, which is on its way.
+    fn ended(&mut self) -> std::process::ExitStatus {
+        let mut daemon = self.daemon.take().unwrap();
+        let mut status = None;
+        eventually("the daemon exits", || {
+            status = daemon.0.try_wait().unwrap();
+            status.is_some()
+        });
+        status.unwrap()
     }
 
     fn command(&self, dir: &Path, args: &[&str]) -> Command {
@@ -38,6 +93,7 @@ impl Project {
             .current_dir(dir)
             .env("HOME", &self.home)
             .env_remove("XDG_STATE_HOME")
+            .env_remove("XDG_DATA_HOME")
             .env_remove("THEATER_REPL_PORT")
             .stdin(Stdio::null());
         command
@@ -73,15 +129,6 @@ impl Project {
     }
 }
 
-impl Drop for Project {
-    fn drop(&mut self) {
-        // A test may have deleted the project: `down` needs it.
-        let _ = std::fs::create_dir_all(&self.dir);
-        let _ = std::fs::write(self.dir.join(FILE), &self.file);
-        let _ = self.cli(&["down"]);
-    }
-}
-
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).trim().to_string()
 }
@@ -108,17 +155,14 @@ fn free_port() -> u16 {
         .port()
 }
 
-/// The ticket's goal: `cd project && theater-repl eval - <<'LISP'`, and nothing else.
+/// `cd project && theater-repl eval - <<'LISP'`: no port, session or variable to give.
 #[test]
 fn an_empty_project_file_is_enough_to_evaluate() {
-    let project = Project::new("goal", "");
+    let mut project = Project::served("goal", "");
     let first = project.piped(&["eval", "-"], "(define n 41)\n(+ n 1)\n");
     let said = text(&first.stderr);
     assert_eq!(ok(first), "42");
-    assert!(
-        said.contains("started this project's daemon") && said.contains("new session main"),
-        "{said}"
-    );
+    assert!(said.contains("new session main"), "{said}");
 
     // The same daemon and session from a folder below, with nothing more to say.
     let below = project.dir.join("src/deep");
@@ -151,15 +195,11 @@ fn an_empty_project_file_is_enough_to_evaluate() {
         "{status}"
     );
 
-    // `down` stops it and doesn't start one; the next command does.
+    // `down` stops it. The next daemon starts empty.
     project.ok(&["down"]);
-    let gone = loop {
-        let out = project.cli(&["down"]);
-        if !out.status.success() {
-            break text(&out.stderr);
-        }
-    };
-    assert!(gone.contains("no theater-repl daemon"), "{gone}");
+    assert!(project.ended().success());
+    assert!(project.fails(&["down"]).contains("no theater-repl daemon"));
+    project.serve();
     assert!(project.fails(&["eval", "n"]).contains("no such session: n"));
     assert!(
         project
@@ -168,10 +208,79 @@ fn an_empty_project_file_is_enough_to_evaluate() {
     );
 }
 
+/// With no file at all (ticket t-967ce8), the current folder is the project.
+#[test]
+fn a_folder_needs_no_file() {
+    let mut project = Project::new("plain", "");
+    std::fs::remove_file(project.dir.join(FILE)).unwrap();
+    project.serve();
+    project.ok(&["eval", "(fs-write \"out.txt\" \"hi\")"]);
+    assert!(project.dir.join("out.txt").is_file());
+    let here: serde_json::Value = serde_json::from_str(&project.ok(&["project"])).unwrap();
+    assert_eq!(here["dir"], project.dir.to_str().unwrap());
+    assert_eq!(here["session"], "main");
+
+    // Nothing says that a folder below belongs to it; a file would.
+    let below = project.dir.join("src");
+    let error = fails(project.command(&below, &["list"]).output().unwrap());
+    for part in ["app/src", FILE, "-p PORT"] {
+        assert!(error.contains(part), "doesn't say {part}: {error}");
+    }
+
+    std::fs::remove_dir_all(&project.dir).unwrap();
+    assert!(project.ended().success());
+    let gone = format!("{} is gone", project.dir.display());
+    assert!(project.logged().contains(&gone), "{}", project.logged());
+}
+
+/// A project's file is all of its daemon's config, and the user's isn't added to it.
+#[test]
+fn a_project_file_replaces_the_users_config() {
+    let mut project = Project::new("replaces", "");
+    let config = project.home.join(".config/theater-repl");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.toml"), "[keys]\ndir = \"/k\"\n").unwrap();
+    project.serve();
+    let answer = project.ok(&["eval", "(key-list)"]);
+    assert!(answer.contains("no key directory configured"), "{answer}");
+}
+
+/// A daemon belongs to who started it, and a command that ends at once can own none
+/// (ticket t-8b5473): it says how to get one, and starts nothing.
+#[test]
+fn a_command_starts_no_daemon() {
+    let port = free_port();
+    let project = Project::new("none", &format!("port = {port}\n"));
+    for args in [
+        &["eval", "(+ 1 2)"][..],
+        &["read"],
+        &["inspect"],
+        &["list"],
+        &["new", "x"],
+    ] {
+        let error = project.fails(args);
+        for part in [
+            "no theater-repl daemon is running",
+            project.dir.to_str().unwrap(),
+            "theater-repl serve",
+            "theater-repl-mcp",
+        ] {
+            assert!(error.contains(part), "{args:?} doesn't say {part}: {error}");
+        }
+        assert!(!listening(port), "{args:?} started a daemon");
+    }
+    // Which one a command would mean needs none running.
+    let here: serde_json::Value = serde_json::from_str(&project.ok(&["project"])).unwrap();
+    assert_eq!(here["port"], port);
+    assert_eq!(here["dir"], project.dir.to_str().unwrap());
+    assert_eq!(here["session"], "main");
+    assert!(!listening(port));
+}
+
 #[test]
 fn the_file_names_the_port_the_root_and_the_session() {
     let port = free_port();
-    let project = Project::new(
+    let project = Project::served(
         "names",
         &format!("port = {port}\nsession = \"dev\"\n[filesystem]\nroot = \"src\"\n"),
     );
@@ -192,8 +301,8 @@ fn the_file_names_the_port_the_root_and_the_session() {
 
 #[test]
 fn new_is_safe_to_repeat() {
-    let project = Project::new("new", "");
-    // At once, on a daemon that isn't running: one daemon, one session.
+    let project = Project::served("new", "");
+    // At once: one session.
     let racing: Vec<_> = (0..4)
         .map(|_| {
             project
@@ -233,7 +342,7 @@ fn new_is_safe_to_repeat() {
 fn another_daemon_on_the_port_is_refused() {
     let port = free_port();
     let file = format!("port = {port}\n");
-    let one = Project::new("one", &file);
+    let one = Project::served("one", &file);
     let two = Project::new("two", &file);
     one.ok(&["eval", "(define here 1)"]);
     for args in [&["eval", "(+ here 0)"][..], &["down"], &["list"]] {
@@ -264,7 +373,7 @@ fn a_port_given_outright_skips_the_project() {
             && error.contains(&format!("no theater-repl daemon on 127.0.0.1:{port}")),
         "{error}"
     );
-    // outside a project, eval without a session is a usage error, as it was
+    // and it has no default session, so eval without one is a usage error
     let out = project
         .command(&project.home, &["eval"])
         .env("THEATER_REPL_PORT", &port)
@@ -274,27 +383,27 @@ fn a_port_given_outright_skips_the_project() {
 }
 
 #[test]
-fn a_daemon_that_cannot_start_says_why() {
+fn a_bad_project_file_says_why() {
     let bad = "[[service]]\nname = \"web\"\nstart = \"/abs.wisp\"\n";
     let project = Project::new("bad", bad);
-    let error = project.fails(&["eval", "1"]);
-    assert!(
-        error.contains("did not start") && error.contains("must be a path under"),
-        "{error}"
-    );
+    let error = project.fails(&["serve"]);
+    assert!(error.contains("must be a path under"), "{error}");
     std::fs::write(project.dir.join(FILE), "prot = 1\n").unwrap();
-    assert!(project.fails(&["list"]).contains("unknown field `prot`"));
+    for args in [["serve"], ["list"]] {
+        assert!(project.fails(&args).contains("unknown field `prot`"));
+    }
 }
 
 /// The project's session can be a service: the command waits for its start instead of
 /// taking its name with a plain session.
 #[test]
 fn the_default_session_can_be_a_service() {
-    let project = Project::new(
+    let mut project = Project::new(
         "service",
         "session = \"web\"\n[[service]]\nname = \"web\"\nstart = \"web.wisp\"\n",
     );
     std::fs::write(project.dir.join("web.wisp"), "(define served 9)").unwrap();
+    project.serve();
     assert_eq!(project.ok(&["eval", "(+ served 0)"]), "9");
     project.ok(&["stop", "web"]);
     assert!(
@@ -324,7 +433,7 @@ fn eventually(what: &str, mut done: impl FnMut() -> bool) {
 #[test]
 fn a_daemon_stops_when_its_folder_is_deleted() {
     let port = free_port();
-    let project = Project::new("deleted", &format!("port = {port}\n"));
+    let mut project = Project::served("deleted", &format!("port = {port}\n"));
     project.ok(&["eval", "(define spin (lambda (n) (spin (+ n 1))))"]);
     let mut busy = project
         .command(&project.dir, &["eval", "(spin 0)"])
@@ -336,27 +445,14 @@ fn a_daemon_stops_when_its_folder_is_deleted() {
     assert!(listening(port));
 
     std::fs::remove_dir_all(&project.dir).unwrap();
-    eventually("the daemon stops", || !listening(port));
+    assert!(project.ended().success());
     eventually("the busy eval ends", || busy.try_wait().unwrap().is_some());
-    let log = project
-        .home
-        .join(format!(".local/state/theater-repl/{port}.log"));
-    let log = std::fs::read_to_string(log).unwrap();
     let file = project.dir.join(FILE);
+    let log = project.logged();
     assert!(
         log.contains(&format!("{} is gone", file.display())),
         "{log}"
     );
-}
-
-/// Killed when dropped, so a failing test leaves nothing running.
-struct Running(std::process::Child);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
 }
 
 /// The file makes the folder a project, so it is enough that the file goes. A daemon

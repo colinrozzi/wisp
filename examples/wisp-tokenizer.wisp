@@ -293,7 +293,7 @@
 ; ============================================================
 
 ; Tokenize helper: accumulate tokens into list
-(fn tokenize-acc ((src string) (pos s32) (len s32) (tokens (list token))) (list token)
+(fn tokenize-acc ((src string) (pos s32) (len s32) (tokens list<token>)) list<token>
   (let (pos2 (skip-ignored-at src pos len))
     (if (i32.ge_s pos2 len)
       tokens  ; done
@@ -302,7 +302,7 @@
           (tokenize-acc src (token-result.new-pos result) len new-tokens))))))
 
 ; Main tokenize function: string -> list of tokens
-(fn tokenize ((src string)) (list token)
+(fn tokenize ((src string)) list<token>
   (tokenize-acc src (i32.const 0) (string-len src) (list-new token)))
 
 ; ============================================================

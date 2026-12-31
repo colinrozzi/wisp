@@ -51,7 +51,7 @@ Types are declared at the top level:
   (symbol string)
   (integer s64)
   (float f64)
-  (list (list sexpr)))   ; list of sexpr
+  (list list<sexpr>))    ; list of sexpr
 ```
 
 ### Constructing Values
@@ -110,17 +110,17 @@ These mirror WIT's built-in types:
 
 ```lisp
 ;; Lists - dynamic length sequences
-(list s32)                 ; list of s32
-(list point)               ; list of points
-(list (list s32))          ; nested lists
+list<s32>                  ; list of s32
+list<point>                ; list of points
+list<list<s32>>            ; nested lists
 
 ;; Options - nullable values
-(option s32)               ; maybe an s32
-(option point)             ; maybe a point
+option<s32>                ; maybe an s32
+option<point>              ; maybe a point
 
 ;; Results - success or error
-(result s32 string)        ; s32 on success, string on error
-(result point span)        ; point on success, span on error
+result<s32 string>         ; s32 on success, string on error
+result<point span>         ; point on success, span on error
 
 ;; Strings - UTF-8 text
 string                     ; built-in string type
@@ -152,12 +152,12 @@ string                     ; built-in string type
 **Matching built-ins:**
 
 ```lisp
-(fn unwrap-or ((o (option s32)) (default s32)) s32
+(fn unwrap-or ((o option<s32>) (default s32)) s32
   (match o
     ((some x) x)
     ((none) default)))
 
-(fn handle-result ((r (result s32 string))) s32
+(fn handle-result ((r result<s32 string>)) s32
   (match r
     ((ok x) x)
     ((err msg) (i32.const -1))))
@@ -169,10 +169,10 @@ string                     ; built-in string type
 (fn make-point ((x s32) (y s32)) point
   (point x y))
 
-(fn parse-number ((s string)) (result s64 string)
+(fn parse-number ((s string)) result<s64 string>
   ...)
 
-(fn map-list ((items (list s32)) (f (func (s32) s32))) (list s32)
+(fn map-list ((items list<s32>) (f (func (s32) s32))) list<s32>
   ...)
 
 ;; Exports work naturally
@@ -335,10 +335,10 @@ like `sexpr`, use resources with handle-based APIs instead. See examples/resourc
   (sym string span)
   (int s64 span)
   (flt f64 span)
-  (lst (list sexpr) span))
+  (lst list<sexpr> span))
 
 ;; Now a macro component can receive/return sexpr values
-(fn expand ((input sexpr)) (result sexpr string)
+(fn expand ((input sexpr)) result<sexpr string>
   (match input
     ((lst items span)
      (ok (transform-list items span)))

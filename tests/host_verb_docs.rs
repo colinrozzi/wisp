@@ -22,7 +22,7 @@ fn between<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
 
 /// The names `host-builtin?` routes to the bridge.
 fn dispatched() -> BTreeSet<String> {
-    let source = read("wisp/interpreter/rpc.wisp");
+    let source = read("wisp/interpreter/host-names.wisp");
     between(&source, "(fn host-builtin? ", "(else 0)")
         .split("(string=? name \"")
         .skip(1)

@@ -336,6 +336,14 @@
           (if (builtin? name) (apply-builtin name args)
             (failure (string-append "unbound symbol: " name))))))))
 
+; Whether call-builtin has a function for NAME. A session looks names up with this, and the
+; compiler refuses a name by it (read-module.wisp).
+(fn runtime-builtin? ((name string)) s32
+  (if (builtin? name) 1
+    (if (collection-builtin? name) 1
+      (if (string-primitive? name) 1
+        (if (numeric-primitive? name) 1 (container-builtin? name))))))
+
 ; (from evaluator.wisp)
 (fn builtin? ((name string)) s32
   (i32.or

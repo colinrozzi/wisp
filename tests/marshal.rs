@@ -127,6 +127,17 @@ fn module() -> &'static Module {
 
 impl Guest {
     fn new() -> Self {
+        Self::described(Value::Record {
+            type_name: "actor-desc".into(),
+            fields: vec![
+                ("name".into(), Value::String("counter".into())),
+                ("alive".into(), Value::Bool(true)),
+            ],
+        })
+    }
+
+    /// A guest whose host answers `description` when asked to describe an actor.
+    fn described(description: Value) -> Self {
         let module = module();
         let engine = module.engine();
         let mut store = Store::new(engine, ());
@@ -145,17 +156,7 @@ impl Guest {
         }
         // Mock Theater rpc verbs returning canned dynamic values, so the REPL
         // verbs exercise the full host-dispatch loop.
-        mock_rpc(
-            &mut linker,
-            "describe",
-            Value::Record {
-                type_name: "actor-desc".into(),
-                fields: vec![
-                    ("name".into(), Value::String("counter".into())),
-                    ("alive".into(), Value::Bool(true)),
-                ],
-            },
-        );
+        mock_rpc(&mut linker, "describe", description);
         mock_rpc(
             &mut linker,
             "exports",
@@ -1190,5 +1191,149 @@ fn test_host_records_match_inside_other_patterns() {
         ),
     ] {
         assert_eq!(eval(source), expected, "{source}");
+    }
+}
+
+/// A list of fixed-width numbers or bools is Pack's packed Array, both ways: Pack refuses a
+/// List node of them, so none but `list<u8>` reached a host or another actor (t-16ed9b).
+#[test]
+fn test_fixed_width_lists_round_trip() {
+    let mut g = Guest::new();
+    let list = |elem_type: ValueType, items: Vec<Value>| Value::List { elem_type, items };
+    let lists = [
+        list(ValueType::S32, vec![Value::S32(-1), Value::S32(70_000)]),
+        list(ValueType::S64, vec![Value::S64(-1), Value::S64(1 << 40)]),
+        list(ValueType::U16, vec![Value::U16(1), Value::U16(65_535)]),
+        list(ValueType::U32, vec![Value::U32(1), Value::U32(u32::MAX)]),
+        list(ValueType::U64, vec![Value::U64(1), Value::U64(u64::MAX)]),
+        list(ValueType::S8, vec![Value::S8(-1), Value::S8(127)]),
+        list(ValueType::S16, vec![Value::S16(-1), Value::S16(300)]),
+        list(ValueType::F32, vec![Value::F32(1.5), Value::F32(-2.0)]),
+        list(ValueType::F64, vec![Value::F64(1.5), Value::F64(-2.0)]),
+        list(ValueType::Bool, vec![Value::Bool(true), Value::Bool(false)]),
+        list(ValueType::Char, vec![Value::Char('a'), Value::Char('é')]),
+        list(ValueType::S64, vec![]),
+        // more than the encode buffer starts with
+        list(ValueType::S64, (0..5000).map(Value::S64).collect()),
+    ];
+    for v in lists {
+        assert_eq!(g.call("u-remarshal", v.clone()), v);
+        let nested = list(v.infer_type(), vec![v.clone(), v]);
+        assert_eq!(g.call("u-remarshal", nested.clone()), nested);
+    }
+    let shown = g.call(
+        "evaluate",
+        Value::String(
+            "(unmarshal (marshal (list-push (list-push (list-new s64) 1s64) -2s64)))".into(),
+        ),
+    );
+    assert_eq!(shown, Value::String("#<list s64 (1s64 -2s64)>".into()));
+}
+
+/// A parameter whose type is an alias of a list takes a plain list as that list. Of two types
+/// with one name, it is the one of the function's own interface, and an alias of itself ends.
+#[test]
+fn test_call_follows_type_aliases() {
+    let record = |name: &str, fields: Vec<(&str, Value)>| Value::Record {
+        type_name: name.into(),
+        fields: fields.into_iter().map(|(n, v)| (n.into(), v)).collect(),
+    };
+    let text = |s: &str| Value::String(s.into());
+    let list = |items: Vec<Value>| Value::List {
+        elem_type: items.first().map_or(ValueType::String, Value::infer_type),
+        items,
+    };
+    let variant = |type_name: &str, case: &str, tag: usize, payload: Vec<Value>| Value::Variant {
+        type_name: type_name.into(),
+        case_name: case.into(),
+        tag,
+        payload,
+    };
+    let scalar = |name: &str| variant("type-ref", "scalar", 0, vec![text(name)]);
+    let list_of = |ty: Value| variant("type-ref", "list", 3, vec![ty]);
+    let named = |name: &str| {
+        let path = record(
+            "type-path",
+            vec![
+                ("segments", list(vec![text(name)])),
+                ("absolute", Value::Bool(false)),
+            ],
+        );
+        variant("type-ref", "ref", 9, vec![path])
+    };
+    let alias = |name: &str, scope: &str, ty: Value| {
+        record(
+            "type-def",
+            vec![
+                ("name", text(name)),
+                ("scope", text(scope)),
+                ("type-params", list(vec![])),
+                ("def", variant("type-def-body", "alias", 0, vec![ty])),
+            ],
+        )
+    };
+    let function = |name: &str, ty: Value| {
+        record(
+            "function",
+            vec![
+                ("name", text(&format!("a:b/c.{name}"))),
+                ("interface", text("a:b/c")),
+                (
+                    "params",
+                    list(vec![record(
+                        "param",
+                        vec![("name", text("xs")), ("type", ty)],
+                    )]),
+                ),
+                ("results", list(vec![])),
+                ("local-types", list(vec![])),
+            ],
+        )
+    };
+    let description = record(
+        "actor-description",
+        vec![
+            (
+                "exports",
+                list(vec![
+                    function("names", named("names")),
+                    function("rows", list_of(named("names"))),
+                    function("itself", named("itself")),
+                ]),
+            ),
+            ("imports", list(vec![])),
+            (
+                "types",
+                list(vec![
+                    alias("names", "a:b/c", list_of(scalar("string"))),
+                    alias("names", "x:y/z", list_of(scalar("bool"))),
+                    alias("itself", "a:b/c", named("itself")),
+                ]),
+            ),
+        ],
+    );
+    let mut g = Guest::described(Value::Result {
+        ok_type: description.infer_type(),
+        err_type: ValueType::String,
+        value: Ok(Box::new(description)),
+    });
+    let mut eval = |source: &str| match g.call("evaluate", Value::String(source.into())) {
+        Value::String(s) => s,
+        other => panic!("{other:?}"),
+    };
+    // the host here answers any call, so what is refused shows the type an argument is given
+    assert_eq!(
+        eval("(call \"node\" \"a:b/c.names\" (list 1))"),
+        "(err \"call: xs of a:b/c.names takes list<string>, and got s32 where string goes\")"
+    );
+    assert_eq!(
+        eval("(call \"node\" \"a:b/c.rows\" (list (list true)))"),
+        "(err \"call: xs of a:b/c.rows takes list<list<string>>, and got bool where string goes\")"
+    );
+    for source in [
+        "(call \"node\" \"a:b/c.names\" (list \"a\"))",
+        "(call \"node\" \"a:b/c.itself\" (list 1))",
+    ] {
+        assert!(eval(source).starts_with("(ok "), "{source}");
     }
 }

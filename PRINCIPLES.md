@@ -36,36 +36,87 @@ a key it signs with, says who may call it.
 
 *Colin, 2026-12-27 (ticket t-175359).*
 
+## The REPL is a workspace, not a host
+
+"the repl is a workspace, not a host, anything that has to stay up has to be outside of the
+workspace, keeper for now but maybe just a more long-standing runtime in the future". Of the
+daemon an agent uses: "I think it should be owned by its claude process, and its lifetime
+would be the claude processes lifetime".
+
+**So:** every daemon has an owner and ends with it: the terminal that runs `theater-repl
+serve`, or the MCP server that started it as its child. Nothing detaches one. A new daemon
+starts with empty sessions: there is no start file, and nothing that rebuilds a session, for
+now.
+
+*Colin, 2026-12-28 (ticket t-8b5473).*
+
+How it is done comes from the ticket, and the reasons from building it (ticket t-8b5473):
+
+- **A pipe carries the owner's life.** The daemon ends when its stdin does, which the system
+  sees to however the owner ends, on Linux and macOS alike. A signal needs an owner that
+  lives to send it, and `prctl` is only Linux's.
+- **Each MCP server has its own daemon,** also where one already runs in the folder. Sharing
+  the first one's would end the second's sessions with the first. The first gets the
+  project's port, and the next a free one.
+- **A command without a daemon says so** and starts none: it ends at once, so it can't be an
+  owner.
+- **Going down is bounded,** at 3 seconds (decided in building). A session in a long evaluation doesn't keep a
+  daemon whose owner is gone.
+
 ## The folder says which REPL
 
 An agent's shell forgets everything between calls, so a port, a session id and a config
 held in variables are set again on every call, and a typo talks to the wrong daemon. The
 project folder carries them, the way it does for git and cargo.
 
-**So:** in a folder with a `.theater-repl.toml`, a command needs no variables, flags or
-setup: `theater-repl eval -` is enough. Without the file, nothing changes.
+**So:** in a folder whose daemon runs, a command needs no variables, flags or setup:
+`theater-repl eval -` is enough.
 
 *Colin, 2026-12-27 (ticket t-50cd6a).*
+
+And any folder will do: "`.theater-repl.toml` should totally be optional". The file is
+settings. With none, the current folder is the working directory: it has its own daemon and
+default session, and sessions read and write it.
+
+*Colin, 2026-12-29 (ticket t-967ce8).*
+
+These parts were decided in building that (ticket t-967ce8):
+
+- **One rule for the MCP server and the command.** `theater-repl serve` and `eval` in a folder
+  mean the daemon that `theater-repl-mcp` would run there, so an agent and a person in one
+  folder share its sessions. So 7777 is no longer the port of a command outside a project:
+  `-p 7777` is.
+- **Without a file, settings come from the user's config,** `~/.config/theater-repl/config.toml`:
+  `[http] allowed_hosts`, `[keys] dir` and the rest that hold for all of a user's work. It
+  was there already, so there is no new file to learn. Its `[filesystem]`, `[[service]]` and
+  `[inspect]` describe one daemon, not each folder's: every agent would start the services
+  again. A folder's daemon leaves them out and says so in its log.
+- **Keys work with nothing configured,** in `~/.local/share/theater-repl/keys`: a session may
+  already use every key its daemon holds, so asking for a directory first guarded nothing.
+- **A project file still replaces the user's config,** and isn't added to it, so what a
+  project's daemon may do can be read in one place.
+- **A file is what makes folders below belong to a project.** Without one, a folder below is
+  its own, as nothing says otherwise.
 
 These parts were decided in building it (ticket t-50cd6a):
 
 - **A command checks whose daemon it reached,** and does nothing if it is another
   project's: two folders can be given one port.
 - **An unset port comes from the folder's path,** so that each checkout or worktree of a repo
-  that has the file in git gets a daemon of its own.
-- **`-p` and `$THEATER_REPL_PORT` skip the project file altogether,** as `GIT_DIR` does for
+  gets a daemon of its own.
+- **`-p` and `$THEATER_REPL_PORT` skip the folder and its file altogether,** as `GIT_DIR` does for
   git, so scripts that name a daemon work the same in any folder.
 - **Only the project's own session is made on demand.** Another name nobody made is an
   error, so a typo isn't a new, empty session.
-- **A project's daemon ends with its project.** Once the `.theater-repl.toml` is gone, no
-  command finds the daemon from the folder, so it stops itself: an agent's worktree is
-  deleted without a `down`. A daemon named by its port belongs to no folder, and stays.
+- **A project's daemon ends with its project.** Once the folder is gone, or the
+  `.theater-repl.toml` the daemon was started with, the daemon stops itself, whether or not
+  its owner is still there. A daemon named by its port belongs to no folder, and stays.
   (Decided in building, ticket t-bf961c.)
 
 ## An agent uses the REPL through MCP, on top of the daemon
 
 `theater-repl-mcp` is a separate program that speaks the daemon's protocol, as the CLI does,
-and is no part of the daemon. It is set up once per project, so an agent has no shell, quoting
+and is no part of the daemon. It is set up once, so an agent has no shell, quoting
 or ports to get wrong.
 
 **So:** what an agent needs to know is given as data: a value with its type, an error with its
@@ -79,7 +130,7 @@ These parts were decided in building it (ticket t-9f6d6928f362):
   signatures come from the session, so `(help "NAME")` answers the same at the REPL, and no
   client has to parse printed values.
 - **The project's rules stay in `theater-repl`.** The server asks `theater-repl project` before
-  each call which daemon and session it means, so there is one reader of the project file.
+  each call which project and session it means, so there is one reader of the project file.
 
 ## The REPL and a file mean the same thing
 
@@ -92,6 +143,47 @@ module's edge, because a module that leaned on them would fail when loaded from 
 
 *Decided 2026-12-25 (ticket t-03a523,
 [docs/proposals/WISP-MACRO-EXPORTS.md](docs/proposals/WISP-MACRO-EXPORTS.md)).*
+
+## Wisp has one reader
+
+Compiled Wisp and a session read code the same way, so that what works in one doesn't fail, or
+mean something else, in the other. Granite's tokenizer used to read compiled Wisp, and the two
+had drifted: a quote, an unknown escape, an unclosed string.
+
+*Colin, 2026-12-28 (ticket t-d6e518): fix it at the root, with one definition of what Wisp's
+syntax is, that both use or are checked against, so they can't drift again.*
+
+These parts were decided in building it (ticket t-d6e518):
+
+- **They share the reader itself,** `wisp/interpreter/reader.wisp`, rather than a table of tests
+  that two readers must pass. A table finds only the drift somebody thought of: comparing the
+  two found more than the tickets had (malformed numbers, `'` before a `)`, `a"b"`, `"\xff"`).
+  The compiler builds the reader to wasm, once per process, and runs it. That takes about a
+  second in a debug build.
+- **Granite keeps its own tokenizer,** for Granite source. What the two languages have in
+  common (`<>`, strings and their escapes, raw strings) is held together by one table of tests
+  (`src/compiler/type_syntax.rs`).
+
+**So:** a change to Wisp's syntax is a change to `reader.wisp`, and no other part of the compiler
+or the tools should read Wisp in its own way.
+
+## An untyped list takes the type it is given to
+
+`(list "a")` says what is in the list and not its type. Where a type is declared, it becomes that
+type: in a record's field, a typed function's parameter, and a parameter of another actor's
+function, which `call` learns from `describe`.
+
+**Why:** the refusal it replaces said only "failed to convert parameter", and `(list-new string)`
+is hard to guess from that.
+
+These parts were decided in building it (ticket t-16ed9b), for `call`:
+
+- **Only the list is given a type, not its items.** An `s32` where the callee wants an `s64` is
+  refused, as in a record's field; a `list<u8>` takes integers in range, as `list-push` does.
+- **What doesn't fit isn't sent.** The answer is an `(err ...)`, as the callee's own refusal is,
+  that names the parameter and its type.
+- **What `describe` doesn't say is the callee's to judge:** the argument goes as it is.
+- **`marshal` still encodes a value by its own type alone.** The type is given before it.
 
 ## A `defmacro` isn't exported
 
@@ -125,6 +217,16 @@ something its package can't export, such as a value or a function with no contra
 
 *Ticket t-060483, which suggested it, and its PR.*
 
+These parts were decided in building it (ticket t-75562378f186):
+
+- **A name nothing defines is refused as it compiles,** with the session's error, even in a
+  branch that would never run. A session has to wait, because the name may be defined later;
+  a compiled module is complete, so a typo needn't wait for a user to reach it.
+- **A name the session has and compiled Wisp doesn't isn't called unbound:** it "isn't in the
+  compiled subset".
+- **The interpreter's own code says which names are builtins** (`unknown-name` in
+  `wisp/interpreter/read-module.wisp`), so the compiler has no list to fall behind.
+
 ## The self-hosted compiler is frozen
 
 The Granite compiler written in Granite is a demonstration that bootstrapping works. It is
@@ -144,6 +246,21 @@ type arguments; any other `<` is part of a symbol.
 *Decided 2026-12-25 ([docs/proposals/TYPE-SYNTAX.md](docs/proposals/TYPE-SYNTAX.md), #222; ticket
 t-0d8c29).*
 
+## A pattern means the same in both languages
+
+Granite's `match` takes a pattern inside a pattern because Wisp's does, and reads it the same
+way: the first arm that matches is taken, a name takes anything, `_` does too and binds
+nothing, and a record is a one-case variant named after it.
+
+**Why:** Wisp is compiled through Granite and shaped to echo it, so a pattern that moves
+between them shouldn't change its meaning.
+
+**So:** they differ only in when a mistake is found. What Wisp reports as it runs (an unknown
+case, a wrong number of parts, a value with no arm), Granite refuses as it compiles.
+
+*That they mean the same: ticket t-b58e16. The reason, and records at the top of a pattern:
+decided in building it.*
+
 ## Text in another language is written as it is
 
 `#"..."#` is a raw string: everything up to the first `"#`, exactly, with no escapes. Text that
@@ -158,8 +275,8 @@ These parts were decided in building it (ticket t-898007):
 - **The number of `#` is the writer's choice,** so no text is impossible to hold, and none
   needs an escape.
 - **Only reading changes.** It is an ordinary string from there on, and prints as one.
-- **Granite has them too.** Its tokenizer is what reads compiled Wisp, and source means the
-  same interpreted and compiled. One table of tests holds both readers to it.
+- **Granite has them too,** so that text moves between the two languages as it is. One table
+  of tests holds both readers to it.
 - **No interpolation.** It would need an escape of its own, and then the text isn't exact.
 
 **So:** embed another language in a raw string, not by escaping it.
@@ -220,6 +337,28 @@ ntwk. `Cargo.lock` pins the commit, so a build is still repeatable.
 fixed in the same PR.
 
 *Decided 2026-12-25 (ticket t-67784594fb8c).*
+
+## A failed evaluation keeps nothing it opened
+
+An evaluation or handler call that fails releases every handle it opened and still holds:
+timers, listeners, connections, udp sockets, processes, channels, monitors, links and the
+spawn subscription.
+
+**Why:** a handler that fails on every tick left one more connection open each time, until a
+server ran out of descriptors (0341), and the same goes for every other kind. The caller of a
+failed evaluation often has no id to close it by. That any error counts, and not only the step
+limit, is from PR #204; that it covers every kind is what ticket t-79b90a asks.
+
+These parts were decided in building it (ticket t-79b90a):
+
+- **What was held before stays,** also when the failed evaluation asked for it again.
+- **An actor or a container it started stays.** It has a life of its own, as in Theater, where
+  a child outlives its parent, and killing one could lose work.
+- **Code that must run after a failure sets its timer in an earlier event.** `std/http` starts
+  its timer when a connection opens, not in the event that runs the handler.
+
+**So:** a verb that opens something is recorded in `track-verb` with the verb that releases it,
+and compiled modules don't get such a verb until their calls are recorded too.
 
 ## The step limit is for loops that never end
 

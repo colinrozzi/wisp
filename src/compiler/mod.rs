@@ -37,6 +37,7 @@ pub use contract_checks::{CONTRACT_FAILED, Contracts, Internal};
 mod macros;
 mod wisp_contract;
 mod wisp_emit;
+mod wisp_read;
 
 /// Compiled Wisp (docs/changes/WISP-COMPILER.md, M2): the Granite source for a Wisp module
 /// and the modules it requires, over the runtime at `runtime`; requires resolve under
@@ -82,9 +83,10 @@ pub struct EmbeddedModule {
 pub fn wisp_embedded(
     entry: &std::path::Path,
     roots: &[std::path::PathBuf],
+    runtime: &std::path::Path,
 ) -> Result<Vec<EmbeddedModule>, String> {
-    let m = wisp_emit::read_module(entry, roots)?;
-    Ok(wisp_emit::load_modules(entry, roots)?
+    let m = wisp_emit::read_module(entry, roots, runtime)?;
+    Ok(wisp_emit::load_modules(entry, roots, runtime)?
         .into_iter()
         .filter(|d| d.name != m.name)
         .map(|d| EmbeddedModule {
@@ -114,7 +116,7 @@ pub fn wisp_package(
     runtime: &std::path::Path,
     shared: &[String],
 ) -> Result<WispPackage, String> {
-    let m = wisp_emit::read_module(entry, roots)?;
+    let m = wisp_emit::read_module(entry, roots, runtime)?;
     if m.contracts.is_empty() {
         return Err(format!(
             "{}: a compiled module provides with (contract-out ...)",
@@ -123,10 +125,10 @@ pub fn wisp_package(
     }
     m.check_exports()?;
     let source = wisp_emit::emit_wisp_shared(entry, roots, runtime, shared)?;
-    let all = wisp_emit::load_modules(entry, roots)?;
+    let all = wisp_emit::load_modules(entry, roots, runtime)?;
     let mut callers = String::new();
     let mut declared = std::collections::BTreeSet::new();
-    let (entry_callers, entry_module) = packaged(&m, roots)?;
+    let (entry_callers, entry_module) = packaged(&m, roots, runtime)?;
     let mut push_callers = |text: String| {
         for line in text.lines() {
             // a record declared once, though several modules' contracts name it
@@ -143,11 +145,11 @@ pub fn wisp_package(
         let sm = all.iter().find(|d| &d.name == name).ok_or_else(|| {
             format!("shared module {name} isn't among the modules the entry requires")
         })?;
-        let (c, pm) = packaged(sm, roots)?;
+        let (c, pm) = packaged(sm, roots, runtime)?;
         push_callers(c);
         shared_modules.push(pm);
     }
-    let embedded = wisp_embedded(entry, roots)?;
+    let embedded = wisp_embedded(entry, roots, runtime)?;
     Ok(WispPackage {
         embedded,
         records: entry_module.records,
@@ -165,10 +167,11 @@ pub fn wisp_package(
 fn packaged(
     m: &wisp_emit::WispModule,
     roots: &[std::path::PathBuf],
+    runtime: &std::path::Path,
 ) -> Result<(String, PackagedModule), String> {
     let mut callers = wisp_contract::steps_import(&m.name);
     callers.push_str(&wisp_contract::start_caller(&m.name));
-    let visible = wisp_emit::visible_records(m, roots)?;
+    let visible = wisp_emit::visible_records(m, roots, runtime)?;
     callers.push_str(&wisp_contract::records_decl(
         &m.name,
         &visible,
@@ -362,7 +365,10 @@ pub(crate) use macros::*;
 mod lower;
 pub(crate) use lower::*;
 mod parser;
+mod patterns;
 pub(crate) use parser::*;
+pub use patterns::MatchPattern;
+pub(crate) use patterns::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Type {
@@ -969,9 +975,20 @@ fn compile_on_this_stack(
 #[derive(Debug, Clone)]
 pub enum SExpr {
     Sym(String, Span),
-    Int { value: i64, ty: Type, span: Span },
-    Float { value: f64, ty: Type, span: Span },
+    Int {
+        value: i64,
+        ty: Type,
+        span: Span,
+    },
+    Float {
+        value: f64,
+        ty: Type,
+        span: Span,
+    },
     Str(String, Span), // String literal
+    /// A string whose bytes aren't UTF-8, as Wisp's reader gives for "\xff". Granite's
+    /// tokenizer never does.
+    Bytes(Vec<u8>, Span),
     List(Vec<SExpr>, Span),
     Quasiquote(Box<SExpr>, Span),
     Unquote(Box<SExpr>, Span),
@@ -990,6 +1007,7 @@ impl SExpr {
             SExpr::Int { span, .. } => span,
             SExpr::Float { span, .. } => span,
             SExpr::Str(_, span) => span,
+            SExpr::Bytes(_, span) => span,
             SExpr::List(_, span) => span,
             SExpr::Quasiquote(_, span) => span,
             SExpr::Unquote(_, span) => span,
@@ -1279,7 +1297,10 @@ pub enum Expr {
 #[derive(Debug, Clone)]
 pub struct MatchArm {
     case_name: String,
-    bindings: Vec<String>, // Variable names to bind payload values
+    /// The parts of its pattern, for the payload values: names, or patterns.
+    parts: Vec<MatchPattern>,
+    /// The names the pattern binds, in the order written, whatever their depth.
+    bindings: Vec<String>,
     /// Substructural multiplicity of each binding (parallel to `bindings`), taken
     /// from the matched case's payload. A linear payload binding must be consumed
     /// exactly once in the arm body — this is the type-state narrowing.
@@ -1292,7 +1313,8 @@ pub struct MatchArm {
 /// wildcard stays one arm: the checker checks its body once and codegen emits it once,
 /// as the dispatch's final else. Expanding it into an arm per uncovered case copied its
 /// body each time, so value-cases nested in each other's else grew exponentially (0328).
-/// Both the type checker and codegen call this so they see the same arm set.
+/// Both the type checker and codegen call this so they see the same arm set. If a pattern
+/// is inside another, a case may be named and still have values left, so any `_` is kept.
 fn match_arms<'a>(
     cases: &'a [MatchArm],
     expr_ty: &Type,
@@ -1301,6 +1323,10 @@ fn match_arms<'a>(
     let Some(wild) = cases.iter().find(|a| a.case_name == "_") else {
         return cases.iter().collect();
     };
+    if matches_nested(cases, expr_ty) {
+        let named = cases.iter().filter(|a| !a.is_wildcard());
+        return named.chain([wild]).collect();
+    }
     let full: Vec<String> = match expr_ty {
         Type::Option(_) => vec!["some".to_string(), "none".to_string()],
         Type::Result(_, _) => vec!["ok".to_string(), "err".to_string()],

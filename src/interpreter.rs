@@ -341,6 +341,20 @@ fn call_for_text<T: Send>(
     export: &TypedFunc<(i32, i32, i32, i32), i32>,
     input: &Value,
 ) -> Result<String> {
+    match call_for_value(store, memory, alloc, export, input)? {
+        Value::String(text) => Ok(text),
+        _ => bail!("interpreter returned a non-string value"),
+    }
+}
+
+/// Call an export with `input` by the Pack ABI and give the value it returns.
+fn call_for_value<T: Send>(
+    store: &mut Store<T>,
+    memory: Memory,
+    alloc: &TypedFunc<i32, i32>,
+    export: &TypedFunc<(i32, i32, i32, i32), i32>,
+    input: &Value,
+) -> Result<Value> {
     let input = pack::encode(input)?;
     let ptr = alloc.call(&mut *store, input.len() as i32)?;
     let slots = alloc.call(&mut *store, 8)?;
@@ -365,22 +379,17 @@ fn call_for_text<T: Send>(
         .data(&*store)
         .get(ptr..end)
         .context("interpreter output outside memory")?;
-    match pack::decode(bytes)? {
-        Value::String(text) => Ok(text),
-        _ => bail!("interpreter returned a non-string value"),
-    }
+    Ok(pack::decode(bytes)?)
 }
 
-/// The source checker (`wisp/interpreter/check.wisp`), compiled: the reader a session
-/// uses, and the search for recursive calls that nest. It evaluates nothing and has no
-/// host to call.
-pub struct Checker {
+/// A package of the interpreter's that only looks at source text: it evaluates nothing and
+/// has no host to call. Each call gets an instance of its own.
+struct SourcePackage {
     module: Module,
 }
 
-impl Checker {
-    /// Load a compiled checker package from its bytes.
-    pub fn from_wasm(wasm: &[u8]) -> Result<Self> {
+impl SourcePackage {
+    fn from_wasm(wasm: &[u8]) -> Result<Self> {
         let mut config = Config::new();
         config.wasm_tail_call(true);
         config.max_wasm_stack(WASM_STACK);
@@ -390,18 +399,59 @@ impl Checker {
         })
     }
 
-    /// The findings in one file's text, each a line that starts `error: ` (it can't be
-    /// read, so nothing after that place was checked) or `warning: `.
-    pub fn check(&self, source: &str) -> Result<Vec<String>> {
+    /// What `export` gives for `source`.
+    fn call(&self, export: &str, source: &str) -> Result<Value> {
         let mut store = Store::new(self.module.engine(), ());
         let instance = Linker::new(self.module.engine()).instantiate(&mut store, &self.module)?;
         let memory = instance
             .get_memory(&mut store, "memory")
-            .context("checker has no memory")?;
+            .context("package has no memory")?;
         let alloc = instance.get_typed_func(&mut store, "__pack_alloc")?;
-        let check = instance.get_typed_func(&mut store, "check")?;
+        let export = instance.get_typed_func(&mut store, export)?;
         let input = Value::String(source.into());
-        let text = call_for_text(&mut store, memory, &alloc, &check, &input)?;
-        Ok(text.lines().map(String::from).collect())
+        call_for_value(&mut store, memory, &alloc, &export, &input)
+    }
+}
+
+/// The source checker (`wisp/interpreter/check.wisp`), compiled: the reader a session
+/// uses, and the search for recursive calls that nest.
+pub struct Checker(SourcePackage);
+
+impl Checker {
+    /// Load a compiled checker package from its bytes.
+    pub fn from_wasm(wasm: &[u8]) -> Result<Self> {
+        SourcePackage::from_wasm(wasm).map(Self)
+    }
+
+    /// The findings in one file's text, each a line that starts `error: ` (it can't be
+    /// read, so nothing after that place was checked) or `warning: `.
+    pub fn check(&self, source: &str) -> Result<Vec<String>> {
+        match self.0.call("check", source)? {
+            Value::String(text) => Ok(text.lines().map(String::from).collect()),
+            _ => bail!("checker returned a non-string value"),
+        }
+    }
+}
+
+/// The session's reader (`wisp/interpreter/read-module.wisp`), compiled, which the compiler
+/// reads Wisp with.
+pub(crate) struct SourceReader(SourcePackage);
+
+impl SourceReader {
+    pub(crate) fn from_wasm(wasm: &[u8]) -> Result<Self> {
+        SourcePackage::from_wasm(wasm).map(Self)
+    }
+
+    /// `read-source`'s answer: the text's forms, or why it can't be read.
+    pub(crate) fn read(&self, source: &str) -> Result<Value> {
+        self.0.call("read-source", source)
+    }
+
+    /// `unknown-name`'s answer: why compiled code can't use `name`, or "" if it can.
+    pub(crate) fn unknown_name(&self, name: &str) -> Result<String> {
+        match self.0.call("unknown-name", name)? {
+            Value::String(why) => Ok(why),
+            _ => bail!("reader returned a non-string value"),
+        }
     }
 }

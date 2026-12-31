@@ -1,6 +1,7 @@
 ; What `match` does with a pattern, for the evaluator (matching.wisp) and for compiled
 ; Wisp (src/compiler/wisp_emit.rs) alike. A pattern is (case part ...), each part a name,
-; which binds that field, or a pattern the field has to match.
+; which binds that field, _, which takes any field and binds nothing, or a pattern the field
+; has to match.
 
 ; The cases V's type has, each (case-name field-type ...). A record has one, named after it,
 ; so (match r ((point x y) ...)) takes it apart as it would a one-case variant.
@@ -66,6 +67,8 @@
       (if (if (sequence? part) (pattern-matches? part (list-get fields (i32.sub index 1))) 1)
         (parts-match? parts fields (i32.add index 1)) 0))))
 
+(fn wildcard? ((part value)) s32 (string=? (symbol-name part) "_"))
+
 ; The names PATTERN binds, and what it binds them to in V, which it matches: in the order
 ; they are written, whatever their depth.
 (fn pattern-names ((pattern value)) (list value) (names-from (items-of pattern) 1 (list-new value)))
@@ -73,7 +76,7 @@
   (if (i32.ge_s index (list-len parts)) out
     (let (part (list-get parts index))
       (names-from parts (i32.add index 1)
-        (if (sequence? part) (names-from (items-of part) 1 out) (list-push out part))))))
+        (if (sequence? part) (names-from (items-of part) 1 out) (if (wildcard? part) out (list-push out part)))))))
 (fn pattern-values ((pattern value) (v value)) (list value)
   (values-from (items-of pattern) (matched-fields v) 1 (list-new value)))
 (fn values-from ((parts (list value)) (fields (list value)) (index s32) (out (list value))) (list value)
@@ -81,4 +84,5 @@
     (let (part (list-get parts index))
       (let (field (list-get fields (i32.sub index 1)))
         (values-from parts fields (i32.add index 1)
-          (if (sequence? part) (values-from (items-of part) (matched-fields field) 1 out) (list-push out field)))))))
+          (if (sequence? part) (values-from (items-of part) (matched-fields field) 1 out)
+            (if (wildcard? part) out (list-push out field))))))))

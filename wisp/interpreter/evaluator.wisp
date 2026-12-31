@@ -43,7 +43,7 @@
     (start-heap)
     (clear-failure-place)
     (global.set $step-limit (global.get $next-step-limit))
-    (global.set $evaluation-connections (list-new string))
+    (global.set $opened (list-new host-handle))
     0))
 
 (fn lookup ((name string) (env (list binding))) value
@@ -53,7 +53,7 @@
 (fn lookup-root ((name string) (root (list binding))) value
   (let (found (lookup-local name root (i32.sub (list-len root) 1)))
     (if (failed? found)
-      (if (if (builtin? name) 1 (if (collection-builtin? name) 1 (if (string-primitive? name) 1 (if (numeric-primitive? name) 1 (if (container-builtin? name) 1 (host-builtin? name)))))) (builtin name)
+      (if (if (runtime-builtin? name) 1 (host-builtin? name)) (builtin name)
         (if (string=? name "nil") (nil)
           (host-accessor name (i32.sub (list-len (global.get $host-records)) 1))))
       found)))
@@ -455,11 +455,12 @@
 (export (fn evaluate-from ((source string) (base string)) string
   (evaluate-with source base (list-new string))))
 
-; A value and its text, or the memory limit's failure and its text if printing met that.
+; An evaluation's end: its value and text, or the memory limit's failure and its text if
+; printing met that. So this is where what a failed one opened is released.
 (record answer (item value) (text string))
 (fn printed ((v value)) answer
   (let (out (utf8-safe (show v)))
-    (let (kept (within-limits v))
+    (let (kept (finish-evaluation v))
       (answer kept (if (if (failed? kept) (i32.eq (failed? v) 0) 0) (show kept) out)))))
 
 ; An evaluation as data, for a program (the daemon, asked for "data"): TEXT is what
@@ -511,5 +512,5 @@
     (if (i32.gt_s (string-len source) (if (string-len base) 65536 4096)) (failure "source exceeds input limit")
       (let (forms (expand-source source base 0))
         (value-case forms
-          ((sequence items) (finish-evaluation (eval-program items 0 0)))
-          (else (finish-evaluation forms)))))))
+          ((sequence items) (eval-program items 0 0))
+          (else forms))))))

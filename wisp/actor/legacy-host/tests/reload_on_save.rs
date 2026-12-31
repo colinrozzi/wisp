@@ -3,7 +3,8 @@
 //! reload went.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_theater-repl");
 
@@ -11,6 +12,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_theater-repl");
 struct Project {
     home: PathBuf,
     dir: PathBuf,
+    daemon: Option<Child>,
 }
 
 impl Project {
@@ -28,9 +30,21 @@ impl Project {
             dir.join("reload-on-save.wisp"),
         )
         .unwrap();
-        let project = Self { home, dir };
+        let mut project = Self {
+            home,
+            dir,
+            daemon: None,
+        };
         for (path, text) in files {
             project.save(path, text);
+        }
+        let log = std::fs::File::create(project.home.join("serve.log")).unwrap();
+        let daemon = project.command(&["serve"]).stderr(log).spawn().unwrap();
+        project.daemon = Some(daemon);
+        let started = Instant::now();
+        while !project.cli(&["status"]).status.success() {
+            assert!(started.elapsed() < Duration::from_secs(60), "no daemon");
+            std::thread::sleep(Duration::from_millis(100));
         }
         for form in requires {
             project.ok(&["eval", form]);
@@ -52,16 +66,20 @@ impl Project {
         std::fs::write(self.dir.join(path), text).unwrap();
     }
 
-    fn cli(&self, args: &[&str]) -> Output {
-        Command::new(BIN)
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(BIN);
+        command
             .args(args)
             .current_dir(&self.dir)
             .env("HOME", &self.home)
             .env_remove("XDG_STATE_HOME")
             .env_remove("THEATER_REPL_PORT")
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn cli(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
     }
 
     fn ok(&self, args: &[&str]) -> String {
@@ -89,7 +107,10 @@ impl Project {
 
 impl Drop for Project {
     fn drop(&mut self) {
-        let _ = self.cli(&["down"]);
+        if let Some(daemon) = &mut self.daemon {
+            let _ = daemon.kill();
+            let _ = daemon.wait();
+        }
     }
 }
 

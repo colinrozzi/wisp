@@ -64,32 +64,30 @@ lock of its own. Each worktree has its own `target/` and its own `actor.wasm`, a
 other and a reader never sees half a file. Cargo itself serializes two builds in
 the same worktree.
 
-## Socket REPL
+## The daemon, and who owns it
 
 ```sh
-cargo run --locked --manifest-path wisp/actor/legacy-host/Cargo.toml -- serve --listen 127.0.0.1:7777
+cargo run --locked --manifest-path wisp/actor/legacy-host/Cargo.toml -- serve -p 7777
 ```
 
-Each connection gets a fresh actor; definitions persist until disconnect.
-Requests and responses are JSON strings, one per line. This framing supports
-multiline Wisp input and quoted strings without inventing an application envelope.
-Malformed JSON gets an `error:` string and leaves the session usable. Oversized
-frames close the connection. At most 16 client sessions run concurrently.
-The listener binds only to loopback. A resident service actor keeps this pinned
-Theater runtime alive between connections (Theater exits when its last actor stops).
+One connection is one request and one answer, each a line of JSON (`src/transport.rs`). It
+listens on loopback only. A daemon belongs to whoever started it and ends with it; nothing
+detaches one.
 
-A minimal client, run in another terminal:
+- **In a terminal,** `serve` is an ordinary foreground process.
+- **For a program,** `serve --owned` (`src/owner.rs`) ends when its stdin does. The program,
+  such as `theater-repl-mcp`, holds the other end of that pipe and writes nothing. The
+  system closes it however the program ends, on Linux and macOS alike, so no signal handler
+  or `prctl` is involved. The daemon writes one line to stdout, `{"port":N,"log":"PATH"}` once
+  it listens or `{"error":"..."}` if it can't, then logs to `PORT.log` and leaves both of the
+  owner's streams alone, so that no actor reads the pipe.
+- **Its port** is the folder's, or a free one if that is taken, which only `--owned` allows:
+  the owner is told the port, and a person at a terminal would have to go and look for it.
+- **Going down** takes at most 3 seconds. After that a session still in a long evaluation is
+  cut off.
 
-```python
-import json, socket
-
-with socket.create_connection(("127.0.0.1", 7777)) as connection:
-    with connection.makefile("rw", encoding="utf-8") as stream:
-        for source in ["(define add-two (lambda (x) (+ x 2)))", "(add-two 40)"]:
-            stream.write(json.dumps(source) + "\n")
-            stream.flush()
-            print(json.loads(stream.readline()))
-```
+`theater-repl-mcp` itself ends when its stdin does, once it has answered what it was asked, or
+at once if nothing reads its stdout any more. `tests/mcp.rs` has a test for each way to end.
 
 ## Actor contract and control-dev handoff
 
