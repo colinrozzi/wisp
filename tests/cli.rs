@@ -162,6 +162,21 @@ fn test_cli_run_with_dependency() {
     assert!(err.contains("--dep math="), "{err}");
 }
 
+/// A dependency that refuses its input fails the import: its error text isn't a result.
+#[test]
+fn test_cli_dependency_refuses_its_input() {
+    let lib = compile("strict", "(export (fn double ((x s32)) s32 (i32.mul x 2)))");
+    let user = compile(
+        "mistaken",
+        r#"(import math double ((x string)) (result s32 string))
+           (export (fn ask ((x string)) string
+             (match (double x) ((ok n) "ok") ((err e) e))))"#,
+    );
+    let dep = format!("math={lib}");
+    let said = run_ok(&[&user, "ask", "five", "--dep", &dep]);
+    assert!(said.contains("host call failed"), "{said}");
+}
+
 /// A failed contract is reported in words, not as a backtrace, and `--contracts` and
 /// `GRANITE_CONTRACTS` say which are checked.
 #[test]
