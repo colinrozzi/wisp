@@ -910,7 +910,7 @@ missing here or is called differently in the two. Arguments in `[…]` are optio
 | codec | `(marshal value)` → the value as a CGRF blob (bytes, a 4-byte length first) · `(unmarshal bytes)` → the value, or `(err "unmarshal: …")` for bad bytes |
 | timer | `(now)` → ms · `(set-interval name ms)` · `(clear-interval name)` |
 | terminal | `(term-write s)` · `(term-write-err s)` · `(term-raw true\|false)` · `(term-size)` · `(term-input)` |
-| tcp⁴ | `(tcp-connect addr)` · `(tcp-send conn data)` → bytes · `(tcp-receive conn max)`⁵ · `(tcp-close conn)` · `(tcp-peer conn)` · `(tcp-is-tls conn)` · `(tcp-peer-cert-sha256 conn)`⁹ · `(tcp-listen addr)`⁶ · `(tcp-accept lst)`⁶ · `(tcp-activate conn)` · `(tcp-set-active conn mode)` · `(tcp-transfer conn actor)` · `(tcp-transfer-async conn actor)` · `(tcp-tls-client conn name)` · `(tcp-tls-server conn)` · `(tcp-close-listener lst)` · `(tcp-set-read-timeout ms)` · `(tcp-set-write-timeout ms)` (both for all of this actor's connections; 0, the default, is no timeout) |
+| tcp⁴ | `(tcp-connect addr)` · `(tcp-send conn data)` → bytes · `(tcp-receive conn max)`⁵ · `(tcp-close conn)` · `(tcp-peer conn)` · `(tcp-is-tls conn)` · `(tcp-peer-cert-sha256 conn)`⁹ · `(tcp-listen addr)`⁶ · `(tcp-activate conn)` · `(tcp-set-active conn mode)` · `(tcp-transfer conn actor)` · `(tcp-transfer-async conn actor)` · `(tcp-tls-client conn name)` · `(tcp-tls-server conn)` · `(tcp-close-listener lst)` · `(tcp-set-read-timeout ms)` · `(tcp-set-write-timeout ms)` (both for all of this actor's connections; 0, the default, is no timeout) |
 | udp¹⁰ | `(udp-bind addr)` → socket id · `(udp-send-to sock peer data)` → bytes sent · `(udp-recv-from sock max)` → `(bytes peer)` · `(udp-connect sock peer)` · `(udp-send sock data)` → bytes sent · `(udp-disconnect sock)` · `(udp-connected-peer sock)` → `option<addr>` · `(udp-local-addr sock)` · `(udp-set-active sock mode)` · `(udp-set-recv-timeout sock ms)` · `(udp-close sock)` |
 | process¹¹ | `(process-run prog [args [input [cwd [env]]]])` → run-output · `(process-spawn prog [args [cwd [env]]])` → process id · `(process-spawn-pty prog cols rows [args [cwd [env]]])` → process id · `(process-write-stdin id data)` → bytes written · `(process-close-stdin id)` · `(process-read id max [ms])` → `option<output-chunk>` · `(process-set-active id mode)` · `(process-resize id cols rows)` · `(process-status id)` · `(process-wait id [ms])` → process-status · `(process-signal id n)` · `(process-kill id)` · `(process-os-pid id)` · `(process-list)` → ids · `(process-transfer id actor)` · `(process-close id)` |
 | podman | `(podman-run image name [env [cmd [mounts]]])` → container id; env `((KEY VAL) …)`, cmd `(arg …)`, mounts `((SRC TGT [read-only]) …)` · `(podman-stop name)` · `(podman-rm name force)` · `(podman-list)` |
@@ -943,7 +943,7 @@ listener, call it in active mode: the handshake then runs in the read loop with 
 10 s deadline, while in passive mode it blocks the handler until the client
 speaks). Connections are plain until upgraded. ⁵ `(tcp-receive …)` takes a `u32` `max` — the codec carries it as a proper
 CGRF `u32` (via `as-u32`), so a plain integer like `1024` works. ⁶ The **server**
-path is Erlang/OTP-style and *event-driven* — you do **not** call `(tcp-accept)`.
+path is Erlang/OTP-style and *event-driven*: there is no verb that waits for a connection.
 `(tcp-listen addr)` starts a background accept loop; Theater then calls the actor's
 `tcp-client.{handle-connection,on-data,on-close}` exports, which dispatch to user
 handlers you define like any other trigger:
