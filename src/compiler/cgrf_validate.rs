@@ -6,7 +6,7 @@
 //! as garbage, and one whose lengths didn't match read past the input into the
 //! rest of guest memory (wisp #183 follow-up, ticket a3fce7c623e8; lux, 12-06).
 //! So every export with parameters first runs the validator generated here,
-//! and returns its error status (-1) if the input is not
+//! and returns its error status (-1), with an error text, if the input is not
 //!
 //! - a CGRF v3 buffer whose header, node headers and payloads all lie inside
 //!   the input, with nothing after the last node;
@@ -741,8 +741,29 @@ pub(crate) fn emit_check(out: &mut String, ty: &Type) {
     out.push_str("      if (result i32)\n        global.get $__cgrf_seen\n        global.get $__cgrf_n\n        i32.eq\n      else\n        i32.const 0\n      end\n");
     out.push_str("    else\n      i32.const 0\n    end\n");
     out.push_str("    call $__cgrf_release\n");
-    out.push_str("    i32.eqz\n    if\n      i32.const -1\n      return\n    end\n");
+    out.push_str(&format!("    i32.eqz\n    if\n{RETURN_REFUSED}    end\n"));
 }
+
+/// Why an export answers -1: its error text (Pack's ABI has a call that fails
+/// write one, as a call that works writes its result).
+const REFUSED: &str = "the input is not a valid value of the parameters' types";
+
+/// `$__cgrf_refuse`: what an export does with input it won't take. It writes
+/// `REFUSED` to the out slots, which would otherwise still hold the last call's
+/// result, and gives the status to return. The text is static data, which
+/// `__pack_free` ignores, so a refusal allocates nothing and a caller that
+/// doesn't free the text leaks nothing. `place` puts bytes in static data and
+/// returns their address.
+pub(crate) fn emit_refuse(out: &mut String, place: impl FnOnce(&[u8]) -> u32) {
+    let addr = place(REFUSED.as_bytes());
+    let len = REFUSED.len();
+    out.push_str(&format!(
+        "  (func $__cgrf_refuse (param $out_ptr_ptr i32) (param $out_len_ptr i32) (result i32)\n    local.get $out_ptr_ptr\n    i32.const {addr}\n    i32.store\n    local.get $out_len_ptr\n    i32.const {len}\n    i32.store\n    i32.const -1\n  )\n"
+    ));
+}
+
+/// Return from an export that refuses its input.
+pub(crate) const RETURN_REFUSED: &str = "      local.get $out_ptr_ptr\n      local.get $out_len_ptr\n      call $__cgrf_refuse\n      return\n";
 
 /// The loads a decode section may use: (instruction, width, result type).
 const READS: &[(&str, u32, &str)] = &[

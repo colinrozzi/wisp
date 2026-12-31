@@ -1,5 +1,9 @@
 # Self-Hosted Compiler — Feature Parity Audit
 
+> **`crates/` is gone** (removed 2026-12-31, ticket t-2b1b5e): it no longer built. What this
+> file says about it is history; the code is [in git at 05f62a6](https://github.com/colinrozzi/wisp/tree/05f62a6bb0401000d4bcc3828903711966f146b1/crates).
+> For a REPL now, see [wisp/actor](../../wisp/actor/README.md) or run `cargo run -p wisp-repl`.
+
 **Status:** Frozen (decided 2026-12-25, ticket t-888c61). The self-hosted compiler is a
 bootstrap demo, kept at its fixpoint: it compiles its own source to byte-identical WAT,
 and `test_bootstrap_fixpoint` in `tests/self_hosted.rs` keeps that true. It does not

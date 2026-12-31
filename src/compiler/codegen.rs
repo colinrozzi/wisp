@@ -3835,6 +3835,20 @@ pub(crate) fn generate_wat_pack_denying(
     if !prog.exports.is_empty() || !prog.imports.is_empty() {
         validators.emit(&mut out);
     }
+    if prog
+        .exports
+        .iter()
+        .any(|e| !find_function(prog, &e.func_name).params.is_empty())
+    {
+        super::cgrf_validate::emit_refuse(&mut out, |text| {
+            STATIC_STRINGS.with(|t| {
+                t.borrow_mut()
+                    .as_mut()
+                    .expect("static string table")
+                    .place(text)
+            })
+        });
+    }
     codecs.emit(&mut out);
 
     // Generate Pack wrappers for exported functions
@@ -3879,7 +3893,7 @@ pub(crate) fn generate_wat_pack_denying(
 ///
 /// The wrapper has signature: (in_ptr, in_len, out_ptr_ptr, out_len_ptr) -> status
 /// Guest-allocates ABI: guest allocates output buffer, writes ptr/len to provided slots.
-/// Returns 0 on success, -1 on error.
+/// Returns 0 on success, -1 on error, with the error text in the slots.
 pub(crate) fn generate_pack_wrapper(out: &mut String, func: &Function, export_name: &str) {
     let wrapper_name = format!("{}__export", func.name);
     let internal_name = format!("${}", func.name);
@@ -3973,7 +3987,7 @@ pub(crate) fn generate_pack_wrapper(out: &mut String, func: &Function, export_na
     if !func.params.is_empty() {
         let section = out.split_off(decode_start);
         out.push_str(&super::cgrf_validate::checked_reads(&section));
-        out.push_str("    global.get $__cgrf_bad\n    if\n      i32.const 0\n      global.set $__cgrf_bad\n      i32.const -1\n      return\n    end\n");
+        out.push_str(&format!("    global.get $__cgrf_bad\n    if\n      i32.const 0\n      global.set $__cgrf_bad\n{}    end\n", super::cgrf_validate::RETURN_REFUSED));
     }
 
     // Push parameters and call the internal function

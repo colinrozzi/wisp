@@ -350,7 +350,7 @@ actor's invariant may assume that a trap ends the actor.
 `theater-repl` depends on Theater's `main` branch, not a tag or a fixed rev, like keeper and
 ntwk. `Cargo.lock` pins the commit, so a build is still repeatable.
 
-**So:** `cargo update theater` in `wisp/actor/legacy-host` moves it, and what breaks is
+**So:** `cargo update theater` in `wisp/actor/theater-repl` moves it, and what breaks is
 fixed in the same PR.
 
 *Decided 2026-12-25 (ticket t-67784594fb8c).*

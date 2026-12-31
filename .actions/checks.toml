@@ -1,7 +1,7 @@
 # checks — wisp's checks on our own runner (experiment lib/actions-runner,
 # field/SPEC-actions.md), for when wisp's primary is server3 git: the quick
 # checks GitHub CI runs on a PR (Format, Clippy, Build, each for the root
-# workspace and the theater-repl daemon in wisp/actor/legacy-host), and a few
+# workspace and the theater-repl daemon in wisp/actor/theater-repl), and a few
 # targeted tests chosen by the files a push changes. Never the full suites:
 # GitHub runs those on main, as now.
 #
@@ -21,7 +21,7 @@ syntax = false
 
 [[step]]
 name = "format"
-run = 'nix develop -c cargo fmt --all -- --check && nix develop -c cargo fmt --manifest-path wisp/actor/legacy-host/Cargo.toml -- --check'
+run = 'nix develop -c cargo fmt --all -- --check && nix develop -c cargo fmt --manifest-path wisp/actor/theater-repl/Cargo.toml -- --check'
 
 [[step]]
 name = "clippy"
@@ -29,7 +29,7 @@ run = 'CARGO_TARGET_DIR="$ACTIONS_CACHE/target" nix develop -c "$HOME/work/exper
 
 [[step]]
 name = "clippy-daemon"
-run = 'CARGO_TARGET_DIR="$ACTIONS_CACHE/daemon-target" nix develop -c "$HOME/work/experiment/lib/shims/cargo" clippy --locked --manifest-path wisp/actor/legacy-host/Cargo.toml --all-targets -- -D warnings'
+run = 'CARGO_TARGET_DIR="$ACTIONS_CACHE/daemon-target" nix develop -c "$HOME/work/experiment/lib/shims/cargo" clippy --locked --manifest-path wisp/actor/theater-repl/Cargo.toml --all-targets -- -D warnings'
 
 [[step]]
 name = "build"
@@ -37,13 +37,13 @@ run = 'CARGO_TARGET_DIR="$ACTIONS_CACHE/target" nix develop -c "$HOME/work/exper
 
 [[step]]
 name = "build-daemon"
-run = 'CARGO_TARGET_DIR="$ACTIONS_CACHE/daemon-target" nix develop -c "$HOME/work/experiment/lib/shims/cargo" build --locked --manifest-path wisp/actor/legacy-host/Cargo.toml --all-targets'
+run = 'CARGO_TARGET_DIR="$ACTIONS_CACHE/daemon-target" nix develop -c "$HOME/work/experiment/lib/shims/cargo" build --locked --manifest-path wisp/actor/theater-repl/Cargo.toml --all-targets'
 
 # Targeted tests: one test file each, when the code it covers changes.
 [[step]]
 name = "test-crypto"
-run = 'CARGO_TARGET_DIR="$ACTIONS_CACHE/daemon-target" nix develop -c "$HOME/work/experiment/lib/shims/cargo" test --locked --manifest-path wisp/actor/legacy-host/Cargo.toml --test crypto'
-paths = ["wisp/actor/legacy-host/src/crypto.rs", "wisp/actor/legacy-host/tests/crypto.rs", "wisp/actor/crypto.pact"]
+run = 'CARGO_TARGET_DIR="$ACTIONS_CACHE/daemon-target" nix develop -c "$HOME/work/experiment/lib/shims/cargo" test --locked --manifest-path wisp/actor/theater-repl/Cargo.toml --test crypto'
+paths = ["wisp/actor/theater-repl/src/crypto.rs", "wisp/actor/theater-repl/tests/crypto.rs", "wisp/actor/crypto.pact"]
 
 [[step]]
 name = "test-tokenizer-parser"

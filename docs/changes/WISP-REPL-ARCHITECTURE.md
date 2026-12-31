@@ -1,5 +1,9 @@
 # Wisp REPL Architecture
 
+> **`crates/` is gone** (removed 2026-12-31, ticket t-2b1b5e): it no longer built. What this
+> file says about it is history; the code is [in git at 05f62a6](https://github.com/colinrozzi/wisp/tree/05f62a6bb0401000d4bcc3828903711966f146b1/crates).
+> For a REPL now, see [wisp/actor](../../wisp/actor/README.md) or run `cargo run -p wisp-repl`.
+
 ## Overview
 
 A Theater-native REPL for Wisp that compiles S-expressions to WebAssembly components and evaluates them as ephemeral actors. The REPL uses a "compile-and-run" model where each expression is compiled along with all accumulated definitions into a self-contained component.

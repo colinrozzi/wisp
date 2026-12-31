@@ -1,5 +1,9 @@
 # Self-Hosted Wisp Compiler
 
+> **`crates/` is gone** (removed 2026-12-31, ticket t-2b1b5e): it no longer built. What this
+> file says about it is history; the code is [in git at 05f62a6](https://github.com/colinrozzi/wisp/tree/05f62a6bb0401000d4bcc3828903711966f146b1/crates).
+> For a REPL now, see [wisp/actor](../../wisp/actor/README.md) or run `cargo run -p wisp-repl`.
+
 **Status**: Frozen as a bootstrap demo at its fixpoint (2026-12-25); see
 [SELF-HOSTED-PARITY.md](SELF-HOSTED-PARITY.md)
 **Started**: 2026-01-25
