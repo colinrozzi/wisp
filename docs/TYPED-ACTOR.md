@@ -111,6 +111,20 @@ an actor imports, and `pact/` for most of what it exports. In Granite's types:
 - **Messages arrive only after `register`,** and ticks after `set-interval`. The first tick
   comes at once.
 
+## Functions of your own
+
+An actor can also export functions of its own, with their own types, for other actors to call.
+[examples/label-store.wisp](../examples/label-store.wisp) exports four, and keeps what they are
+given in the host's content store:
+
+```lisp
+(export "example:label-store/labels.get-label"
+  (fn get-label ((name string)) result<option<string> string>
+    ...))
+```
+
+A session calls one by its full name: `(call id "example:label-store/labels.get-label" "greeting")`.
+
 ## Errors
 
 An `err` from a handler is an answer to its caller, and the actor carries on. An `err` from
@@ -119,3 +133,6 @@ An `err` from a handler is an answer to its caller, and the actor carries on. An
 
 [typed_actor.rs](../wisp/actor/theater-repl/tests/typed_actor.rs) runs all of this against the
 Theater that `theater-repl` is built with.
+
+It also spawns every other Granite actor in `examples/`, so a new one there needs its manifest
+beside it, with the same name: `NAME.wisp` and `NAME.toml`.

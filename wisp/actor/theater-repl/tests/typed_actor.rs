@@ -1,5 +1,6 @@
 //! docs/TYPED-ACTOR.md, run as a reader would: its actor, examples/theater-actor.wisp, is
 //! compiled, spawned and called from a project folder with the real `theater-repl` binary.
+//! So is every other Granite actor in examples/, so that none stops spawning unnoticed.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -161,4 +162,99 @@ fn the_guide_shows_the_files_the_test_runs() {
         GUIDE.contains(MANIFEST),
         "docs/TYPED-ACTOR.md: the manifest"
     );
+}
+
+fn examples() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples")
+}
+
+/// Every file under `dir` with the extension, sorted.
+fn files(dir: &Path, extension: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files(&path, extension));
+        } else if path.extension().is_some_and(|e| e == extension) {
+            found.push(path);
+        }
+    }
+    found.sort();
+    found
+}
+
+/// An example is an actor when it names a Theater interface, to import or to export it.
+/// Its manifest is the `.toml` beside it, of the same name.
+#[test]
+fn every_example_actor_spawns() {
+    let actors: Vec<PathBuf> = files(&examples(), "wisp")
+        .into_iter()
+        .filter(|file| {
+            let source = std::fs::read_to_string(file).unwrap();
+            source.contains("theater:simple/")
+        })
+        .collect();
+    assert!(actors.contains(&examples().join("theater-actor.wisp")));
+
+    let project = Project::new("examples", ACTOR, MANIFEST);
+    let mut failures = Vec::new();
+    for file in &actors {
+        let name = file.file_stem().unwrap().to_str().unwrap();
+        let Ok(manifest) = std::fs::read_to_string(file.with_extension("toml")) else {
+            failures.push(format!("{}: no {name}.toml beside it", file.display()));
+            continue;
+        };
+        std::fs::write(project.dir.join(format!("{name}.toml")), manifest).unwrap();
+        // Compiled where it is, so that its includes are found.
+        let out = project.dir.join("compiled").join(name);
+        if let Err(why) = granite::compile(file, &out, Default::default()) {
+            failures.push(format!("{name}: {why:#}"));
+            continue;
+        }
+        let said = project.eval(&format!("(spawn-actor \"{name}.toml\")"));
+        if !said.starts_with("(ok ") {
+            failures.push(format!("{name}: {said}"));
+        }
+    }
+    for manifest in files(&examples(), "toml") {
+        if !actors.contains(&manifest.with_extension("wisp")) {
+            failures.push(format!("{}: no actor beside it", manifest.display()));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// examples/label-store.wisp keeps what is labelled in the host's store, and is used by
+/// calling the functions it exports.
+#[test]
+fn the_label_store_sets_and_gets_labels() {
+    let project = Project::new("labels", ACTOR, MANIFEST);
+    let read = |file: &str| std::fs::read_to_string(examples().join(file)).unwrap();
+    let manifest = read("label-store.toml");
+    project.write("label-store", &read("label-store.wisp"), &manifest);
+    project.eval(
+        "(define store
+           (match (spawn-actor \"label-store.toml\") ((ok id) id) ((err e) (error e))))",
+    );
+    let call = |function: &str, args: &str| {
+        project.eval(&format!(
+            "(call store \"example:label-store/labels.{function}\" {args})"
+        ))
+    };
+    let first = call("set-label", "\"greeting\" \"hello\"");
+    let second = call("set-label", "\"greeting\" \"goodbye\"");
+    // The label set to what it was before is a new event, as it has another parent.
+    let third = call("set-label", "\"greeting\" \"hello\"");
+    assert!(first.contains("sha256:"), "{first}");
+    assert!(
+        first != second && first != third && second != third,
+        "{first} {second} {third}"
+    );
+    let got = call("get-label", "\"greeting\"");
+    assert!(got.contains("(some \"hello\")"), "{got}");
+    let none = call("get-label", "\"nobody\"");
+    assert!(none.contains("(none)"), "{none}");
+    assert_eq!(call("events-count", ""), "(ok 3)");
+    // The store is the only participant, and it has seen every event.
+    assert_eq!(call("finalized-count", ""), "(ok 3)");
 }

@@ -116,7 +116,8 @@ changes. A commit to Granite no longer releases `theater-repl`: moving Wisp to i
 One test still reaches across:
 
 - **`wisp/actor/theater-repl/tests/typed_actor.rs`** runs `examples/theater-actor.wisp`, as
-  `docs/TYPED-ACTOR.md` tells it, in the daemon's runtime. The example and the guide are
+  `docs/TYPED-ACTOR.md` tells it, and spawns every other actor in `examples/`, in the daemon's
+  runtime. The examples and the guide are
   Granite's. Granite needs its own way to run an actor on Theater, a test crate outside its
   workspace, so that the compiler doesn't depend on Theater. That matters more as Granite gets
   more example actors.
