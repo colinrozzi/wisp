@@ -398,6 +398,14 @@ fn instantiate(module_path: &Path, deps: &[String]) -> Result<(Store<()>, Instan
                         wasmtime::Error::msg(format!("dep function call failed: {}", e))
                     })?;
 
+                // A call that failed has an error text there, not a result: pass on the
+                // status alone, as a host does whose function fails.
+                let status = call_result[0].unwrap_i32();
+                if status != 0 {
+                    results[0] = wasmtime::Val::I32(status);
+                    return Ok(());
+                }
+
                 // 4. Read output from dep's memory
                 let mut ptr_buf = [0u8; 4];
                 let mut len_buf = [0u8; 4];

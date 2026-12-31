@@ -133,6 +133,21 @@ async fn a_plain_list_is_the_list_the_callee_declares() -> anyhow::Result<()> {
             wrong.push(format!("{source}\n   got {got}"));
         }
     }
+    // which says so, and not what it last answered (t-27596c3cdfd0)
+    for source in [
+        r#"(call core "test:lists/core.sum" "x")"#,
+        r#"(call core "test:lists/core.start" (list))"#,
+    ] {
+        session
+            .evaluate(r#"(call core "test:lists/core.start" "demo" (list "a"))"#)
+            .await?;
+        let got = session.evaluate(source).await?;
+        if !got.ends_with(
+            "returned an error: the input is not a valid value of the parameters' types\")",
+        ) {
+            wrong.push(format!("{source}\n   got {got}"));
+        }
+    }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     runtime.shutdown().await?;
     Ok(())
