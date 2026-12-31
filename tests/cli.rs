@@ -162,6 +162,32 @@ fn test_cli_run_with_dependency() {
     assert!(err.contains("--dep math="), "{err}");
 }
 
+/// An only parameter that is a tuple crosses between packages as one argument, whatever
+/// the tuple holds (t-64f9d6).
+#[test]
+fn test_cli_import_passes_an_only_tuple_argument() {
+    let lib = compile(
+        "pairs",
+        r#"(export (fn pair ((p tuple<string s32>)) tuple<string s32> p))
+           (export (fn one ((p tuple<s32>)) tuple<s32> p))
+           (export (fn nested ((p tuple<tuple<s32>>)) tuple<tuple<s32>> p))"#,
+    );
+    let user = compile(
+        "pairs-user",
+        r#"(import pairs pair ((p tuple<string s32>)) tuple<string s32>)
+           (import pairs one ((p tuple<s32>)) tuple<s32>)
+           (import pairs nested ((p tuple<tuple<s32>>)) tuple<tuple<s32>>)
+           (export (fn use-pair ((s string)) tuple<string s32> (pair (tuple s 7))))
+           (export (fn use-one ((n s32)) tuple<s32> (one (tuple n))))
+           (export (fn use-nested ((n s32)) tuple<tuple<s32>> (nested (tuple (tuple n)))))"#,
+    );
+    let dep = format!("pairs={lib}");
+    let run = |f, arg| run_ok(&[&user, f, arg, "--dep", &dep]);
+    assert_eq!(run("use-pair", "a"), r#"("a" 7)"#);
+    assert_eq!(run("use-one", "3"), "(3)");
+    assert_eq!(run("use-nested", "3"), "((3))");
+}
+
 /// A failed contract is reported in words, not as a backtrace, and `--contracts` and
 /// `GRANITE_CONTRACTS` say which are checked.
 #[test]

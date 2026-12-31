@@ -271,13 +271,22 @@ pub(crate) fn check_import(
     check_signature(params, &import.return_type, false, records, variants)
 }
 
-/// The input type an export's validator checks its root against: the single
-/// parameter, or the tuple of all of them.
+/// The parameter that may cross without an argument tuple around it, if there is one:
+/// an only parameter that isn't itself a tuple. A bare tuple would read as the argument
+/// tuple, so a tuple always crosses inside one, on both sides of a call.
+pub(crate) fn bare_param<P>(params: &[P], ty: impl Fn(&P) -> &Type) -> Option<&P> {
+    match params {
+        [param] if !matches!(ty(param), Type::Tuple(_)) => Some(param),
+        _ => None,
+    }
+}
+
+/// The input type an export's validator checks its root against: the parameter that may
+/// come bare, or the tuple of all of them.
 pub(crate) fn params_type(params: &[Type]) -> Type {
-    if params.len() == 1 {
-        params[0].clone()
-    } else {
-        Type::Tuple(params.to_vec())
+    match bare_param(params, |ty| ty) {
+        Some(ty) => ty.clone(),
+        None => Type::Tuple(params.to_vec()),
     }
 }
 
@@ -721,7 +730,7 @@ pub(crate) fn emit_check(out: &mut String, ty: &Type) {
             "      global.get $__cgrf_root\n      i32.const 0\n      call $__cgrf_v.{v}\n"
         ));
     } else {
-        // A single parameter may come bare or wrapped in a one-element tuple
+        // This parameter (`bare_param`) may come bare or wrapped in a one-element tuple
         // (theater passes the arguments as a tuple); the decoder takes either.
         out.push_str(&format!(
             "      global.get $__cgrf_root\n      call $__cgrf_unwrap\n      if (result i32)\n        global.get $__cgrf_root\n        i32.const 0\n        call $__cgrf_enter\n        if (result i32)\n          global.get $__cgrf_wrapped\n          i32.const 1\n          call $__cgrf_v.{m}\n        else\n          i32.const 0\n        end\n      else\n        global.get $__cgrf_root\n        i32.const 0\n        call $__cgrf_v.{m}\n      end\n",

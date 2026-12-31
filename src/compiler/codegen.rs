@@ -3937,27 +3937,24 @@ pub(crate) fn generate_pack_wrapper(out: &mut String, func: &Function, export_na
     if !func.params.is_empty() {
         out.push_str("    ;; Decode input parameters from CGRF\n");
 
-        if let [param] = func.params.as_slice() {
+        if let Some(param) = super::cgrf_validate::bare_param(&func.params, |p| &p.ty) {
             if matches!(param.ty, Type::Any) {
                 emit_decode_any_param(out, &param.name);
             } else {
                 emit_find_root(out);
-                // A declared tuple is the value itself, not an argument wrapper.
-                if !matches!(param.ty, Type::Tuple(_)) {
-                    // Theater passes the arguments as a tuple, so a root tuple holds the
-                    // parameter: [kind:4][payload_len:4][count:4][child indices]
-                    out.push_str(&format!(
+                // Theater passes the arguments as a tuple, so a root tuple holds the
+                // parameter: [kind:4][payload_len:4][count:4][child indices]
+                out.push_str(&format!(
                         "    ;; Unwrap an argument tuple\n    local.get $in_ptr\n    local.get $dec_node_offset\n    i32.add\n    i32.load8_u\n    i32.const {CGRF_TUPLE}\n    i32.eq\n    if\n    local.get $in_ptr\n    local.get $dec_node_offset\n    i32.add\n    i32.load offset=12\n    local.set $dec_child_idx\n"
                     ));
-                    generate_dec_find_node_by_index(out);
-                    out.push_str("    end\n");
-                }
+                generate_dec_find_node_by_index(out);
+                out.push_str("    end\n");
                 emit_decode_param(out, param);
             }
         } else {
-            // Several parameters: the root is a tuple of them, each found by its
-            // child index, as a single tuple parameter's fields are.
-            out.push_str("    ;; Multiple params: each by the argument tuple's child index\n");
+            // Several parameters, or one that is a tuple: the root is the argument
+            // tuple, and each is found by its child index.
+            out.push_str("    ;; Each param by the argument tuple's child index\n");
             emit_find_root(out);
             out.push_str("    local.get $dec_node_offset\n    local.set $args_node\n");
             for (i, param) in func.params.iter().enumerate() {
@@ -4607,11 +4604,11 @@ pub(crate) fn generate_import_wrapper(out: &mut String, import: &Import) {
 
         out.push_str(&format!("    i32.const {}\n", total_len));
         out.push_str("    local.set $in_len\n");
-    } else if import.params.len() == 1 {
+    } else if let Some(param) = super::cgrf_validate::bare_param(&import.params, |p| &p.ty) {
         // Use the shared encoder so primitive lists always use v3 Array nodes.
-        generate_import_generic_encode(out, &import.params[0]);
+        generate_import_generic_encode(out, param);
     } else {
-        // Multiple complex arguments - wrap in a CGRF tuple
+        // Multiple complex arguments, or one that is a tuple - wrap in a CGRF tuple
         // Each param is already a local pointing to its value.
         // We need to:
         // 1. Encode each param as a child node

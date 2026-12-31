@@ -329,6 +329,11 @@ also contain itself. What can't cross is refused when compiling: a record that
 contains itself other than through a variant, a resource or capability, and an `any`
 anywhere but as the whole result or an export's one parameter.
 
+A host calls an export with a tuple of its arguments. An only argument may also come
+without the tuple around it, unless it is itself a tuple: a function of one
+`tuple<string s32>` takes `(("a", 1))`, and refuses `("a", 1)`, which is two arguments.
+Imports send their arguments by the same rule.
+
 Primitive lists use packed CGRF Array nodes; lists of compound values use graph
 nodes. Packr map/set values are not yet Wisp language types. The Theater
 integrations remain a separate migration; see the [runtime migration notes](docs/changes/REPL-MIGRATION.md).

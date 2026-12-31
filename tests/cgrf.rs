@@ -178,7 +178,10 @@ fn test_cgrf_lists_of_strings_and_arrays() {
             items: vec![Value::U8(255), Value::U8(42)],
         },
     ]);
-    assert_eq!(guest.call("tuple-id", tuple.clone()), tuple);
+    assert_eq!(
+        guest.call("tuple-id", Value::Tuple(vec![tuple.clone()])),
+        tuple
+    );
     let strings = Value::List {
         elem_type: ValueType::String,
         items: vec![Value::String("λ".into()), Value::String("".into())],

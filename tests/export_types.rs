@@ -276,7 +276,7 @@ fn test_variants_round_trip_through_exports() {
         let ok = result(shape_type(), tree_type(), Ok(s.clone()));
         assert_eq!(g.call("result-id", ok.clone()), ok);
         let t = Value::Tuple(vec![s.clone(), Value::S32(9), tree()]);
-        assert_eq!(g.call("tuple-id", t.clone()), t);
+        assert_eq!(g.call("tuple-id", Value::Tuple(vec![t.clone()])), t);
         let h = record(
             "holder",
             vec![
@@ -422,7 +422,12 @@ fn test_every_readme_type_round_trips() {
     }
     let mut g = guest("readme", &source);
     for (name, ty, v) in calls {
-        assert_eq!(g.call(&name, v.clone()), v, "{ty}");
+        // an only tuple comes in the argument tuple; any other value may come bare
+        let input = match &v {
+            Value::Tuple(_) => Value::Tuple(vec![v.clone()]),
+            _ => v.clone(),
+        };
+        assert_eq!(g.call(&name, input), v, "{ty}");
     }
 }
 
