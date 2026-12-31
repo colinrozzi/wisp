@@ -19,7 +19,7 @@ The dependency ran both ways.
 | `src/compiler/type_syntax.rs` | a unit test that built Wisp's interpreter |
 | `wisp/actor/theater-repl` | `granite` by path: `compile`, `compile_keeping`, the Wisp compiler above, `Checker`, and Granite's evaluator (`Host`, `ReplSession`) |
 | `tests/` | 12 test files, and part of 3 more, were Wisp's, with 30 or so fixtures |
-| `wisp/`'s own tests | compared the interpreter with `examples/` and `std/` |
+| `wisp/`'s own tests | the interpreter's compared it with `examples/` and `std/`, and the daemon's read the compiled Wisp fixtures in the root's `tests/` |
 | CI, `.actions/`, the flake | one of each, for both |
 
 The type checker and codegen were never used directly: only through `compile`.

@@ -8,8 +8,11 @@ const LEFT: &[&str] = &[
     "actor/theater-repl/tests/typed_actor.rs",
 ];
 
-/// What is beside `wisp/`, and Granite's.
-const GRANITES: &[&str] = &["src/", "std/", "examples/", "tests/", "docs/", "wisp-repl/"];
+/// Folders beside `wisp/`, and Granite's, that `wisp/` has none of: climbing two folders to
+/// one is climbing out, wherever a path starts.
+const GRANITES: &[&str] = &["src/", "tests/", "docs/", "wisp-repl/"];
+/// Folders that both have, so it depends on where the path starts.
+const BOTH: &[&str] = &["std/", "examples/"];
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -46,7 +49,10 @@ fn wisp_uses_only_granites_api() {
         });
         let climbs = GRANITES
             .iter()
-            .any(|name| text.contains(&format!("{out}{name}")));
+            .any(|name| text.contains(&format!("../../{name}")))
+            || BOTH
+                .iter()
+                .any(|name| text.contains(&format!("{out}{name}")));
         if climbs || text.contains("granite::compiler") {
             across.push(inside.to_str().unwrap().to_string());
         }
