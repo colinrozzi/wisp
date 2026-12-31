@@ -783,7 +783,7 @@ fn large_values_round_trip_with_flat_memory() {
         (
             BIG,
             "pair-id",
-            Value::Tuple(vec![s(), Value::S32(-7)]),
+            Value::Tuple(vec![Value::Tuple(vec![s(), Value::S32(-7)])]),
             Value::Tuple(vec![s(), Value::S32(-7)]),
         ),
         (BIG, "strs-id", strings(1024, 1024), strings(1024, 1024)),
@@ -914,7 +914,7 @@ fn nested_values_round_trip() {
         },
         {
             let v = Value::Tuple(vec![str_list(&["a", "b"]), str_list(&["c"])]);
-            ("tll-id", v.clone(), v)
+            ("tll-id", Value::Tuple(vec![v.clone()]), v)
         },
         {
             let v = Value::List {
@@ -944,7 +944,7 @@ fn nested_values_round_trip() {
                 Value::Tuple(vec![s("l"), Value::S32(1)]),
                 Value::Tuple(vec![s("r"), Value::S32(2)]),
             ]);
-            ("tt-id", v.clone(), v)
+            ("tt-id", Value::Tuple(vec![v.clone()]), v)
         },
         {
             let v = Value::Option {

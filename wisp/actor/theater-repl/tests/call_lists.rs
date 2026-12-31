@@ -69,6 +69,11 @@ const CASES: &[(&str, &str)] = &[
         r#"(call core "test:lists/core.pair" "demo" (list "a" 1))"#,
         r#"(ok "a pair")"#,
     ),
+    // also as the only argument (t-64f9d6)
+    (
+        r#"(call core "test:lists/core.only-pair" (list "a" 1))"#,
+        r#"(ok ("a" 1))"#,
+    ),
     // one that doesn't fit is refused, by the parameter's name and type
     (
         r#"(call core "test:lists/core.start" "demo" (list "a" 1))"#,
@@ -127,6 +132,8 @@ async fn a_plain_list_is_the_list_the_callee_declares() -> anyhow::Result<()> {
     for source in [
         r#"(call core "test:lists/core.nope" (list))"#,
         r#"(call core "test:lists/core.start" (list))"#,
+        // two arguments, where the function takes one that is a pair
+        r#"(call core "test:lists/core.only-pair" "a" 1)"#,
     ] {
         let got = session.evaluate(source).await?;
         if !got.starts_with("(err \"Call failed") {
