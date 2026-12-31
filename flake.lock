@@ -85,6 +85,10 @@
     },
     "root": {
       "inputs": {
+        "crane": [
+          "theater",
+          "crane"
+        ],
         "flake-utils": "flake-utils",
         "nixpkgs": "nixpkgs",
         "rust-overlay": "rust-overlay",

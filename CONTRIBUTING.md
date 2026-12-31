@@ -13,6 +13,9 @@ PRs merge fast and problems get fixed forward. CI is shaped around that.
 4. **Releases only come from green.** When every CI job passes on a push to main,
    `.github/workflows/release.yml` publishes that commit. Nobody tags by hand.
 
+CI has every dependency already compiled (`tools/ci-cargo.sh`), from cache.colinrozzi.com or GitHub's
+cache. After a change to a Cargo.lock or flake.lock it compiles them once more; see PRINCIPLES.md.
+
 To run the full suite on a branch before merging, because a change is risky:
 `gh workflow run CI --ref <branch>`, or run the targeted tests locally.
 
