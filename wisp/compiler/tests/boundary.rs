@@ -8,6 +8,9 @@ const LEFT: &[&str] = &[
     "actor/theater-repl/tests/typed_actor.rs",
 ];
 
+/// What is beside `wisp/`, and Granite's.
+const GRANITES: &[&str] = &["src/", "std/", "examples/", "tests/", "docs/", "wisp-repl/"];
+
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -33,10 +36,17 @@ fn wisp_uses_only_granites_api() {
         if inside.ends_with("compiler/tests/boundary.rs") {
             continue;
         }
-        let depth = inside.components().count() - 1;
         let text = std::fs::read_to_string(file).unwrap();
-        // A path that climbs out from the file's folder, or, in Rust, from its crate's.
-        let climbs = text.contains(&"../".repeat(depth + 1));
+        // A path climbs out from the file's folder, or from its crate's, one above it.
+        let depth = inside.components().count() - 1;
+        let out = "../".repeat(if text.contains("CARGO_MANIFEST_DIR") {
+            depth
+        } else {
+            depth + 1
+        });
+        let climbs = GRANITES
+            .iter()
+            .any(|name| text.contains(&format!("{out}{name}")));
         if climbs || text.contains("granite::compiler") {
             across.push(inside.to_str().unwrap().to_string());
         }
