@@ -12,7 +12,7 @@
 ; Types are Wisp's. `bytes` is a string or a list<u8>, `integer` any integer, `number` any
 ; number, `any` any value.
 
-; The host verbs (rpc.wisp), by interface. tests/signatures.rs holds this to the verbs, to
+; The host verbs (rpc.wisp), by interface. wisp/compiler/tests/signatures.rs holds this to the verbs, to
 ; the interface each one calls, and to how the README calls them.
 (fn host-signatures () string "theater:simple/self (self) -> string
 theater:simple/self (log (message string)) -> unit

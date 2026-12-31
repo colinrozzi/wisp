@@ -9,7 +9,7 @@ use super::*;
 // inside a contract (`CompileContext::within_contract`), where they come before any function,
 // trait method or macro of the same name: `+` in a contract is always the unbounded one.
 //
-// Not to be confused with wisp_contract.rs, a Wisp module's contract-out.
+// Not to be confused with a Wisp module's contract-out (wisp/compiler/src/contract.rs).
 
 /// The contract of a function.
 #[derive(Debug, Clone, Default)]

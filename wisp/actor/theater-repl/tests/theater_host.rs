@@ -6,7 +6,7 @@
 //! reply. Same interpreter the local REPL uses — only the host differs. Proves both
 //! the round-trip and that it reflects real runtime state (empty, then one actor).
 
-use granite::compiler::{Outcome, Value};
+use granite::{Outcome, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
 use theater::messages::TheaterCommand;
@@ -35,7 +35,7 @@ async fn live_actor_ids(runtime: &Runtime) -> anyhow::Result<Vec<String>> {
     let keepalive = runtime.keepalive.to_string();
     let value = tokio::task::spawn_blocking(move || {
         let mut host = TheaterHost::new(commands);
-        granite::compiler::eval_source_with_host(LIST_ACTORS, &mut host)
+        granite::eval_source_with_host(LIST_ACTORS, &mut host)
     })
     .await??;
     match value {

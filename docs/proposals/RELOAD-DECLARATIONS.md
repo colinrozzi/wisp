@@ -2,7 +2,7 @@
 
 **Status:** Done. Approved by tova (2026-10-25, a to f, b and c over always-replace)
 and built in ticket 0037 (`modules.wisp`, "Declarations and reload"; tested by
-`reload_declarations_session` in `tests/interpreter_engine.rs`).
+`reload_declarations_session` in `wisp/compiler/tests/interpreter_engine.rs`).
 Written 2026-10-25 against `ticket-0037` (base `efb58d1`).
 
 ## The problem

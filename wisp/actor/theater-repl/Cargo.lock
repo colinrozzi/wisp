@@ -3407,6 +3407,7 @@ dependencies = [
  "tracing-subscriber",
  "wasmparser 0.219.2",
  "wat",
+ "wisp-compiler",
 ]
 
 [[package]]
@@ -5153,6 +5154,16 @@ checksum = "524e57b2c537c0f9b1e69f1965311ec12182b4122e45035b1508cd24d2adadb1"
 dependencies = [
  "cfg-if",
  "windows-sys 0.48.0",
+]
+
+[[package]]
+name = "wisp-compiler"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "granite",
+ "packr 0.24.2",
+ "wasmtime 21.0.2",
 ]
 
 [[package]]

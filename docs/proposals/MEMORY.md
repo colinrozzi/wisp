@@ -480,7 +480,7 @@ so the waste is small. If measurements show fragmentation, replace this with TLS
 
 ### 6.1 Today (measured)
 
-Release build, wasmtime 21, this machine. Harness: `tests/memory_baseline.rs` (run with
+Release build, wasmtime 21, this machine. Harness: `tests/memory_baseline.rs` and `wisp/compiler/tests/memory_baseline.rs` (run with
 `cargo test --release --test memory_baseline -- --ignored --nocapture`). Allocation
 profiles came from instrumenting every `global.set $__heap_ptr` in the emitted WAT with a
 per-site byte counter.
@@ -628,7 +628,7 @@ returns 1 (no cycle).
   must be free (poisoned), raw (marked at `heap-alloc`, `__pack_alloc` and the export
   output buffer), or reached with a count of exactly 0; a second walk restores the
   counts. Debug builds run it at the end of every export call.
-- Measured (release, `tests/memory_baseline.rs`): every Wisp evaluation retains 0
+- Measured (release, `tests/memory_baseline.rs` and `wisp/compiler/tests/memory_baseline.rs`): every Wisp evaluation retains 0
   bytes; the evaluator ends at 19 pages instead of 1165, the self-compile peaks at
   120 pages instead of 1378 at the same time. The interpreter is 2-3.7 times slower:
   `(count 1000)` does about 764 dups and 1290 drops per loop iteration, only 24 of
@@ -722,7 +722,7 @@ language docs.
 | 5 | #94, #95 | Making it cheap: borrowed reads, string literals never counted, inline dups, borrowed parameters (with a tail-call guard), borrowed let/match bindings, the take rule, `string-append` in place, drop-guided reuse for variant matches. #95 removes the interpreter's defensive environment copies (the interpreter now needs RC). |
 | 6 | ticket 0028 | `generate_wat` retired (nothing used it), with the last inline heap bumps; the self-hosted compiler's runtime has the header and a growing memory; this section; the cycle rule in the README. |
 
-**Measured** (release, `tests/memory_baseline.rs` and a min-of-30 benchmark):
+**Measured** (release, `tests/memory_baseline.rs` and `wisp/compiler/tests/memory_baseline.rs` and a min-of-30 benchmark):
 
 - A Wisp evaluation retains **0 bytes** with RC (1.1 KB to 794 KB without). The
   evaluator ends at 2,304 live bytes in 19 pages (67.6 MB, 1,165 pages without).

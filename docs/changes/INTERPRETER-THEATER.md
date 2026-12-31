@@ -44,7 +44,7 @@ closures, types, trait instances, macros, globals, and allocator. Theater's
 current in-module state model fits this directly: calls pass arguments and
 results; the runtime does not thread an external state value through exports.
 
-`tests/interpreter_engine.rs` uses the same capture-based interfaces exposed by
+`wisp/compiler/tests/interpreter_engine.rs` uses the same capture-based interfaces exposed by
 the local Theater `pack_bridge`: `HostImports`, `host_fn`, `WasmEngine`, and
 `packr_core::call_with_value`, with `packr_wasmtime::WasmtimeEngine`. It verifies:
 
@@ -59,7 +59,7 @@ the local Theater `pack_bridge`: `HostImports`, `host_fn`, `WasmEngine`, and
 Run from the repository root:
 
 ```sh
-nix develop --offline -c cargo test --locked --test interpreter_engine
+nix develop --offline -c cargo test --locked --manifest-path wisp/compiler/Cargo.toml --test interpreter_engine
 ```
 
 This test exercises the engine boundary. It does not instantiate a Theater

@@ -2,7 +2,7 @@
 ; interface hash is Theater's) and the msg-send and msg-request verbs. Who a message may reach
 ; is the handler's; these check only their arguments. The channel verbs stay in rpc.wisp: they
 ; open handles the interpreter tracks (track-verb).
-; Included by rpc.wisp, and by a compiled package that calls these (wisp_emit).
+; Included by rpc.wisp, and by a compiled package that calls these (wisp-compiler).
 
 (import theater:simple/message-server-host register () (result unit string))
 (import theater:simple/message-server-host send ((actor-id string) (msg (list u8))) (result unit string))
