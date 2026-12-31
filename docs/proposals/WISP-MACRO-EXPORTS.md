@@ -86,7 +86,7 @@ introduced names that remember their module.
    should say, since a reloaded function does reach its callers at once.
 
 8. **Compiled modules refuse macros at first, then share the interpreter's expander.**
-   `wisp_emit` already refuses `defmacro` and `define-syntax` by name. It would also have
+   `wisp-compiler` already refuses `defmacro` and `define-syntax` by name. It would also have
    to refuse requiring a macro. To support them, the bundle should run the interpreter's
    own expander over the module before emitting it, not a second one written in Rust, so
    the two can't disagree.
@@ -94,7 +94,7 @@ introduced names that remember their module.
 ## As built
 
 What the proposal left open, tested in `tests/interpreter.rs` and
-`tests/interpreter_engine.rs`:
+`wisp/compiler/tests/interpreter_engine.rs`:
 
 - **The step limit** (10,000) is per top-level form and counts only syntax that macros
   produce, so a long file that uses few macros doesn't reach it.

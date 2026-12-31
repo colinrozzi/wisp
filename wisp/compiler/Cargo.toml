@@ -1,0 +1,27 @@
+[package]
+name = "wisp-compiler"
+version = "0.1.0"
+edition = "2024"
+description = "Wisp, the dynamic Lisp under wisp/: its compiler to Granite source, and a local host for its interpreter"
+
+# Its own workspace, so it and Granite have a boundary: the crate below is all of Granite
+# this uses (docs/proposals/GRANITE-BOUNDARY.md).
+[workspace]
+
+[dependencies]
+granite = { path = "../.." }
+anyhow = "1.0"
+wasmtime = "21.0.2"
+pack = { package = "packr", version = "=0.24.2" }
+
+[dev-dependencies]
+# Exercise the capture-based engine interface used by current Theater.
+packr-core = "=0.24.2"
+packr-wasmtime = "=0.24.2"
+tokio = { version = "1", features = ["rt"] }
+
+# As Granite's own (../../Cargo.toml): the tests JIT-compile large wasm modules, and an
+# unoptimized Cranelift is the slow part.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false

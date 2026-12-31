@@ -41,7 +41,7 @@ impl Viewer {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&packages).unwrap();
 
-        granite::compiler::compile(
+        granite::compile(
             &here.join("tests/fixtures/tickets-core.wisp"),
             &packages.join("tickets-core"),
             Default::default(),

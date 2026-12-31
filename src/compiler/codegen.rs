@@ -3098,9 +3098,7 @@ pub(crate) fn inline_bindings(sexpr: &SExpr, bindings: &HashMap<String, InlineVa
             SExpr::UnquoteSplice(Box::new(inline_bindings(inner, bindings)), span.clone())
         }
         // Literals don't need inlining
-        SExpr::Int { .. } | SExpr::Float { .. } | SExpr::Str(..) | SExpr::Bytes(..) => {
-            sexpr.clone()
-        }
+        SExpr::Int { .. } | SExpr::Float { .. } | SExpr::Str(..) => sexpr.clone(),
         // Syntax forms - recurse into them
         SExpr::SyntaxQuote(inner, span) => {
             SExpr::SyntaxQuote(Box::new(inline_bindings(inner, bindings)), span.clone())

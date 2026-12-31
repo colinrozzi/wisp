@@ -32,6 +32,9 @@ New Hampshire, the Granite State.)
 - `wisp-repl/` — Granite's host-side typed REPL (Rust).
 - `wisp/interpreter/` — **Wisp**, the dynamic Lisp, implemented in Granite (reader,
   values, evaluator, printer, macros, …).
+- `wisp/compiler/` — the `wisp-compiler` crate (its own workspace): compiled Wisp, a local host
+  for the interpreter, and the tests of both. All of Wisp uses Granite only by what is at the
+  `granite` crate's root (`docs/proposals/GRANITE-BOUNDARY.md`); a test there holds it to that.
 - `wisp/actor/` — the Wisp Theater actor (`actor.wisp` → `actor.wasm`, which
   `(include)`s `wisp/interpreter/evaluator.wisp`) and the `theater-repl` daemon
   (`wisp/actor/theater-repl/`, crate `theater-repl`, its own workspace).
@@ -85,6 +88,7 @@ cargo run --manifest-path wisp/actor/theater-repl/Cargo.toml -- repl
 # --- Development ---
 cargo fmt --all && cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace            # Granite's suite (root crate + wisp-repl)
+cargo test --manifest-path wisp/compiler/Cargo.toml   # Wisp's: the interpreter, compiled Wisp
 ```
 
 The installed binary is `granite`; `cargo run --` at the root invokes it (the one
@@ -110,7 +114,7 @@ embedded in the module to convert arguments and results.
 - `parser.rs` — `parse_sexpr()` → `SExpr`; `parse_program()`/`parse_expr()` → typed
   `Program`/`Expr`.
 - `type_syntax.rs` — the `<>` forms, read as lists: `list<T>` → `(list T)`; its tests hold
-  Wisp's reader to the same table.
+  Granite to the table of what it shares with Wisp's reader (`src/shared_syntax.rs`).
 - `macros.rs` — defmacro, syntax-rules, syntax-case, pattern matching.
 - `patterns.rs` — a `match` pattern inside a pattern, or on a record: what it binds, and whether
   every value has an arm. Both back-ends try the arms in order (`match_arms`).
@@ -120,9 +124,7 @@ embedded in the module to convert arguments and results.
   by the `Expr::At` locations `parse_expr` leaves, stripped before either back-end) and
   `check_fn_linearity()`/`linear_uses()` (the substructural checker).
 - `contracts.rs` — `requires`/`ensures`: their operators (`ContractOp`), parsing, typing and
-  the purity check. (`wisp_contract.rs` is something else: Wisp's contract-out.)
-- `wisp_read.rs` — reads compiled Wisp by running Wisp's own `reader.wisp`, compiled to wasm
-  (`read-module.wisp`); `wisp_emit.rs` turns those forms into Granite source.
+  the purity check. (Wisp's contract-out is in `wisp/compiler/src/contract.rs`.)
 - `contract_checks.rs` — writes contracts into the typed `Program` as ordinary code, before
   either back-end (`contract_int.wisp`: their integers beyond 64 bits).
 - `codegen.rs` — `generate_wat_pack()` (the one code generator), `generate_pact()`, CGRF/Pack encode+decode glue.
@@ -185,6 +187,10 @@ runtime eval over a tagged value type; not a full Scheme — see the overview):
 - `values.wisp` defines the dynamic `(variant value …)` with `closure`/`symbol`/`builtin`/…,
 - `evaluator.wisp` is an environment-based tree-walking `eval`/`apply` with closures.
 
+`wisp/compiler/` compiles a Wisp module: `read.rs` reads it by running Wisp's own `reader.wisp`,
+compiled to wasm (`read-module.wisp`), `emit.rs` turns those forms into Granite source, and
+`contract.rs` and `package.rs` make its contracted provides a package's exports.
+
 `wisp/actor/actor.wisp` wraps it as a Theater actor: it exports `evaluate(source)` plus
 inbound-event callbacks (`handle-tick`, `handle-send`, tcp `on-data`/`on-close`,
 lifecycle `handle-actor-event`) that dispatch to user-defined handlers in the live
@@ -200,7 +206,8 @@ Theater actor" — not currently on the `theater-repl` path.
 
 `cargo test --workspace` runs Granite's suite from `tests/*.rs` (tokenizer, parser,
 pattern_match, codegen, string_ops, eval, repl, type_state, linearity, capabilities,
-generics, derive, cgrf, the `interpreter_*` tests that compile the Wisp Lisp, …).
+generics, derive, cgrf, …). `wisp/compiler/tests/` has the `interpreter_*` tests that compile the
+Wisp Lisp, and compiled Wisp's.
 Each compiles source to `.wasm` and runs it under wasmtime (or evaluates it), checking
 the result. The `theater-repl` daemon has its own suite (`cargo test --manifest-path
 wisp/actor/theater-repl/Cargo.toml --test theater_host`).

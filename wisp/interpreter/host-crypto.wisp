@@ -1,6 +1,6 @@
 ; granite:crypto/core, composed into the module at build time (never a host call): the
 ; computation verbs, and the hex and bytes helpers they share.
-; Included by rpc.wisp, and by a compiled package that calls these (wisp_emit).
+; Included by rpc.wisp, and by a compiled package that calls these (wisp-compiler).
 
 ; granite-crypto (github.com/colinrozzi/granite-crypto, pinned in
 ; wisp/actor/granite-crypto.toml): composed into this module at build time

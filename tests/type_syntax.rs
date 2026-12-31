@@ -2,7 +2,6 @@
 //! written with lists. What each reader does with them, case by case, is tested in
 //! `src/compiler/type_syntax.rs`.
 use granite::compiler::{self, ReplSession};
-use granite::interpreter::Checker;
 use std::path::Path;
 
 fn compile(name: &str, source: &str) -> Result<Vec<u8>, String> {
@@ -109,45 +108,4 @@ fn the_typed_repl_takes_them() {
         format!("{out:?}").contains("value: Int(1), ty: S32"),
         "{out:?}"
     );
-}
-
-/// `theater-repl check` finds a form's parts by reading its text again, and the reader
-/// adds a where clause that isn't in the text.
-#[test]
-fn check_places_calls_after_type_parameters() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let out = root.join(format!(
-        "target/type-syntax-tests/{}/check",
-        std::process::id()
-    ));
-    let wasm = compiler::compile(
-        &root.join("wisp/interpreter/check.wisp"),
-        &out,
-        Default::default(),
-    )
-    .unwrap()
-    .wasm;
-    let checker = Checker::from_wasm(&std::fs::read(wasm).unwrap()).unwrap();
-    for (angles, lists) in [
-        (
-            "(fn f<T> ((xs list<T>)) s32\n  (+ 1 (f xs)))",
-            "(fn f ((xs (list T))) s32 (where T)\n  (+ 1 (f xs)))",
-        ),
-        (
-            "(fn f<T U> ((g : fn<T -> U>) (x : result<list<T> U>)) : s32\n  (where Convert<T U>)\n  (+ 1 (f g x)))",
-            "(fn f ((g : (-> T U)) (x : (result (list T) U))) : s32\n  (where (Convert T U))\n  (+ 1 (f g x)))",
-        ),
-        (
-            "(fn f<T U V> ((x T)) s32\n  (where Convert<T U>)\n  (+ 1 (f x)))",
-            "(fn f ((x T)) s32\n  (where V (Convert T U))\n  (+ 1 (f x)))",
-        ),
-        (
-            "(define (f x) (match x\n  (y (+ 1 (f (g result<a list<b> c>))))))",
-            "(define (f x) (match x\n  (y (+ 1 (f (g (result a (list b) c)))))))",
-        ),
-    ] {
-        let found = checker.check(angles).unwrap();
-        assert!(found[0].contains("f calls itself"), "{angles}: {found:?}");
-        assert_eq!(found, checker.check(lists).unwrap(), "{angles}");
-    }
 }

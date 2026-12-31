@@ -102,7 +102,7 @@ async fn a_plain_list_is_the_list_the_callee_declares() -> anyhow::Result<()> {
         "target/call-lists-test/{}/takes-lists",
         std::process::id()
     ));
-    let callee = granite::compiler::compile(
+    let callee = granite::compile(
         &here.join("tests/fixtures/takes-lists.wisp"),
         &out,
         Default::default(),

@@ -1,5 +1,5 @@
-// Memory baselines for docs/proposals/MEMORY.md: bytes allocated by the Wisp
-// interpreter per evaluation, and by the self-hosted compiler building itself.
+// Memory baselines for docs/proposals/MEMORY.md: bytes allocated by the self-hosted
+// compiler building itself. The Wisp interpreter has its own (wisp/compiler/tests).
 // Run: cargo test --release --test memory_baseline -- --ignored --nocapture --test-threads=1
 use std::path::PathBuf;
 use std::time::Instant;
@@ -43,8 +43,6 @@ struct Inst {
 struct Heap {
     /// Bytes ever allocated, block headers included.
     total: i64,
-    /// Bytes in live blocks.
-    live: i64,
     pages: i64,
 }
 
@@ -80,11 +78,8 @@ impl Inst {
         let mut b = [0u8; 16];
         self.memory.read(&self.store, s + 12, &mut b).unwrap();
         let word = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap()) as i64;
-        let mut live = [0u8; 4];
-        self.memory.read(&self.store, s, &mut live).unwrap();
         Heap {
             total: word(4) | word(8) << 32,
-            live: u32::from_le_bytes(live) as i64,
             pages: word(0),
         }
     }
@@ -121,74 +116,6 @@ impl Inst {
         }
         out
     }
-}
-
-fn eval(i: &mut Inst, src: &str) -> String {
-    i.call_str(
-        "evaluate-from",
-        pack::abi::Value::Tuple(vec![
-            pack::abi::Value::String(src.into()),
-            pack::abi::Value::String("".into()),
-        ]),
-    )
-}
-
-#[test]
-#[ignore = "measurement; run with --ignored --nocapture"]
-fn interpreter_growth() {
-    let wasm = compile("wisp/interpreter/evaluator.wisp", "evaluator");
-    big(move || {
-        let mut i = load(&wasm, 512 << 20);
-        let h0 = i.heap();
-        println!(
-            "evaluator: live after instantiate = {}, {} pages",
-            h0.live, h0.pages
-        );
-        // allocated: every block allocated per eval; retained: what stays live
-        // (the host's __pack_free reclaims the input and output buffers).
-        let row = |i: &mut Inst, label: &str, src: &str, n: usize| {
-            let first = eval(i, src);
-            let a = i.heap();
-            let t = Instant::now();
-            for _ in 0..n {
-                eval(i, src);
-            }
-            let dt = t.elapsed();
-            let b = i.heap();
-            println!(
-                "{label:<40} -> {first:<14} {:>10} allocated/eval {:>10} retained/eval  {:>8.1} us/eval",
-                (b.total - a.total) / n as i64,
-                (b.live - a.live) / n as i64,
-                dt.as_secs_f64() * 1e6 / n as f64
-            );
-        };
-        row(&mut i, "(+ 1 2)", "(+ 1 2)", 2000);
-        row(&mut i, "\"hello\"", "\"hello\"", 2000);
-        row(
-            &mut i,
-            "(define x (list 1 2 3))",
-            "(define x (list 1 2 3))",
-            1000,
-        );
-        eval(
-            &mut i,
-            "(define count (lambda (n) (if (= n 0) 0 (count (- n 1)))))",
-        );
-        row(&mut i, "(count 100)", "(count 100)", 200);
-        row(&mut i, "(count 1000)", "(count 1000)", 50);
-        eval(&mut i, "(define on-message (lambda (e) (car e)))");
-        row(
-            &mut i,
-            "(on-message (list 1 2))",
-            "(on-message (list 1 2))",
-            1000,
-        );
-        let h = i.heap();
-        println!(
-            "evaluator: at end {} allocated, {} live, {} pages",
-            h.total, h.live, h.pages
-        );
-    });
 }
 
 #[test]

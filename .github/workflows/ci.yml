@@ -20,10 +20,10 @@ jobs:
       - uses: ./.github/actions/nix
         with:
           cache-password: ${{ secrets.NIX_CACHE_PASSWORD }}
-      - uses: DeterminateSystems/magic-nix-cache-action@main
       - name: Check formatting
         run: |
           nix develop -c cargo fmt --all -- --check
+          nix develop -c cargo fmt --manifest-path wisp/compiler/Cargo.toml -- --check
           nix develop -c cargo fmt --manifest-path wisp/actor/theater-repl/Cargo.toml -- --check
 
   # wisp/actor/granite-crypto.wasm is composed into the actor, and every signature check
@@ -52,10 +52,11 @@ jobs:
           # and the tag still names that commit
           test "$(git ls-remote https://github.com/colinrozzi/granite-crypto "refs/tags/$tag^{}" | cut -f1)" = "$commit"
 
-  # The theater-repl daemon (wisp/actor/theater-repl) is its own Cargo workspace,
-  # so Clippy and Build each cover it separately. It builds Theater from git. The dependencies
-  # of both come compiled, from the flake (tools/ci-cargo.sh), so cargo builds only
-  # what is here. Its build.rs generates wisp/actor/actor.wasm.
+  # Wisp's compiler (wisp/compiler) and the theater-repl daemon (wisp/actor/theater-repl)
+  # are Cargo workspaces of their own, so Clippy and Build each cover them separately. The
+  # daemon builds Theater from git. The dependencies come compiled, from the flake
+  # (tools/ci-cargo.sh), so cargo builds only what is here. The daemon's build.rs generates
+  # wisp/actor/actor.wasm.
   clippy:
     name: Clippy
     runs-on: ubuntu-latest
@@ -64,9 +65,10 @@ jobs:
       - uses: ./.github/actions/nix
         with:
           cache-password: ${{ secrets.NIX_CACHE_PASSWORD }}
-      - uses: DeterminateSystems/magic-nix-cache-action@main
       - name: Run clippy
         run: nix develop .#ci -c tools/ci-cargo.sh clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: Run clippy on Wisp's compiler
+        run: nix develop .#ci-wisp -c tools/ci-cargo.sh clippy --locked --all-targets -- -D warnings
       - name: Run clippy on the daemon
         run: nix develop .#ci-daemon -c tools/ci-cargo.sh clippy --locked --all-targets -- -D warnings
 
@@ -78,9 +80,10 @@ jobs:
       - uses: ./.github/actions/nix
         with:
           cache-password: ${{ secrets.NIX_CACHE_PASSWORD }}
-      - uses: DeterminateSystems/magic-nix-cache-action@main
       - name: Build
         run: nix develop .#ci -c tools/ci-cargo.sh build --locked --workspace --all-targets
+      - name: Build Wisp's compiler
+        run: nix develop .#ci-wisp -c tools/ci-cargo.sh build --locked --all-targets
       - name: Build the daemon
         run: nix develop .#ci-daemon -c tools/ci-cargo.sh build --locked --all-targets
 
@@ -93,9 +96,20 @@ jobs:
       - uses: ./.github/actions/nix
         with:
           cache-password: ${{ secrets.NIX_CACHE_PASSWORD }}
-      - uses: DeterminateSystems/magic-nix-cache-action@main
       - name: Run tests
         run: nix develop .#ci -c tools/ci-cargo.sh test --locked --workspace -- --test-threads=2
+
+  wisp-test:
+    name: Wisp tests
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/nix
+        with:
+          cache-password: ${{ secrets.NIX_CACHE_PASSWORD }}
+      - name: Run tests
+        run: nix develop .#ci-wisp -c tools/ci-cargo.sh test --locked -- --test-threads=2
 
   daemon-test:
     name: Daemon tests
@@ -106,6 +120,5 @@ jobs:
       - uses: ./.github/actions/nix
         with:
           cache-password: ${{ secrets.NIX_CACHE_PASSWORD }}
-      - uses: DeterminateSystems/magic-nix-cache-action@main
       - name: Run tests
         run: nix develop .#ci-daemon -c tools/ci-cargo.sh test --locked -- --test-threads=2

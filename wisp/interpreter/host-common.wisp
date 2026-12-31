@@ -1,5 +1,5 @@
 ; Helpers the host wrappers share: argument shapes, and the CGRF tuples they send.
-; Included by rpc.wisp, and by a compiled package that calls these (wisp_emit).
+; Included by rpc.wisp, and by a compiled package that calls these (wisp-compiler).
 
 (fn string-arg? ((v value)) s32 (value-case v ((text s) 1) (else 0)))
 ; Shared shapes: (string, message) -> Tuple(String, list<u8>); a single string

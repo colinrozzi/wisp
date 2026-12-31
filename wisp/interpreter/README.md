@@ -9,9 +9,9 @@ It is not a Theater host: a verb that needs one (`log`, `now`, `fs-read`, ...) a
 From the repository root, inside `nix develop`:
 
 ```sh
-cargo run --example interpreter
+cargo run --manifest-path wisp/compiler/Cargo.toml --example interpreter
 # Or load an existing source file into the session first:
-cargo run --example interpreter -- examples/factorial-test.wisp
+cargo run --manifest-path wisp/compiler/Cargo.toml --example interpreter -- examples/factorial-test.wisp
 # wisp> (factorial 6)
 # 720
 ```
@@ -619,7 +619,7 @@ container/record fields retain their function contracts.
 The existing standard library can be loaded unchanged in a fresh session:
 
 ```sh
-cargo run --example interpreter -- std/list.wisp
+cargo run --manifest-path wisp/compiler/Cargo.toml --example interpreter -- std/list.wisp
 ```
 
 ```lisp
@@ -681,11 +681,13 @@ Wasmtime fuel to reader/printer and expansion work, which can be exhausted befor
 the file limits are reached. The others
 are fixed implementation limits, not an expanded request protocol.
 
-Run the behavioral checks with `cargo test --test interpreter --test interpreter_parity`.
+Run the behavioral checks with `cargo test --test interpreter --test interpreter_parity` in
+`wisp/compiler`.
 The parity suite compares existing factorial and record examples, single-payload
-variants, and arithmetic/string fixtures across the interpreter and both compilers.
+variants, and arithmetic/string fixtures in the interpreter and compiled by Granite.
 The existing multi-payload variant example is compared against the Rust compiler;
-the self-hosted compiler currently emits an undefined local for its second payload.
+the self-hosted compiler (compared in Granite's `tests/self_hosted_parity.rs`) currently emits
+an undefined local for its second payload.
 The self-hosted compiler also misprints the minimum s32 literal; the shared fixture
 constructs that value by arithmetic to test operations independently of that bug.
 Full-width s64 literals, typed payloads, and all integer operations at boundary

@@ -404,8 +404,8 @@ returned list contains `v`.
 
 ## 4. Measurements
 
-Harness: `tests/retention_measure.rs` (ignored by default) and
-`tests/fixtures/retention/probe.wisp`. The probe is the evaluator plus two
+Harness: `wisp/compiler/tests/retention_measure.rs` (ignored by default) and
+`wisp/compiler/tests/fixtures/retention/probe.wisp`. The probe is the evaluator plus two
 test-only exports. `heap-mark` returns the bump pointer (a 0-byte
 `heap-alloc`). `fire-message` delivers text to `on-message` through
 `dispatch-event`, as the actor's `handle-send` does. Host calls go to stubs
@@ -414,7 +414,7 @@ that return realistic success shapes. The registry is the real
 so each figure is **bytes allocated**: garbage plus retained data.
 
 ```
-cargo test --test retention_measure -- --ignored --nocapture
+cargo test --manifest-path wisp/compiler/Cargo.toml --test retention_measure -- --ignored --nocapture
 ```
 
 | Operation | Heap allocated |

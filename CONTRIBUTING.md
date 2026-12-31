@@ -4,17 +4,17 @@ PRs merge fast and problems get fixed forward. CI is shaped around that.
 
 ## The flow
 
-1. **A pull request runs the quick checks:** Format, Clippy and Build, for the
+1. **A pull request runs the quick checks:** Format, Clippy and Build, for Granite, Wisp's
    compiler and the `theater-repl` daemon. They take a few minutes. Green quick
    checks are enough to merge.
-2. **A push to main runs everything:** the quick checks, plus Test and Daemon tests.
+2. **A push to main runs everything:** the quick checks, plus Test, Wisp tests and Daemon tests.
 3. **If main goes red, fix it forward** with a new PR. Revert only if the fix is
    not obvious. Nothing releases until main is green again.
 4. **Releases only come from green.** When every CI job passes on a push to main,
    `.github/workflows/release.yml` publishes that commit. Nobody tags by hand.
 
-CI has every dependency already compiled (`tools/ci-cargo.sh`), from cache.colinrozzi.com or GitHub's
-cache. After a change to a Cargo.lock or flake.lock it compiles them once more; see PRINCIPLES.md.
+CI has every dependency already compiled (`tools/ci-cargo.sh`), from cache.colinrozzi.com.
+After a change to a Cargo.lock or flake.lock, build them on the nixos box; see PRINCIPLES.md.
 
 To run the full suite on a branch before merging, because a change is risky:
 `gh workflow run CI --ref <branch>`, or run the targeted tests locally.
@@ -63,6 +63,7 @@ same file without building the daemon. More in
 
 ```sh
 cargo fmt --all
+cargo fmt --manifest-path wisp/compiler/Cargo.toml
 cargo fmt --manifest-path wisp/actor/theater-repl/Cargo.toml
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 ```

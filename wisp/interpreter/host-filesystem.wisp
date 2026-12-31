@@ -1,7 +1,7 @@
 ; theater:simple/filesystem: its types, its imports with their typed signatures (so
 ; the interface hash is Theater's) and the fs-* verbs. The root a path is under is the
 ; handler's (config.toml [filesystem] root); these check only their arguments.
-; Included by rpc.wisp, and by a compiled package that calls these (wisp_emit).
+; Included by rpc.wisp, and by a compiled package that calls these (wisp-compiler).
 
 ; filesystem: read/write files and dirs. Named types like runtime; filesystem.exists
 ; collides with store.exists by bare name — the raw symbol is now interface-qualified

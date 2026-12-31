@@ -1,5 +1,5 @@
 ; What `match` does with a pattern, for the evaluator (matching.wisp) and for compiled
-; Wisp (src/compiler/wisp_emit.rs) alike. A pattern is (case part ...), each part a name,
+; Wisp (wisp/compiler/src/emit.rs) alike. A pattern is (case part ...), each part a name,
 ; which binds that field, _, which takes any field and binds nothing, or a pattern the field
 ; has to match.
 

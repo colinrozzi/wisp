@@ -15,6 +15,27 @@ Each one says what was decided, why, what it means in practice, and where it was
 
 *Colin, 2026-12-25.*
 
+## Wisp uses Granite as any other project would
+
+Granite and Wisp are separate projects: "it might be nice to share / use granite separate from
+wisp. I could see us wanting to turn granite into a real full featured language and implement
+some more performance oriented actors in it, given the low level controls it exposes". Each gets
+a repo of its own.
+
+**So:** nothing in Granite is there for Wisp alone, and Wisp uses only what is at the root of the
+`granite` crate, never `granite::compiler`. `wisp/compiler/tests/boundary.rs` holds it to that.
+
+*That they are separate, each with its repo: Colin, 2026-12-31 (ticket t-789c9d). The rule that
+follows: decided in building it.*
+
+These parts were decided in building it (ticket t-789c9d,
+[docs/proposals/GRANITE-BOUNDARY.md](docs/proposals/GRANITE-BOUNDARY.md)):
+
+- **Wisp's compiler is a crate of its own,** `wisp/compiler`, that gives Granite source text. So
+  Granite's API is `compile` and its evaluator, and the AST can change freely.
+- **The syntax they share is a table in Granite's crate,** `granite::shared_syntax`, that both
+  sides test their reader against. A copy on each side would drift.
+
 ## The REPL is how you develop
 
 Developing at the REPL, against a live actor, is one of the most powerful things here, and
@@ -162,7 +183,7 @@ These parts were decided in building it (ticket t-d6e518):
   second in a debug build.
 - **Granite keeps its own tokenizer,** for Granite source. What the two languages have in
   common (`<>`, strings and their escapes, raw strings) is held together by one table of tests
-  (`src/compiler/type_syntax.rs`).
+  (`src/shared_syntax.rs`).
 
 **So:** a change to Wisp's syntax is a change to `reader.wisp`, and no other part of the compiler
 or the tools should read Wisp in its own way.
@@ -441,13 +462,13 @@ t-bf6554.*
 Its dependencies come compiled, as a Nix derivation: `ciDeps` in flake.nix runs CI's own cargo commands over
 empty crates. `tools/ci-cargo.sh` puts the result in `target/`, and cargo compiles the rest.
 
-**Why:** a derivation is kept by what it's made of, so any branch finds it, in cache.colinrozzi.com or in
-the run's own cache. Compiling the dependencies was most of the time a run took before its tests.
+**Why:** a derivation is kept by what it's made of, so any branch finds it, in cache.colinrozzi.com.
+Compiling the dependencies was most of the time a run took before its tests.
 
 **So:** `tools/ci-cargo.sh` fails if cargo compiles a dependency again, as that would only show as a slow
 run: when CI's commands change, the ones in flake.nix change with them. After a change to a Cargo.toml, a
-Cargo.lock or flake.lock, build the shells on the nixos box, or CI compiles the dependencies itself once:
-`nix build --no-link .#devShells.x86_64-linux.ci .#devShells.x86_64-linux.ci-daemon`. A cache that's down makes a run slow, and doesn't fail it.
+Cargo.lock or flake.lock, build the shells on the nixos box, or every job compiles the dependencies itself:
+`nix build --no-link .#devShells.x86_64-linux.{ci,ci-wisp,ci-daemon}`. A cache that's down makes a run slow, and doesn't fail it.
 
 *That Nix should help with the cargo dependencies: Colin, 2026-12-31. How: decided in building, ticket
 t-af228f702f0e, after pack-registry's (t-980a69b23f45).*

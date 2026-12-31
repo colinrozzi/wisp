@@ -42,14 +42,15 @@
 
         # What CI's cargo commands compile that isn't this repo's: every dependency, built by those
         # same commands over empty crates. It changes with the Cargo.tomls, the Cargo.locks and the
-        # toolchain, not with the code. There's one for each workspace, the compiler's (the shell
-        # .#ci) and the daemon's (.#ci-daemon). The shell has it as $CI_DEPS, and
-        # tools/ci-cargo.sh puts it in the workspace's target/.
+        # toolchain, not with the code. There's one for each workspace, Granite's (the shell
+        # .#ci), Wisp's compiler's (.#ci-wisp) and the daemon's (.#ci-daemon). The shell has it as
+        # $CI_DEPS, and tools/ci-cargo.sh puts it in the workspace's target/.
         craneLib = (crane.mkLib pkgs).overrideToolchain rustToolchain;
         manifests = pkgs.lib.fileset.toSource {
           root = ./.;
           fileset = pkgs.lib.fileset.unions [
             ./Cargo.toml ./Cargo.lock ./src ./wisp-repl
+            ./wisp/compiler/Cargo.toml ./wisp/compiler/Cargo.lock ./wisp/compiler/src
             ./wisp/actor/theater-repl/Cargo.toml ./wisp/actor/theater-repl/Cargo.lock
             ./wisp/actor/theater-repl/src ./wisp/actor/theater-repl/build.rs
           ];
@@ -77,6 +78,7 @@
             cp $vendor/config.toml $out/
             # without what the empty crates made
             find $out/target \( -name 'granite*' -o -name 'libgranite*' -o -name 'wisp[-_]repl*' \
+              -o -name 'wisp[-_]compiler*' -o -name 'libwisp_compiler*' \
               -o -name 'theater[-_]repl*' -o -name 'libtheater_repl*' \) -prune -exec rm -rf {} +
             tar -C $out/target -c . | zstd -T0 -10 -o $out/target.tar.zst
             find $out/target -type f -not -path "*/build/*/out/*" -delete
@@ -90,6 +92,15 @@
           commands = ''
             cargo clippy --locked --workspace --all-targets --all-features
             cargo test --locked --no-run --workspace
+          '';
+        };
+        wispDeps = ciDeps {
+          name = "wisp-compiler";
+          dir = "wisp/compiler";
+          cargoLock = ./wisp/compiler/Cargo.lock;
+          commands = ''
+            cargo clippy --locked --all-targets
+            cargo test --locked --no-run
           '';
         };
         daemonDeps = ciDeps {
@@ -131,6 +142,7 @@
 
         # The dev shell, and a workspace's dependencies, compiled
         devShells.ci = ciShell graniteDeps ".";
+        devShells.ci-wisp = ciShell wispDeps "wisp/compiler";
         devShells.ci-daemon = ciShell daemonDeps "wisp/actor/theater-repl";
 
         # The compiler: nix profile install github:colinrozzi/wisp
