@@ -15,6 +15,27 @@ Each one says what was decided, why, what it means in practice, and where it was
 
 *Colin, 2026-12-25.*
 
+## Wisp uses Granite as any other project would
+
+Granite and Wisp are separate projects: "it might be nice to share / use granite separate from
+wisp. I could see us wanting to turn granite into a real full featured language and implement
+some more performance oriented actors in it, given the low level controls it exposes". Each gets
+a repo of its own.
+
+**So:** nothing in Granite is there for Wisp alone, and Wisp uses only what is at the root of the
+`granite` crate, never `granite::compiler`. `wisp/compiler/tests/boundary.rs` holds it to that.
+
+*That they are separate, each with its repo: Colin, 2026-12-31 (ticket t-789c9d). The rule that
+follows: decided in building it.*
+
+These parts were decided in building it (ticket t-789c9d,
+[docs/proposals/GRANITE-BOUNDARY.md](docs/proposals/GRANITE-BOUNDARY.md)):
+
+- **Wisp's compiler is a crate of its own,** `wisp/compiler`, that gives Granite source text. So
+  Granite's API is `compile` and its evaluator, and the AST can change freely.
+- **The syntax they share is a table in Granite's crate,** `granite::shared_syntax`, that both
+  sides test their reader against. A copy on each side would drift.
+
 ## The REPL is how you develop
 
 Developing at the REPL, against a live actor, is one of the most powerful things here, and
@@ -162,7 +183,7 @@ These parts were decided in building it (ticket t-d6e518):
   second in a debug build.
 - **Granite keeps its own tokenizer,** for Granite source. What the two languages have in
   common (`<>`, strings and their escapes, raw strings) is held together by one table of tests
-  (`src/compiler/type_syntax.rs`).
+  (`src/shared_syntax.rs`).
 
 **So:** a change to Wisp's syntax is a change to `reader.wisp`, and no other part of the compiler
 or the tools should read Wisp in its own way.

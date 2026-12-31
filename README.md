@@ -253,7 +253,7 @@ and grows as the heap needs it. For a program this means:
 one persistent Wasm instance:
 
 ```sh
-cargo run --example interpreter
+cargo run --manifest-path wisp/compiler/Cargo.toml --example interpreter
 # wisp> (define add-two (lambda (x) (+ x 2)))
 # #<closure>
 # wisp> (add-two 40)
@@ -349,11 +349,14 @@ nodes. Packr map/set values are not yet Wisp language types.
 | `tests/` | Granite language + self-hosting integration tests |
 | `wisp-repl/` | Granite's host-side typed REPL |
 | `wisp/interpreter/` | **Wisp** — the dynamic Lisp, written in Granite |
+| `wisp/compiler/` | The `wisp-compiler` crate: compiled Wisp, and a local host for the interpreter |
 | `wisp/actor/` | The Wisp Theater actor + the `theater-repl` daemon |
 | `docs/changes/`, `docs/proposals/` | Implementation notes and design proposals |
 
-The root workspace contains `granite` and `wisp-repl`. The Wisp Theater daemon
-(`wisp/actor/theater-repl/`) is its own workspace, so its Theater dependencies do not
+The root workspace contains `granite` and `wisp-repl`. Wisp is outside it and uses Granite as
+another project would ([docs/proposals/GRANITE-BOUNDARY.md](docs/proposals/GRANITE-BOUNDARY.md)):
+`wisp/compiler/` is a workspace of its own, and so is the Wisp Theater daemon
+(`wisp/actor/theater-repl/`), so its Theater dependencies do not
 prevent building or testing Granite.
 
 ## Development checks

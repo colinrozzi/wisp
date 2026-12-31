@@ -1,5 +1,5 @@
-//! `theater-repl check` through the real binary. What it finds is tested in the root
-//! crate's tests/wisp_check.rs; this is the command: paths, output and exit status.
+//! `theater-repl check` through the real binary. What it finds is tested in
+//! wisp/compiler/tests/wisp_check.rs; this is the command: paths, output and exit status.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

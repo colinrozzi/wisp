@@ -1,0 +1,201 @@
+//! Reads compiled Wisp with Wisp's own reader, `wisp/interpreter/reader.wisp`: the one a
+//! session uses, compiled to wasm (`read-module.wisp`) and run here. So there is one
+//! definition of Wisp's syntax, and a module reads the same compiled as interpreted.
+//! Granite's tokenizer reads Granite only.
+
+use crate::interpreter::SourceReader;
+use anyhow::{Result, anyhow, bail};
+use pack::abi::Value as PackValue;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// A form as Wisp's reader gives it.
+#[derive(Debug, Clone)]
+pub(crate) enum Form {
+    Sym(String),
+    Int {
+        value: i64,
+        ty: NumberType,
+    },
+    Float {
+        value: f64,
+        ty: NumberType,
+    },
+    Str(String),
+    /// A string whose bytes aren't UTF-8, as "\xff".
+    Bytes(Vec<u8>),
+    List(Vec<Form>),
+}
+
+/// A number literal's type. An integer literal with no suffix is an s32 until something
+/// else is expected of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NumberType {
+    S32,
+    S64,
+    U8,
+    U16,
+    U32,
+    U64,
+    F32,
+    F64,
+}
+
+impl NumberType {
+    /// Its name in Wisp, which is also a literal's suffix.
+    pub fn name(self) -> &'static str {
+        match self {
+            NumberType::S32 => "s32",
+            NumberType::S64 => "s64",
+            NumberType::U8 => "u8",
+            NumberType::U16 => "u16",
+            NumberType::U32 => "u32",
+            NumberType::U64 => "u64",
+            NumberType::F32 => "f32",
+            NumberType::F64 => "f64",
+        }
+    }
+}
+
+/// Read a Wisp source file into its top-level forms, with the reader that is beside
+/// `runtime` (`runtime.wisp`). Forms have no places: only a read error says where.
+pub(crate) fn read_forms(path: &Path, runtime: &Path) -> std::result::Result<Vec<Form>, String> {
+    let name = path.display().to_string();
+    let text = fs::read_to_string(path).map_err(|e| format!("{name}: {e}"))?;
+    let failed = |e: anyhow::Error| format!("{name}: the Wisp reader failed: {e:#}");
+    let answer = reader(&runtime.with_file_name("read-module.wisp"))
+        .and_then(|reader| reader.read(&text))
+        .map_err(failed)?;
+    match answer {
+        PackValue::Result { value: Ok(v), .. } => forms(*v).map_err(failed),
+        PackValue::Result { value: Err(e), .. } => {
+            Err(read_error(*e, &text, &name).map_err(failed)?)
+        }
+        other => Err(failed(unexpected(&other))),
+    }
+}
+
+/// Refuse `name`, which no module defines, unless it is one of the runtime's own functions:
+/// the session's own answer, from the code it looks names up with (`runtime` as in
+/// [`read_forms`]).
+pub(crate) fn check_builtin(name: &str, runtime: &Path) -> std::result::Result<(), String> {
+    let why = reader(&runtime.with_file_name("read-module.wisp"))
+        .and_then(|reader| reader.unknown_name(name))
+        .map_err(|e| format!("{name}: the Wisp reader failed: {e:#}"))?;
+    if why.is_empty() { Ok(()) } else { Err(why) }
+}
+
+/// The compiled reader, built from `source` the first time this process needs it.
+fn reader(source: &Path) -> Result<Arc<SourceReader>> {
+    static READERS: Mutex<BTreeMap<PathBuf, Arc<SourceReader>>> = Mutex::new(BTreeMap::new());
+    let mut readers = READERS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(reader) = readers.get(source) {
+        return Ok(reader.clone());
+    }
+    // The lock is held, so one build at a time uses this process's directory.
+    let dir = std::env::temp_dir().join(format!("wisp-compiler-reader-{}", std::process::id()));
+    let wasm = granite::compile(source, &dir.join("reader"), Default::default())
+        .and_then(|built| Ok(fs::read(built.wasm)?));
+    let _ = fs::remove_dir_all(&dir);
+    let reader = Arc::new(SourceReader::from_wasm(&wasm?)?);
+    readers.insert(source.to_path_buf(), reader.clone());
+    Ok(reader)
+}
+
+fn unexpected(value: &PackValue) -> anyhow::Error {
+    anyhow!("unexpected answer {value:?}")
+}
+
+fn forms(list: PackValue) -> Result<Vec<Form>> {
+    match list {
+        PackValue::List { items, .. } => items.into_iter().map(form).collect(),
+        other => Err(unexpected(&other)),
+    }
+}
+
+/// One `form` of read-module.wisp.
+fn form(value: PackValue) -> Result<Form> {
+    let PackValue::Variant {
+        case_name, payload, ..
+    } = value
+    else {
+        return Err(unexpected(&value));
+    };
+    let mut parts = payload.into_iter();
+    Ok(match (case_name.as_str(), parts.next(), parts.next()) {
+        ("form-name", Some(PackValue::String(name)), None) if !name.is_empty() => Form::Sym(name),
+        ("form-text", Some(PackValue::List { items, .. }), None) => {
+            let bytes = items
+                .into_iter()
+                .map(|b| match b {
+                    PackValue::U8(b) => Ok(b),
+                    other => Err(unexpected(&other)),
+                })
+                .collect::<Result<Vec<u8>>>()?;
+            match String::from_utf8(bytes) {
+                Ok(text) => Form::Str(text),
+                Err(e) => Form::Bytes(e.into_bytes()),
+            }
+        }
+        ("form-integer", Some(PackValue::S64(value)), Some(PackValue::String(ty))) => Form::Int {
+            value,
+            ty: number_type(&ty)?,
+        },
+        ("form-float", Some(PackValue::F64(value)), Some(PackValue::String(ty))) => Form::Float {
+            value,
+            ty: number_type(&ty)?,
+        },
+        ("form-list", Some(items), None) => Form::List(forms(items)?),
+        (case, ..) => bail!("unexpected form {case}"),
+    })
+}
+
+/// The type read-module.wisp names, "" for an integer literal with no suffix.
+fn number_type(name: &str) -> Result<NumberType> {
+    Ok(match name {
+        "" => NumberType::S32,
+        "s64" => NumberType::S64,
+        "u8" => NumberType::U8,
+        "u16" => NumberType::U16,
+        "u32" => NumberType::U32,
+        "u64" => NumberType::U64,
+        "f32" => NumberType::F32,
+        "f64" => NumberType::F64,
+        _ => bail!("unexpected number type {name}"),
+    })
+}
+
+/// The reader's `unreadable` as an error that shows the line, laid out as Granite's own.
+/// Its message starts with the place, which the error says itself.
+fn read_error(value: PackValue, text: &str, file: &str) -> Result<String> {
+    let PackValue::Record { fields, .. } = &value else {
+        return Err(unexpected(&value));
+    };
+    let [
+        (_, PackValue::S32(line)),
+        (_, PackValue::S32(column)),
+        (_, PackValue::String(message)),
+    ] = fields.as_slice()
+    else {
+        return Err(unexpected(&value));
+    };
+    let place = format!("line {line}, column {column}: ");
+    let message = message.strip_prefix(&place).unwrap_or(message);
+    let (line, column) = (*line as usize, *column as usize);
+    let source = text.lines().nth(line.saturating_sub(1));
+    // The reader counts bytes, and an editor characters.
+    let column = source
+        .and_then(|l| l.get(..column.saturating_sub(1)))
+        .map_or(column, |l| l.chars().count() + 1);
+    let mut out = format!("error: {message}\n  --> {file}:{line}:{column}\n");
+    if let Some(source) = source {
+        let gutter = " ".repeat(line.to_string().len());
+        let caret = " ".repeat(column.saturating_sub(1));
+        out.push_str(&format!(
+            "{gutter} |\n{line} | {source}\n{gutter} | {caret}^\n"
+        ));
+    }
+    Ok(out)
+}

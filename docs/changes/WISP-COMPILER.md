@@ -14,7 +14,7 @@ doc/wisp-packages (bundles, `--manifest`).
 |---|---|---|
 | M0 | #182 | `contract-out` on provides, checked between modules, blaming whoever broke the contract (`wisp/interpreter/contracts.wisp`) |
 | M1 | #183 | the runtime split: `wisp/interpreter/runtime.wisp` compiles and runs without the reader or evaluator |
-| M2 | #186, #189, #190 | the emitter (`src/compiler/wisp_emit.rs`), contracted provides as typed exports (`src/compiler/wisp_contract.rs`), `bundle --compile F`, and `require` binding a compiled module |
+| M2 | #186, #189, #190 | the emitter (`wisp/compiler/src/emit.rs`), contracted provides as typed exports (`wisp/compiler/src/contract.rs`), `bundle --compile F`, and `require` binding a compiled module |
 | M3 | #192, #196, #197, #199, #203 | host calls under the actor's grants (`--compile F=iface,iface`), one copy of a module's state, a module's top level run at `require`, strings crossing as bytes |
 
 Usage is in [wisp/actor/README.md](../../wisp/actor/README.md#bundled-packages).
@@ -33,9 +33,9 @@ Usage is in [wisp/actor/README.md](../../wisp/actor/README.md#bundled-packages).
 - **An unsuffixed number literal** takes a constructor field's type, `(ticket "c0ffee" 2)`
   for a `u32`, only as the argument itself. Interpreted, it also does inside an `if`, `let` or
   `begin`, and in `list-push`. Compiled, write the suffix there: `2u32`.
-- **A module is read by the session's own reader** (`wisp_read.rs` runs `reader.wisp`, compiled),
+- **A module is read by the session's own reader** (`read.rs` runs `reader.wisp`, compiled),
   so it means the same compiled and is refused with the same errors (t-d6e518).
-- **Forms the emitter compiles** are listed at the top of `wisp_emit.rs`. Any other form
+- **Forms the emitter compiles** are listed at the top of `emit.rs`. Any other form
   is refused by name.
 - **Not built:** macros. A module that declares one, or requires one from a module that
   does, is refused by name. The plan is to run the interpreter's own expander over the
@@ -210,9 +210,9 @@ story as Granite packages and the `require` boundary (B5).
 ## Bricks
 
 - **B0 — scaffold + value ABI. DONE.** Proved the target by hand (no emitter yet):
-  `tests/fixtures/wisp-compiled-add1.wisp` expresses `(lambda (x) (+ x 1))` specialized
+  `wisp/compiler/tests/fixtures/wisp-compiled-add1.wisp` expresses `(lambda (x) (+ x 1))` specialized
   over the real `value` type, `include`s `values.wisp`, compiles to a Pack package, and
-  runs → **42** (`tests/wisp_compiler.rs`). Findings:
+  runs → **42** (`wisp/compiler/tests/wisp_compiler.rs`). Findings:
   - `values.wisp` **is includable standalone** — the value runtime is reusable without
     the evaluator (open question resolved).
   - The compile/run path works via `run-module` (core module), not `run` (component

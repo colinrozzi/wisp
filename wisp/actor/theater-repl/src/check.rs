@@ -2,8 +2,8 @@
 //! `wisp/interpreter/check.wisp`, compiled into this binary by build.rs, so files are read
 //! by the reader sessions use. Needs no daemon.
 use anyhow::{Context, Result};
-use granite::interpreter::Checker;
 use std::path::{Path, PathBuf};
+use wisp_compiler::interpreter::Checker;
 
 const CHECKER_WASM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/check.wasm"));
 

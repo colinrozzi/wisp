@@ -25,7 +25,7 @@
       (rt-binary name args))))))))))
 
 ; Each builtin apply-builtin dispatches to, as its own function: compiled Wisp calls them
-; directly (wisp_emit), so a package keeps only the builtins it names.
+; directly (wisp-compiler), so a package keeps only the builtins it names.
 (fn rt-list ((args (list value))) value (sequence args))
 (fn rt-not ((args (list value))) value
   (if (i32.ne (list-len args) 1) (failure "not expects one argument")

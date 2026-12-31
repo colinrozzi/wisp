@@ -1,7 +1,7 @@
 # checks — wisp's checks on our own runner (experiment lib/actions-runner,
 # field/SPEC-actions.md), for when wisp's primary is server3 git: the quick
-# checks GitHub CI runs on a PR (Format, Clippy, Build, each for the root
-# workspace and the theater-repl daemon in wisp/actor/theater-repl), and a few
+# checks GitHub CI runs on a PR (Format, Clippy, Build, each for the root workspace,
+# wisp/compiler and the theater-repl daemon in wisp/actor/theater-repl), and a few
 # targeted tests chosen by the files a push changes. Never the full suites:
 # GitHub runs those on main, as now.
 #
@@ -21,11 +21,15 @@ syntax = false
 
 [[step]]
 name = "format"
-run = 'nix develop -c cargo fmt --all -- --check && nix develop -c cargo fmt --manifest-path wisp/actor/theater-repl/Cargo.toml -- --check'
+run = 'nix develop -c cargo fmt --all -- --check && nix develop -c cargo fmt --manifest-path wisp/compiler/Cargo.toml -- --check && nix develop -c cargo fmt --manifest-path wisp/actor/theater-repl/Cargo.toml -- --check'
 
 [[step]]
 name = "clippy"
 run = 'CARGO_TARGET_DIR="$ACTIONS_CACHE/target" nix develop -c "$HOME/work/experiment/lib/shims/cargo" clippy --locked --workspace --all-targets --all-features -- -D warnings'
+
+[[step]]
+name = "clippy-wisp"
+run = 'CARGO_TARGET_DIR="$ACTIONS_CACHE/wisp-target" nix develop -c "$HOME/work/experiment/lib/shims/cargo" clippy --locked --manifest-path wisp/compiler/Cargo.toml --all-targets -- -D warnings'
 
 [[step]]
 name = "clippy-daemon"
@@ -34,6 +38,10 @@ run = 'CARGO_TARGET_DIR="$ACTIONS_CACHE/daemon-target" nix develop -c "$HOME/wor
 [[step]]
 name = "build"
 run = 'CARGO_TARGET_DIR="$ACTIONS_CACHE/target" nix develop -c "$HOME/work/experiment/lib/shims/cargo" build --locked --workspace --all-targets'
+
+[[step]]
+name = "build-wisp"
+run = 'CARGO_TARGET_DIR="$ACTIONS_CACHE/wisp-target" nix develop -c "$HOME/work/experiment/lib/shims/cargo" build --locked --manifest-path wisp/compiler/Cargo.toml --all-targets'
 
 [[step]]
 name = "build-daemon"

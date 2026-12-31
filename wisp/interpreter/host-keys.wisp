@@ -1,6 +1,6 @@
 ; theater:simple/keys: the key verbs. Keys stay in the daemon (config.toml [keys] dir);
 ; these check only their arguments.
-; Included by rpc.wisp, and by a compiled package that calls these (wisp_emit).
+; Included by rpc.wisp, and by a compiled package that calls these (wisp-compiler).
 
 ; theater:simple/keys (theater#277): keys the daemon holds, in the [keys] directory; a
 ; session names them and never sees one. Which it may use is its manifest's keys block.

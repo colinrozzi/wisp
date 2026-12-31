@@ -704,7 +704,7 @@ fn a_compiled_module_runs_inside_its_bundle() {
     let mut sources = theater_repl::bundle::std_built_in();
     sources.insert(
         "app/contracted.wisp".into(),
-        std::fs::read_to_string(actor.join("../../tests/fixtures/wisp-m2/contracted.wisp"))
+        std::fs::read_to_string(actor.join("../compiler/tests/fixtures/wisp-m2/contracted.wisp"))
             .unwrap(),
     );
     sources.insert(
@@ -806,7 +806,7 @@ fn a_compiled_module_runs_inside_its_bundle() {
 #[test]
 fn a_compiled_module_answers_records_its_requirer_reads() {
     let actor = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let fixture = actor.join("../../tests/fixtures/wisp-m2/field-104");
+    let fixture = actor.join("../compiler/tests/fixtures/wisp-m2/field-104");
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("target/services-test")
         .join(format!("{}-compiled-records", std::process::id()));
@@ -908,7 +908,8 @@ fn a_compiled_module_calls_host_functions_its_list_and_manifest_allow() {
     let mut sources = theater_repl::bundle::std_built_in();
     sources.insert(
         "app/hostcalls.wisp".into(),
-        std::fs::read_to_string(actor.join("../../tests/fixtures/wisp-m2/hostcalls.wisp")).unwrap(),
+        std::fs::read_to_string(actor.join("../compiler/tests/fixtures/wisp-m2/hostcalls.wisp"))
+            .unwrap(),
     );
     sources.insert(
         "app/main.wisp".into(),
@@ -1034,7 +1035,8 @@ fn bad_host_arguments_are_refused_the_same_compiled_and_interpreted() {
     let mut sources = theater_repl::bundle::std_built_in();
     sources.insert(
         "app/hostbad.wisp".into(),
-        std::fs::read_to_string(actor.join("../../tests/fixtures/wisp-m2/hostbad.wisp")).unwrap(),
+        std::fs::read_to_string(actor.join("../compiler/tests/fixtures/wisp-m2/hostbad.wisp"))
+            .unwrap(),
     );
     sources.insert(
         "app/main.wisp".into(),
@@ -1124,7 +1126,7 @@ fn bad_host_arguments_are_refused_the_same_compiled_and_interpreted() {
 fn a_required_modules_record_crosses_out_and_back() {
     use theater_repl::bundle::{CompiledModule, Shape};
     let actor = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let fixture = actor.join("../../tests/fixtures/wisp-m2/field-104");
+    let fixture = actor.join("../compiler/tests/fixtures/wisp-m2/field-104");
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("target/services-test")
         .join(format!("{}-required-record", std::process::id()));
@@ -1202,7 +1204,7 @@ fn compiled_store_admits_as_the_interpreter_does() {
     use sha2::{Digest, Sha256};
     use theater_repl::bundle::{CompiledModule, Shape};
     let actor = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let fixture = actor.join("../../tests/fixtures/wisp-m3/field-2009b96");
+    let fixture = actor.join("../compiler/tests/fixtures/wisp-m3/field-2009b96");
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("target/services-test")
         .join(format!("{}-admit-diff", std::process::id()));
@@ -1514,7 +1516,7 @@ fn a_bundle_runs_one_copy_of_a_modules_state() {
             format!("(module use-{name} (provide (contract-out (uses (-> s32)))) (require {name} \"./{name}.wisp\") (define uses (lambda () (one))))"),
         )
         .unwrap();
-        let embedded = granite::compiler::wisp_embedded(
+        let embedded = wisp_compiler::wisp_embedded(
             &src.join(format!("use-{name}.wisp")),
             std::slice::from_ref(&src),
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../interpreter/runtime.wisp"),
@@ -1743,7 +1745,7 @@ fn a_compiled_bundle_builds_from_a_relative_out() {
     let mut sources = theater_repl::bundle::std_built_in();
     sources.insert(
         "app/contracted.wisp".into(),
-        std::fs::read_to_string(actor.join("../../tests/fixtures/wisp-m2/contracted.wisp"))
+        std::fs::read_to_string(actor.join("../compiler/tests/fixtures/wisp-m2/contracted.wisp"))
             .unwrap(),
     );
     sources.insert(

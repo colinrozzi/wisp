@@ -69,7 +69,7 @@ fn compile_actor() {
     // Compiling actor.wisp recurses deeply: use the 1 GiB stack `granite` itself uses.
     let compiled = std::thread::Builder::new()
         .stack_size(1 << 30)
-        .spawn(move || granite::compiler::compile(&source, &out_stem, Default::default()))
+        .spawn(move || granite::compile(&source, &out_stem, Default::default()))
         .unwrap()
         .join()
         .unwrap();
@@ -94,9 +94,7 @@ fn compile_checker() {
     let manifest_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let source = manifest_dir.join("../../interpreter/check.wisp");
-    if let Err(error) =
-        granite::compiler::compile(&source, &out_dir.join("check"), Default::default())
-    {
+    if let Err(error) = granite::compile(&source, &out_dir.join("check"), Default::default()) {
         panic!("compiling wisp/interpreter/check.wisp failed: {error:#}");
     }
 }

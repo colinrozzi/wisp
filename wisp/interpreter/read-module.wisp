@@ -1,5 +1,5 @@
 ; The session's reader as a package of its own, which the compiler reads compiled Wisp with
-; (src/compiler/wisp_read.rs): `read-source` gives a source text's forms, or why it can't be
+; (wisp/compiler/src/read.rs): `read-source` gives a source text's forms, or why it can't be
 ; read. So what Wisp's syntax is, is written once, in reader.wisp. `unknown-name` does the same
 ; for the names it has.
 (include "reader.wisp")

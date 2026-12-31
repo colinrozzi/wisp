@@ -89,9 +89,7 @@ pub fn build_with(
     let (source, stem, keep) = (top.clone(), out_stem.to_path_buf(), shape.keep.clone());
     std::thread::Builder::new()
         .stack_size(1 << 30)
-        .spawn(move || {
-            granite::compiler::compile_keeping(&source, &stem, Default::default(), keep.as_ref())
-        })?
+        .spawn(move || granite::compile_keeping(&source, &stem, Default::default(), keep.as_ref()))?
         .join()
         .map_err(|_| anyhow::anyhow!("compiling {} panicked", top.display()))??;
     let wasm = out_stem.with_extension("wasm");
@@ -278,13 +276,13 @@ fn compile_modules(
     let mut emitted = vec![];
     for (module, shared) in shape.compile.iter().zip(&shared) {
         emitted.push(
-            granite::compiler::wisp_package(&src.join(&module.path), &roots, &runtime, shared)
+            wisp_compiler::wisp_package(&src.join(&module.path), &roots, &runtime, shared)
                 .map_err(|e| anyhow::anyhow!("compiling {}: {e}", module.path))?,
         );
     }
     std::fs::write(
         scratch.join("interpreter/compiled.wisp"),
-        granite::compiler::compiled_wisp_file(&emitted),
+        wisp_compiler::compiled_wisp_file(&emitted),
     )?;
     let ident = |s: &str| -> String {
         s.chars()
@@ -307,7 +305,7 @@ fn compile_modules(
         let (f, st) = (file.clone(), stem.clone());
         let wasm = std::thread::Builder::new()
             .stack_size(1 << 30)
-            .spawn(move || granite::compiler::compile(&f, &st, Default::default()))?
+            .spawn(move || granite::compile(&f, &st, Default::default()))?
             .join()
             .map_err(|_| anyhow::anyhow!("compiling {} panicked", file.display()))??
             .wasm;
@@ -395,7 +393,7 @@ fn shared_modules(
         shape.compile.iter().map(|m| m.path.clone()).collect();
     let mut stateful: BTreeMap<String, usize> = BTreeMap::new();
     for (k, module) in shape.compile.iter().enumerate() {
-        let embedded = granite::compiler::wisp_embedded(&src.join(&module.path), roots, runtime)
+        let embedded = wisp_compiler::wisp_embedded(&src.join(&module.path), roots, runtime)
             .map_err(|e| anyhow::anyhow!("compiling {}: {e}", module.path))?;
         for e in embedded {
             in_packages.insert(rel(&e.path));

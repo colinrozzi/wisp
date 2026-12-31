@@ -211,7 +211,7 @@ untouched and make `$bindings` hold the *current* module's env, backed by a regi
   - A record's constructor and accessors take the prefix (`g/point`, `g/point.x`). Its
     name as a type or in a `match` pattern doesn't: types are session-wide.
   - Contract blame uses the provided name.
-  - Compiled modules (`wisp_emit.rs`) take the same sets and refuse the same clashes; a
+  - Compiled modules (`wisp/compiler/src/emit.rs`) take the same sets and refuse the same clashes; a
     clash there used to compile, with the later require winning.
 - **Later layers** (separate bricks, no core rebuild): `rename-in`/`except-in`;
   re-export; the distribution layer
@@ -224,7 +224,7 @@ untouched and make `$bindings` hold the *current* module's env, backed by a regi
   name provider`), so every call from another module checks the arguments, then the
   result; the module's own calls use the plain function and cost nothing.
   Behaviour, tested in `tests/interpreter.rs` (`contract_out`) and
-  `tests/interpreter_engine.rs` (`contract_reload_session`), 2026-12-06:
+  `wisp/compiler/tests/interpreter_engine.rs` (`contract_reload_session`), 2026-12-06:
   - **Blame.** `NAME: CALLER passed TYPE where C was promised (argument N)` names
     the module making the call: the module whose code is running when the call
     happens (a closure runs in its home module, so a helper in `c` that calls it
