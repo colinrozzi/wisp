@@ -908,7 +908,8 @@ fn a_compiled_module_calls_host_functions_its_list_and_manifest_allow() {
     let mut sources = theater_repl::bundle::std_built_in();
     sources.insert(
         "app/hostcalls.wisp".into(),
-        std::fs::read_to_string(actor.join("../compiler/tests/fixtures/wisp-m2/hostcalls.wisp")).unwrap(),
+        std::fs::read_to_string(actor.join("../compiler/tests/fixtures/wisp-m2/hostcalls.wisp"))
+            .unwrap(),
     );
     sources.insert(
         "app/main.wisp".into(),
@@ -1034,7 +1035,8 @@ fn bad_host_arguments_are_refused_the_same_compiled_and_interpreted() {
     let mut sources = theater_repl::bundle::std_built_in();
     sources.insert(
         "app/hostbad.wisp".into(),
-        std::fs::read_to_string(actor.join("../compiler/tests/fixtures/wisp-m2/hostbad.wisp")).unwrap(),
+        std::fs::read_to_string(actor.join("../compiler/tests/fixtures/wisp-m2/hostbad.wisp"))
+            .unwrap(),
     );
     sources.insert(
         "app/main.wisp".into(),
