@@ -48,7 +48,7 @@
             pkg-config
             openssl
             wasmtime
-            # wasm-merge: legacy-host's build and `theater-repl bundle` compose the actor
+            # wasm-merge: theater-repl's build and `theater-repl bundle` compose the actor
             # with granite-crypto (Pack's compose)
             binaryen
           ];
@@ -111,10 +111,10 @@
               && !(builtins.elem (builtins.baseNameOf path)
                 [ "target" "compiled" ".direnv" ".jj" "result" ]);
           };
-          buildAndTestSubdir = "wisp/actor/legacy-host";
-          cargoRoot = "wisp/actor/legacy-host";
+          buildAndTestSubdir = "wisp/actor/theater-repl";
+          cargoRoot = "wisp/actor/theater-repl";
           cargoLock = {
-            lockFile = ./wisp/actor/legacy-host/Cargo.lock;
+            lockFile = ./wisp/actor/theater-repl/Cargo.lock;
             allowBuiltinFetchGit = true;
           };
           nativeBuildInputs = with pkgs; [ cmake perl pkg-config binaryen ];
@@ -140,22 +140,5 @@
           inputsFrom = [ self.devShells.${system}.default ];
           packages = [ self.packages.${system}.theater ];
         };
-
-          packages.update-theater = pkgs.writeShellScriptBin "update-theater" ''
-            set -e
-            VERSION="''${1:?Usage: nix run .#update-theater <version> (e.g. v0.3.1)}"
-
-            echo "Updating theater to $VERSION..."
-
-            # Update all Cargo.toml files
-            find . -name "Cargo.toml" -not -path "*/target/*" \
-              -exec ${pkgs.gnused}/bin/sed -i \
-                "s|colinrozzi/theater\.git\", tag = \"[^\"]*\"|colinrozzi/theater.git\", tag = \"$VERSION\"|g" {} \;
-            echo "  Updated Cargo.toml files"
-
-            echo ""
-            echo "Theater updated to $VERSION. Changes:"
-            git diff --stat
-          '';
       });
 }

@@ -4,7 +4,7 @@
 
 ; granite-crypto (github.com/colinrozzi/granite-crypto, pinned in
 ; wisp/actor/granite-crypto.toml): composed into this module at build time
-; (legacy-host/src/granite_crypto.rs), so these are internal calls, never host calls,
+; (theater-repl/src/granite_crypto.rs), so these are internal calls, never host calls,
 ; and the built actor has no such import.
 (import granite:crypto/core sha256 ((data (list u8))) (list u8))
 (import granite:crypto/core hmac-sha1 ((key (list u8)) (data (list u8))) (list u8))

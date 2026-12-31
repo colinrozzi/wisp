@@ -34,10 +34,9 @@ New Hampshire, the Granite State.)
   values, evaluator, printer, macros, …).
 - `wisp/actor/` — the Wisp Theater actor (`actor.wisp` → `actor.wasm`, which
   `(include)`s `wisp/interpreter/evaluator.wisp`) and the `theater-repl` daemon
-  (`wisp/actor/legacy-host/`, crate `wisp-interpreter-actor`, its own workspace).
+  (`wisp/actor/theater-repl/`, crate `theater-repl`, its own workspace).
 - `wisp/std/`, `wisp/examples/` — Wisp's standard library (built into the daemon) and
   example services.
-- `crates/`, `wisp-actor/` — legacy/experimental, excluded from the workspace.
 
 ### Pack Packages (Not WASM Components)
 
@@ -81,7 +80,7 @@ cargo run -p wisp-repl
 bash wisp/actor/build.sh
 
 # Interactive Dynamic Wisp REPL (spawns the Wisp actor, evaluates the Lisp live)
-cargo run --manifest-path wisp/actor/legacy-host/Cargo.toml -- repl
+cargo run --manifest-path wisp/actor/theater-repl/Cargo.toml -- repl
 
 # --- Development ---
 cargo fmt --all && cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
@@ -189,7 +188,7 @@ runtime eval over a tagged value type; not a full Scheme — see the overview):
 `wisp/actor/actor.wisp` wraps it as a Theater actor: it exports `evaluate(source)` plus
 inbound-event callbacks (`handle-tick`, `handle-send`, tcp `on-data`/`on-close`,
 lifecycle `handle-actor-event`) that dispatch to user-defined handlers in the live
-session (`interpreter/rpc.wisp`). The `theater-repl` daemon (`wisp/actor/legacy-host/`)
+session (`interpreter/rpc.wisp`). The `theater-repl` daemon (`wisp/actor/theater-repl/`)
 spawns this actor and drives it; because the session *is* a Theater actor, inbound
 events and host calls are native.
 
@@ -204,7 +203,7 @@ pattern_match, codegen, string_ops, eval, repl, type_state, linearity, capabilit
 generics, derive, cgrf, the `interpreter_*` tests that compile the Wisp Lisp, …).
 Each compiles source to `.wasm` and runs it under wasmtime (or evaluates it), checking
 the result. The `theater-repl` daemon has its own suite (`cargo test --manifest-path
-wisp/actor/legacy-host/Cargo.toml --test theater_host`).
+wisp/actor/theater-repl/Cargo.toml --test theater_host`).
 
 - **Output ABI**: an exported function is called as `(in_ptr, in_len, out_ptr_ptr,
   out_len_ptr)`. The callee allocates the output buffer, writes its address into

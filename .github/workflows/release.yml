@@ -90,12 +90,12 @@ jobs:
         with:
           workspaces: |
             .
-            wisp/actor/legacy-host
+            wisp/actor/theater-repl
 
       # build.rs compiles the actor with Granite, a build-dependency: built for the
       # native (glibc) host and unoptimized, which doesn't change the actor.wasm it emits.
       - name: Build theater-repl (static musl)
-        working-directory: wisp/actor/legacy-host
+        working-directory: wisp/actor/theater-repl
         # Stamp the release tag (e.g. v0.1.3) into the binary for `theater-repl version`.
         env:
           THEATER_REPL_VERSION: ${{ env.TAG }}
@@ -106,7 +106,7 @@ jobs:
           mkdir dist
           for BIN in theater-repl theater-repl-mcp; do
             FILE="$BIN-$PLATFORM"
-            install -m755 "wisp/actor/legacy-host/target/$TARGET/release/$BIN" "dist/$FILE"
+            install -m755 "wisp/actor/theater-repl/target/$TARGET/release/$BIN" "dist/$FILE"
             cd dist
             strip "$FILE" || true
             file "$FILE"
@@ -166,10 +166,10 @@ jobs:
           key: ${{ matrix.target }}
           workspaces: |
             .
-            wisp/actor/legacy-host
+            wisp/actor/theater-repl
 
       - name: Build theater-repl
-        working-directory: wisp/actor/legacy-host
+        working-directory: wisp/actor/theater-repl
         env:
           THEATER_REPL_VERSION: ${{ env.TAG }}
         run: cargo build --release --target "$TARGET"
@@ -187,7 +187,7 @@ jobs:
           mkdir dist
           for BIN in theater-repl theater-repl-mcp; do
             FILE="$BIN-$PLATFORM"
-            install -m755 "wisp/actor/legacy-host/target/$TARGET/release/$BIN" "dist/$FILE"
+            install -m755 "wisp/actor/theater-repl/target/$TARGET/release/$BIN" "dist/$FILE"
             cd dist
             file "$FILE"
             codesign --force --sign - "$FILE"

@@ -47,20 +47,20 @@ two interpreter PRs don't conflict over a binary.
 # A fresh clone builds the daemon with nothing else to run first:
 git clone https://github.com/colinrozzi/wisp && cd wisp
 nix develop
-cd wisp/actor/legacy-host && cargo build
+cd wisp/actor/theater-repl && cargo build
 ./target/debug/theater-repl version
 ```
 
 Its `build.rs` compiles the actor, and again when `wisp/actor/actor.wisp`,
 `wisp/interpreter/` or the compiler changes. `bash wisp/actor/build.sh` writes the
 same file without building the daemon. More in
-`wisp/actor/legacy-host/DEVELOPMENT.md`.
+`wisp/actor/theater-repl/DEVELOPMENT.md`.
 
 ## Before pushing
 
 ```sh
 cargo fmt --all
-cargo fmt --manifest-path wisp/actor/legacy-host/Cargo.toml
+cargo fmt --manifest-path wisp/actor/theater-repl/Cargo.toml
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 ```
 

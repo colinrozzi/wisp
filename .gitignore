@@ -14,7 +14,7 @@ examples/*.wit
 std/*.wasm
 std/*.wat
 
-# The Wisp actor is generated: building legacy-host (its build.rs) or
+# The Wisp actor is generated: building theater-repl (its build.rs) or
 # wisp/actor/build.sh writes it. PRs touch the source only.
 wisp/actor/actor.wasm
 wisp/actor/actor.wat
