@@ -267,7 +267,7 @@ results. It needs no actor change, but it wakes on every export call, not
 only on firings, and it ties the daemon to chain event names. The explicit
 call is simpler and says exactly what happened.
 
-## 4. Daemon and CLI side (`wisp/actor/legacy-host`)
+## 4. Daemon and CLI side (`wisp/actor/theater-repl`)
 
 ### 4.1 Verbs
 
@@ -302,7 +302,7 @@ A human who wants to see what the monitor saw uses `read --after 0` or
 
 **Parked waits read after a seq** (ticket 0037, 2026-10-25). The first read of
 a `wait` is after its cursor. If nothing is there, the wait parks and from then
-on reads after the seq the cursor had (`wait` in legacy-host `src/main.rs`), not
+on reads after the seq the cursor had (`wait` in theater-repl `src/main.rs`), not
 after the cursor again. Two monitors on one cursor can then both get a
 message: before this, the first one to print acked it, and the second one
 re-read after the moved cursor and missed it (the `tests/inbox.rs` flake).
@@ -484,7 +484,7 @@ Interpreter (`tests/interpreter_*.rs`, the probe harness that
 - `event-recorded` is called once for each firing with the right seq (stub
   host that records calls).
 
-Daemon (`cargo test --manifest-path wisp/actor/legacy-host/Cargo.toml --test
+Daemon (`cargo test --manifest-path wisp/actor/theater-repl/Cargo.toml --test
 theater_host`, on its own port):
 
 - `wait` returns at once when firings are after the cursor; blocks when not,

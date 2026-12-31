@@ -1,5 +1,9 @@
 # REPL build migration to the new packr API
 
+> **`crates/` is gone** (removed 2026-12-31, ticket t-2b1b5e): it no longer built. What this
+> file says about it is history; the code is [in git at 05f62a6](https://github.com/colinrozzi/wisp/tree/05f62a6bb0401000d4bcc3828903711966f146b1/crates).
+> For a REPL now, see [wisp/actor](../../wisp/actor/README.md) or run `cargo run -p wisp-repl`.
+
 **Status:** Migration ✅ complete and proven working (ran live, returned `42`, drove the
 self-hosted compiler). Fresh builds are currently blocked by an **external** theater-checkout
 dependency issue (not wisp code). Defining *generic* fns at the REPL is a follow-up.
@@ -64,7 +68,7 @@ Non-generic fns and plain expressions already work.
 The Theater integrations now have a separate workspace in `crates/`. The root
 workspace contains only `wisp` and `wisp-repl`, so `cargo test --workspace` no longer
 resolves Theater dependencies. Use `--manifest-path crates/Cargo.toml` to select
-the integrations; see [their build notes](../../crates/README.md).
+the integrations; see [their build notes](https://github.com/colinrozzi/wisp/blob/05f62a6bb0401000d4bcc3828903711966f146b1/crates/README.md).
 
 The old root `.cargo/config.toml` was local and ignored by Git. Its overrides have
 been preserved as inactive `.cargo/theater.local.toml`. They reference crates that

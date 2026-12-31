@@ -1,10 +1,10 @@
 [workspace]
 members = ["wisp-repl"]
 default-members = ["."]
-exclude = ["crates", "wisp-actor", "wisp/actor"]
+exclude = ["wisp/actor"]
 resolver = "3"
 # Granite (this crate) compiles Wisp, the dynamic Scheme under wisp/ (its
-# interpreter + the Theater actor under wisp/actor/). Legacy integrations: crates/.
+# interpreter + the Theater actor under wisp/actor/).
 
 [workspace.dependencies]
 # Keep compiler metadata and both Rust runners on the same CGRF v3 implementation.

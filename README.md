@@ -330,8 +330,7 @@ contains itself other than through a variant, a resource or capability, and an `
 anywhere but as the whole result or an export's one parameter.
 
 Primitive lists use packed CGRF Array nodes; lists of compound values use graph
-nodes. Packr map/set values are not yet Wisp language types. The Theater
-integrations remain a separate migration; see the [runtime migration notes](docs/changes/REPL-MIGRATION.md).
+nodes. Packr map/set values are not yet Wisp language types.
 
 ## Project layout
 
@@ -346,11 +345,10 @@ integrations remain a separate migration; see the [runtime migration notes](docs
 | `wisp-repl/` | Granite's host-side typed REPL |
 | `wisp/interpreter/` | **Wisp** — the dynamic Lisp, written in Granite |
 | `wisp/actor/` | The Wisp Theater actor + the `theater-repl` daemon |
-| `crates/`, `wisp-actor/` | Legacy/experimental, excluded from the workspace |
 | `docs/changes/`, `docs/proposals/` | Implementation notes and design proposals |
 
 The root workspace contains `granite` and `wisp-repl`. The Wisp Theater daemon
-(`wisp/actor/legacy-host/`) is its own workspace, so its Theater dependencies do not
+(`wisp/actor/theater-repl/`) is its own workspace, so its Theater dependencies do not
 prevent building or testing Granite.
 
 ## Development checks

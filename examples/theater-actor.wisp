@@ -1,5 +1,5 @@
 ; A typed Theater actor: it logs, keeps state, answers messages and has a timer.
-; docs/TYPED-ACTOR.md explains it; wisp/actor/legacy-host/tests/typed_actor.rs runs it.
+; docs/TYPED-ACTOR.md explains it; wisp/actor/theater-repl/tests/typed_actor.rs runs it.
 
 (import theater:simple/self log ((msg string)) unit)
 (import theater:simple/timer set-interval ((name string) (interval-ms u64)) result<string string>)
