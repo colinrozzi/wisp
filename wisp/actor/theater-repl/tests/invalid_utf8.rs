@@ -159,7 +159,6 @@ const REJECTED: &[&str] = &[
     r#"(http-req "GET" "http://127.0.0.1:9/" (list (list bad "v")) "")"#,
     "(tcp-connect bad)",
     "(tcp-listen bad)",
-    "(tcp-accept bad)",
     "(tcp-activate bad)",
     r#"(tcp-set-active bad "active")"#,
     r#"(tcp-set-active "c" bad)"#,

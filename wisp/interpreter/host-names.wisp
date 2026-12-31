@@ -140,7 +140,6 @@
     ((string=? name "process-close") 1)
     ((string=? name "process-transfer") 1)
     ((string=? name "tcp-listen") 1)
-    ((string=? name "tcp-accept") 1)
     ((string=? name "tcp-activate") 1)
     ((string=? name "tcp-set-active") 1)
     ((string=? name "tcp-transfer") 1)

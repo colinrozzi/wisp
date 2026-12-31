@@ -375,7 +375,6 @@ fn imports(wasm: &[u8], calls: Arc<Mutex<Vec<String>>>, files: Files) -> HostImp
     for name in [
         "connect",
         "listen",
-        "accept",
         "activate",
         "set-active",
         "set-read-timeout",

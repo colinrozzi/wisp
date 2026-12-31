@@ -230,7 +230,6 @@
     ((string=? verb "tcp-listen") (acquire-handle "listener" (ok-id result)))
     ((string=? verb "tcp-close-listener") (close-handle "listener" (first-arg args)))
     ((string=? verb "tcp-connect") (acquire-handle "connection" (ok-id result)))
-    ((string=? verb "tcp-accept") (acquire-handle "connection" (ok-id result)))
     ((string=? verb "tcp-close") (close-handle "connection" (first-arg args)))
     ((string=? verb "tcp-transfer") (close-handle "connection" (if-ok result (first-arg args))))
     ((string=? verb "tcp-transfer-async") (close-handle "connection" (if-ok result (first-arg args))))
@@ -420,7 +419,6 @@
 ; qualified raw symbols keep them distinct.
 (import theater:simple/tcp connect ((address string)) (result string string))
 (import theater:simple/tcp listen ((address string)) (result string string))
-(import theater:simple/tcp accept ((listener-id string)) (result string string))
 (import theater:simple/tcp activate ((connection-id string)) (result unit string))
 (import theater:simple/tcp set-active ((connection-id string) (mode string)) (result unit string))
 (import theater:simple/tcp transfer ((connection-id string) (target-actor string)) (result unit string))
@@ -1089,8 +1087,6 @@
   (if (one-str? args) (unmarshal (raw-invoke "theater:simple/tcp" "connect" (marshal (list-get args 0)))) (failure "tcp-connect expects an address")))
 (fn apply-tcp-listen ((args (list value))) value
   (if (one-str? args) (unmarshal (raw-invoke "theater:simple/tcp" "listen" (marshal (list-get args 0)))) (failure "tcp-listen expects an address")))
-(fn apply-tcp-accept ((args (list value))) value
-  (if (one-str? args) (unmarshal (raw-invoke "theater:simple/tcp" "accept" (marshal (list-get args 0)))) (failure "tcp-accept expects a listener id")))
 (fn apply-tcp-activate ((args (list value))) value
   (if (one-str? args) (unmarshal (raw-invoke "theater:simple/tcp" "activate" (marshal (list-get args 0)))) (failure "tcp-activate expects a connection id")))
 (fn apply-tcp-peer ((args (list value))) value
@@ -1783,7 +1779,7 @@
 (fn help-topic ((topic string)) string
   (cond
     ((string=? topic "tcp")
-      "TCP (theater:simple/tcp) — works both directions.\n\nCLIENT (outbound):\n  (tcp-connect \"host:port\")    -> (ok ... conn-id)\n  (tcp-send conn \"text\")       -> bytes sent\n  (tcp-receive conn max-bytes) -> (ok (list u8) ...)   ; pull\n  (tcp-set-read-timeout ms)    ; pull receives give up after ms (0: never); this actor's only\n  (tcp-set-write-timeout ms)   ; a send not written in full within ms errs and closes (0: never)\n  (tcp-close conn)\n  An evaluation or handler call that fails closes the connections and listeners it opened and left open.\n\nSERVER (inbound, event-driven — you do NOT call tcp-accept):\n  Define handlers, then listen:\n    (define on-connection (lambda (cid) cid))   ; a new PENDING connection id\n    (define on-data       (lambda (e) e))       ; e = (conn-id bytes): (car e), (car (cdr e))\n    (define on-close      (lambda (e) e))       ; e = (conn-id reason): (car e), (car (cdr e))\n    (tcp-listen \"127.0.0.1:9000\")             ; starts a background accept loop\n  Theater calls on-connection when a client connects. To read that connection:\n    (tcp-activate cid)              ; PENDING -> active (required first)\n    (tcp-set-active cid \"active\")  ; push mode: on-data fires per read\n    ;; or leave it activated and (tcp-receive cid max) to pull.\n  Drain firings with (poll-events).  See also: (help \"triggers\")")
+      "TCP (theater:simple/tcp) — works both directions.\n\nCLIENT (outbound):\n  (tcp-connect \"host:port\")    -> (ok ... conn-id)\n  (tcp-send conn \"text\")       -> bytes sent\n  (tcp-receive conn max-bytes) -> (ok (list u8) ...)   ; pull\n  (tcp-set-read-timeout ms)    ; pull receives give up after ms (0: never); this actor's only\n  (tcp-set-write-timeout ms)   ; a send not written in full within ms errs and closes (0: never)\n  (tcp-close conn)\n  An evaluation or handler call that fails closes the connections and listeners it opened and left open.\n\nSERVER (inbound, event-driven):\n  Define handlers, then listen:\n    (define on-connection (lambda (cid) cid))   ; a new PENDING connection id\n    (define on-data       (lambda (e) e))       ; e = (conn-id bytes): (car e), (car (cdr e))\n    (define on-close      (lambda (e) e))       ; e = (conn-id reason): (car e), (car (cdr e))\n    (tcp-listen \"127.0.0.1:9000\")             ; starts a background accept loop\n  Theater calls on-connection when a client connects. To read that connection:\n    (tcp-activate cid)              ; PENDING -> active (required first)\n    (tcp-set-active cid \"active\")  ; push mode: on-data fires per read\n    ;; or leave it activated and (tcp-receive cid max) to pull.\n  Drain firings with (poll-events).  See also: (help \"triggers\")")
     ((string=? topic "triggers")
       "Inbound triggers — Theater calls back into this live session by invoking a\nhandler you DEFINE by name. Defining it is all it takes; firings buffer and are\nread with theater-repl read / follow / wait <id> (or (events-after N) here).\n\n  on-tick       (lambda (name) ...)   after (set-interval name ms)\n  on-spawn      (lambda (e) ...)      after (subscribe-spawns); e=(seq id name parent)\n  on-message    (lambda (e) ...)      after (msg-register); e=(bytes) 1-elt list: (bytes->string (car e))\n  on-request    (lambda (e) ...)      after (msg-register); e=(request-id bytes); its answer, a string or bytes,\n                                      is the requester's reply (anything else, or no handler: an error saying why)\n  on-connection (lambda (cid) ...)    after (tcp-listen ...)\n  on-data       (lambda (e) ...)      TCP active mode; e=(conn-id bytes) 2-elt list, use car/cdr\n  on-close      (lambda (e) ...)      TCP closed; e=(conn-id reason) 2-elt list, use car/cdr\n  on-actor-event (lambda (e) ...)     after (monitor id); e=(id event-type) 2-elt list, use car/cdr\n\nEach firing records (handler-name handler-result), or (handler-name event\nhandler-result) when the event was not handled (no handler, or it failed);\n(poll-events) returns those lists. (poll-events \"text\") returns one\n\"handler: result\" line per firing instead (event left out, a string result raw);\ntheater-repl read/follow print that, and read --full / follow --full print the\nlists. Scripts should parse --full: a raw result can span lines.\nBytes that are not UTF-8 show as \\xHH, in any result; in --full they read back as the byte.\n\nThe buffer keeps the newest 256 firings and drops older ones. After drops,\n(poll-events) puts the count first, (N firing ...), and the text form starts with\n\"(N earlier firings dropped)\". (event-buffer N) sets the limit (0 = keep none;\nhandlers still run) and returns the old one. A handler that calls (event-skip)\nand doesn't fail isn't recorded, so a timer that found nothing wakes no reader.\n\nReading never removes firings. Each has a seq (1, 2, 3, ...):\n  (events-after N [max] [\"text\"])  firings after seq N: (next lost (seq handler result) ...)\n  (event-read NAME [max] [\"text\"])  the same, after cursor NAME (new cursors start at 0)\n  (event-ack NAME SEQ)    NAME has handled up to SEQ (never moves back)\n  (event-cursors) (event-cursor NAME) (event-cursor-drop NAME) (event-head)\nlost counts firings after N that the limit dropped. Acknowledge NEXT once handled.\ntheater-repl read, follow and wait use cursors \"read\", \"follow\" and \"wait\";\n(poll-events) uses \"poll\", so none of them takes firings from another. Redefine any handler mid-stream to change behavior.  See also: (help \"tcp\")")
     ((string=? topic "modules")
@@ -1967,7 +1963,6 @@
     ((string=? name "process-close") (apply-process-close args))
     ((string=? name "process-transfer") (apply-process-transfer args))
     ((string=? name "tcp-listen") (apply-tcp-listen args))
-    ((string=? name "tcp-accept") (apply-tcp-accept args))
     ((string=? name "tcp-activate") (apply-tcp-activate args))
     ((string=? name "tcp-set-active") (apply-tcp-set-active args))
     ((string=? name "tcp-transfer") (apply-tcp-transfer args))
