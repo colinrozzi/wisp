@@ -6,10 +6,9 @@
 
 use granite::compiler;
 use pack::abi::{Value, ValueType};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use wasmtime::{
-    Caller, Config, Engine, ExternType, Instance, Linker, Memory, Module, Store, StoreLimits,
+    Caller, Config, Engine, Instance, Linker, Memory, Module, Store, StoreLimits,
     StoreLimitsBuilder, TypedFunc,
 };
 
@@ -533,43 +532,6 @@ fn export_called_10000_times_keeps_memory_flat() {
             assert!(after.total_bytes > warm.total_bytes);
         }
     }
-}
-
-/// The Wisp actor declares a small, growable memory instead of a fixed 2 GiB.
-#[test]
-fn actor_memory_is_growable() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let out = std::env::temp_dir().join(format!("granite_heap_actor_{}", std::process::id()));
-    // Compiling the actor recurses deeply: 1 GiB, as `granite` itself uses.
-    let path = std::thread::Builder::new()
-        .stack_size(1 << 30)
-        .spawn(move || {
-            compiler::compile(
-                &root.join("wisp/actor/actor.wisp"),
-                &out,
-                compiler::EmitOptions::default(),
-            )
-        })
-        .unwrap()
-        .join()
-        .unwrap()
-        .unwrap()
-        .wasm;
-    let mut config = Config::new();
-    config.wasm_tail_call(true);
-    let engine = Engine::new(&config).unwrap();
-    let module = Module::from_file(&engine, &path).unwrap();
-    std::fs::remove_file(&path).unwrap();
-    let memory = module
-        .exports()
-        .find_map(|e| match e.ty() {
-            ExternType::Memory(m) if e.name() == "memory" => Some(m),
-            _ => None,
-        })
-        .expect("actor exports memory");
-    assert_eq!(memory.maximum(), None);
-    assert!(memory.minimum() <= 64, "{} initial pages", memory.minimum());
-    assert!(module.exports().any(|e| e.name() == "__granite_heap_stats"));
 }
 
 // ---- Stage 2: frees at obvious owners ----

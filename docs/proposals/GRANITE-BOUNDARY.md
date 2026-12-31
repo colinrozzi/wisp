@@ -29,7 +29,7 @@ The type checker and codegen were never used directly: only through `compile`.
 `wisp/compiler/` is a crate, `wisp-compiler`, in a workspace of its own, with a lock file of
 its own. It has the Wisp compiler (`read.rs`, `emit.rs`, `contract.rs`, `package.rs`), the
 interpreter's local host (`interpreter.rs`) and the tests of both. Nothing in Granite's crate,
-its tests or its build reads a file under `wisp/`, but for one test (below).
+its tests or its build reads a file under `wisp/`.
 
 ```
 granite  <-  wisp-compiler  <-  theater-repl
@@ -113,17 +113,13 @@ changes. A commit to Granite no longer releases `theater-repl`: moving Wisp to i
 
 ### Left to do before it
 
-Other PRs had these files open when this was written:
+One test still reaches across:
 
-- **`tests/heap.rs`, `actor_memory_is_growable`** compiles `wisp/actor/actor.wisp`. It is a test of
-  the actor, and moves to `wisp/compiler/tests/`.
 - **`wisp/actor/theater-repl/tests/typed_actor.rs`** runs `examples/theater-actor.wisp`, as
   `docs/TYPED-ACTOR.md` tells it, in the daemon's runtime. The example and the guide are
   Granite's. Granite needs its own way to run an actor on Theater, a test crate outside its
   workspace, so that the compiler doesn't depend on Theater. That matters more as Granite gets
   more example actors.
-- **`tests/call_lists.rs`** there still says `granite::compiler::compile`.
-- **`SExpr::Bytes`** in Granite was only ever made by Wisp's reader, and can go.
 
 ### Kept twice
 

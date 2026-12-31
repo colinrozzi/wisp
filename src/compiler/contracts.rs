@@ -315,7 +315,6 @@ fn show(e: &SExpr) -> String {
         SExpr::Int { value, .. } => value.to_string(),
         SExpr::Float { value, .. } => value.to_string(),
         SExpr::Str(s, _) => format!("{s:?}"),
-        SExpr::Bytes(b, _) => format!("{:?}", String::from_utf8_lossy(b)),
         SExpr::List(items, _) => {
             let items: Vec<String> = items.iter().map(show).collect();
             format!("({})", items.join(" "))

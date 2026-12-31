@@ -649,20 +649,9 @@ fn compile_on_this_stack(
 #[derive(Debug, Clone)]
 pub enum SExpr {
     Sym(String, Span),
-    Int {
-        value: i64,
-        ty: Type,
-        span: Span,
-    },
-    Float {
-        value: f64,
-        ty: Type,
-        span: Span,
-    },
+    Int { value: i64, ty: Type, span: Span },
+    Float { value: f64, ty: Type, span: Span },
     Str(String, Span), // String literal
-    /// A string whose bytes aren't UTF-8, as Wisp's reader gives for "\xff". Granite's
-    /// tokenizer never does.
-    Bytes(Vec<u8>, Span),
     List(Vec<SExpr>, Span),
     Quasiquote(Box<SExpr>, Span),
     Unquote(Box<SExpr>, Span),
@@ -681,7 +670,6 @@ impl SExpr {
             SExpr::Int { span, .. } => span,
             SExpr::Float { span, .. } => span,
             SExpr::Str(_, span) => span,
-            SExpr::Bytes(_, span) => span,
             SExpr::List(_, span) => span,
             SExpr::Quasiquote(_, span) => span,
             SExpr::Unquote(_, span) => span,

@@ -154,7 +154,7 @@ fn test_readme_table_calls_verbs_as_help_does() {
 fn test_there_is_no_tcp_accept() {
     assert!(dispatched().contains("tcp-listen"));
     assert!(!dispatched().contains("tcp-accept"));
-    let rpc = read("wisp/interpreter/rpc.wisp");
+    let rpc = read("../interpreter/rpc.wisp");
     assert!(rpc.contains("(import theater:simple/tcp listen "));
     assert!(!rpc.contains("(import theater:simple/tcp accept "));
 }

@@ -3,10 +3,7 @@
 use std::path::{Path, PathBuf};
 
 /// What still reaches across, each with why in the document's list for the split.
-const LEFT: &[&str] = &[
-    "actor/theater-repl/tests/call_lists.rs",
-    "actor/theater-repl/tests/typed_actor.rs",
-];
+const LEFT: &[&str] = &["actor/theater-repl/tests/typed_actor.rs"];
 
 /// Folders beside `wisp/`, and Granite's, that `wisp/` has none of: climbing two folders to
 /// one is climbing out, wherever a path starts.
