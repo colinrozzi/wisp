@@ -36,6 +36,12 @@ unless the input is:
   only recursive variants can reach;
 - a single argument may come bare or as a one-element tuple, as before.
 
+With the -1 it writes an error text to the out slots, as Pack's ABI asks of a
+call that fails (`$__cgrf_refuse`). Without one the host read the last call's
+result there, already freed, as the text, and freed it again (ticket
+t-27596c3cdfd0; tests/refused_input.rs). The text is static data, so there is
+nothing to free.
+
 Then **every read the decoder makes is checked** against the input
 (`checked_reads`): each load in an export's decode section calls a helper that
 refuses an address outside the input. That way a validator bug can't turn back

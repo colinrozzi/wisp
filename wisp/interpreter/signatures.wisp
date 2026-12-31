@@ -1,5 +1,5 @@
 ; What (help "NAME") says of a name: one line, its signature and the module that provides
-; it, in a form a program can read (the MCP server does: legacy-host's theater-repl-mcp):
+; it, in a form a program can read (the MCP server, theater-repl-mcp, does):
 ;
 ;   MODULE (NAME (ARG TYPE) [(ARG TYPE)] (ARG TYPE)...) -> RESULT
 ;   MODULE NAME : TYPE                                    for a name that isn't a function

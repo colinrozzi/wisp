@@ -413,7 +413,7 @@ fn imports(calls: Arc<Mutex<Vec<String>>>, files: Files) -> HostImports {
             host_fn(|_input| async move { Ok(Value::String("crypto not exercised".into())) }),
         );
     }
-    // granite-crypto, which legacy-host's build composes in (0305); not exercised here
+    // granite-crypto, which theater-repl's build composes in (0305); not exercised here
     for name in [
         "sha256",
         "hmac-sha1",

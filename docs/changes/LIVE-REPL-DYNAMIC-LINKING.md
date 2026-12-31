@@ -1,5 +1,9 @@
 # Live REPL via WASM dynamic linking
 
+> **`crates/` is gone** (removed 2026-12-31, ticket t-2b1b5e): it no longer built. What this
+> file says about it is history; the code is [in git at 05f62a6](https://github.com/colinrozzi/wisp/tree/05f62a6bb0401000d4bcc3828903711966f146b1/crates).
+> For a REPL now, see [wisp/actor](../../wisp/actor/README.md) or run `cargo run -p wisp-repl`.
+
 **Status**: M1 ✅ + M2 ✅ + M3 ✅ + M4 ✅ — live image complete
 **Started**: 2026-08-22
 **Related**: [WISP-REPL-ARCHITECTURE.md](WISP-REPL-ARCHITECTURE.md) (the current REPL),

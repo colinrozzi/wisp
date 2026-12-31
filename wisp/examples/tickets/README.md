@@ -64,7 +64,7 @@ in its `[keys]`:
 ```
 
 A page alone needs none of that: see the top of `pages.wisp`.
-`wisp/actor/legacy-host/tests/ticket_viewer.rs` runs the bundle over a stand-in for the core.
+`wisp/actor/theater-repl/tests/ticket_viewer.rs` runs the bundle over a stand-in for the core.
 
 ## Not here
 

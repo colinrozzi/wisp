@@ -117,5 +117,5 @@ An `err` from a handler is an answer to its caller, and the actor carries on. An
 `init` fails the spawn. A trap ends the actor for good
 ([PRINCIPLES.md](../PRINCIPLES.md#a-trapped-actor-never-runs-again)).
 
-[typed_actor.rs](../wisp/actor/legacy-host/tests/typed_actor.rs) runs all of this against the
+[typed_actor.rs](../wisp/actor/theater-repl/tests/typed_actor.rs) runs all of this against the
 Theater that `theater-repl` is built with.

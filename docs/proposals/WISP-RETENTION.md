@@ -495,7 +495,7 @@ come from `(memory-stats)`.
   (~63 KB) is the loaded code and tables.
 - **Memory does not grow either**: `heap-pages` stays at 19 (1.2 MiB) over
   10,000 requests, so freed blocks are reused rather than the frontier moving.
-- **Guard:** `wisp/actor/legacy-host/tests/web_heap.rs` serves 1,000 requests
+- **Guard:** `wisp/actor/theater-repl/tests/web_heap.rs` serves 1,000 requests
   (`WISP_WEB_REQUESTS=n` for more) to a copy of `web.wisp` and asserts under
   4 KB of growth and no new pages. With the RC-off actor
   (`WISP_ACTOR_WASM=...`) it fails at ~85 KB per request.

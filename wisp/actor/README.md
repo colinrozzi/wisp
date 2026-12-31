@@ -12,7 +12,7 @@ includes it with no embedded sources; a bundled package includes it with its
 own): it `(include …)`s the shared evaluator
 (`interpreter/evaluator.wisp`, which includes the codec `marshal.wisp` and the host
 bridge `rpc.wisp`) and declares the Theater ABI in Wisp. The stock compiler emits
-`actor.wasm`, which is generated and not in git: building `legacy-host` or running
+`actor.wasm`, which is generated and not in git: building `theater-repl` or running
 `build.sh` writes it.
 
 ## Install and run (zero to a live REPL)
@@ -307,7 +307,7 @@ A session whose actor predates cursors falls back to the old draining read. See
 **`inspect`** answers from the daemon, so a session that is busy or stuck in a
 long evaluation still reports, and `busy` names the guest call and how long it
 has run. The daemon keeps each actor's counts from a global chain subscription
-(`legacy-host/src/health.rs`): guest calls, messages in and out (the last 60 s,
+(`theater-repl/src/health.rs`): guest calls, messages in and out (the last 60 s,
 and totals), failed calls (an evaluation or trigger handler that answered
 `error: …`, or a trap) with the last error's first line, open timers,
 listeners and connections, and the sha256 of every `.wisp` file the session
@@ -322,7 +322,7 @@ reported closed, so it stays counted.
 Without an id, `inspect` lists every actor in the runtime, not only sessions.
 Each session's line has a `PARENT` column: the short id of the actor that
 spawned it (`-` for one the daemon spawned, `gone` once the parent has
-stopped), from the runtime's spawn notifications (`legacy-host/src/lineage.rs`;
+stopped), from the runtime's spawn notifications (`theater-repl/src/lineage.rs`;
 the runtime keeps no lineage itself). Actors that aren't wisp follow after a
 blank line, under `N other actor(s), not wisp`, with the same counts but no
 timers, sockets, files, heap or steps. `inspect ID` and `chain-tail ID` take
@@ -569,7 +569,7 @@ session itself: the session is busy for that long.
 **Where the computation runs.** `sha256`, `verify`, `hmac-sha1`, `hmac-sha256`,
 `scrypt-hash` and `scrypt-check` are [granite-crypto](https://github.com/colinrozzi/granite-crypto):
 the audited RustCrypto and dalek crates as a Pack component, which the build composes
-into the actor (`legacy-host/src/granite_crypto.rs`, pinned by `granite-crypto.toml`).
+into the actor (`theater-repl/src/granite_crypto.rs`, pinned by `granite-crypto.toml`).
 So they are internal calls, not host calls, and the actor's chain records none of
 their inputs (passwords, TOTP secrets). Only scrypt-hash's salt is a host call
 (`random-bytes`). Building the daemon, or `theater-repl bundle`, needs `wasm-merge`
@@ -747,7 +747,7 @@ the host's pinned Theater deps):
 # and into the binary), again whenever actor.wisp, interpreter/*.wisp or the
 # compiler change. First build pulls Theater from git (the commit in Cargo.lock) and is slow
 # (~minutes); later builds are fast.
-cd wisp/actor/legacy-host && cargo build
+cd wisp/actor/theater-repl && cargo build
 ./target/debug/theater-repl serve
 ```
 
@@ -756,9 +756,7 @@ time; `bash wisp/actor/build.sh` refreshes that file without rebuilding the host
 
 `.github/workflows/release.yml` publishes a release when all of main's CI passes
 (see [CONTRIBUTING.md](../../CONTRIBUTING.md)); `install.sh` pulls the latest
-release asset. (`cargo run -p
-test-runtime -- --repl` gives a pure-language REPL, but it traps the Theater host
-imports — use `theater-repl` above for the full surface.)
+release asset.
 
 ## It's a live image — build up behavior interactively
 
@@ -968,7 +966,7 @@ fate-shares instead (no callback — if the subject dies, you are stopped);
 route on `event-type` (e.g. `"terminated"`) in your handler. (A host-side
 `monitor-filtered` + the raw `data` payload are follow-ups.)
 
-⁸ The **chain recorder** is in the daemon (`legacy-host/src/chain.rs`, interface
+⁸ The **chain recorder** is in the daemon (`theater-repl/src/chain.rs`, interface
 `chain.pact`). Theater keeps only an actor's head hash and streams each event to
 subscribers; `(chain-watch id)` subscribes the daemon to actor `id`'s chain and
 keeps its newest 256 events, as hash, parent hash, event type and payload size.
@@ -1165,7 +1163,7 @@ The bridge (`interpreter/rpc.wisp`) is uniform, so adding a verb is small:
    `(i32.and (i32.ge_s n 3) (check (list-get args 2)))` (ticket 0050).
 3. One clause each in `host-builtin?` (`host-names.wisp`) and `apply-host-verb` (flat `cond`), the verb
    in `(help)` and in the table above (`tests/host_verb_docs.rs` checks the table).
-4. Register the interface's handler once in `legacy-host/src/lib.rs` (real Theater
+4. Register the interface's handler once in `theater-repl/src/lib.rs` (real Theater
    deployments enable handlers via the manifest instead), and stub it in
    `tests/interpreter_engine.rs` (the packr preflight has no wildcard trap).
 
@@ -1179,7 +1177,7 @@ Tuple-wrapped ones.
 against the node count, and nesting against a depth limit of 256 (nodes and type
 tags). A node may be used only once (Pack and `marshal` write trees). Bad bytes
 give `(err "unmarshal: …")`. See `decode-cgrf` in `interpreter/marshal.wisp` and
-`legacy-host/tests/bad_input.rs`.
+`theater-repl/tests/bad_input.rs`.
 
 ## The actor ABI and `wisp-source`
 
@@ -1203,11 +1201,11 @@ resolve-path: func(base: string, path: string) -> result<string, string>
 read-source:  func(path: string) -> result<string, string>
 ```
 
-Stock `theater spawn` doesn't provide it; the embedding host (here `legacy-host/`)
+Stock `theater spawn` doesn't provide it; the embedding host (here `theater-repl/`)
 registers it and builds the bundle from `sources.json`. Definitions persist in the
 session's Wasm heap until they are redefined or the actor stops. The heap is reference
 counted: a value is freed when nothing holds it any more, though wasm memory never
-shrinks. The Theater revision and Packr version are pinned in `legacy-host/Cargo.toml`.
+shrinks. The Theater revision and Packr version are pinned in `theater-repl/Cargo.toml`.
 
 | File | Purpose |
 | --- | --- |
@@ -1216,4 +1214,4 @@ shrinks. The Theater revision and Packr version are pinned in `legacy-host/Cargo
 | `manifest.toml` | Manifest; grants the `runtime` control capability |
 | `granite-crypto.wasm`, `granite-crypto.toml` | granite-crypto, composed into the actor (hashing, HMAC, verification, scrypt, VAPID's token), and its pinned release |
 | `source.pact` / `sources.json` | The `wisp-source` host interface + example bundle |
-| `legacy-host/` | The local Theater runtime + socket server that hosts the REPL |
+| `theater-repl/` | The local Theater runtime + socket server that hosts the REPL |
