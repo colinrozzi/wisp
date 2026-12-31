@@ -108,7 +108,6 @@ theater:simple/tcp (tcp-peer (connection string)) -> result<string string>
 theater:simple/tcp (tcp-is-tls (connection string)) -> result<bool string>
 theater:simple/tcp (tcp-peer-cert-sha256 (connection string)) -> result<string string>
 theater:simple/tcp (tcp-listen (address string)) -> result<string string>
-theater:simple/tcp (tcp-accept (listener string)) -> result<string string>
 theater:simple/tcp (tcp-activate (connection string)) -> result<unit string>
 theater:simple/tcp (tcp-set-active (connection string) (mode string)) -> result<unit string>
 theater:simple/tcp (tcp-transfer (connection string) (actor string)) -> result<unit string>

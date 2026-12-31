@@ -248,6 +248,23 @@ These parts were decided in building it (ticket t-75562378f186):
 - **The interpreter's own code says which names are builtins** (`unknown-name` in
   `wisp/interpreter/read-module.wisp`), so the compiler has no list to fall behind.
 
+## A bare tuple is always the arguments
+
+A call between packages sends its arguments as a tuple. An only argument may come without that
+tuple around it, except when it is itself a tuple: that one is always sent inside the argument
+tuple, and an export refuses it bare.
+
+**Why:** a function of one `tuple<string s32>` read the argument tuple as its pair. So it refused
+the call its signature describes, `(call core "m.pair" (list "a" 1))`, and took one with two
+arguments, `(call core "m.pair" "a" 1)`. Taking both forms where the shapes differ would have
+kept the second call, and `tuple<s32>` would still have been a guess.
+
+**So:** what a caller sends follows from the signature alone. The rule is one function,
+`bare_param` (`src/compiler/cgrf_validate.rs`), that exports and imports both use.
+
+*The wrapper made unambiguous, and the second call refused: the brief of ticket t-64f9d6. That
+imports send the wrapper too, and the reasoning: decided in building it.*
+
 ## The self-hosted compiler is frozen
 
 The Granite compiler written in Granite is a demonstration that bootstrapping works. It is

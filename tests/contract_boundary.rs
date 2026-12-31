@@ -269,13 +269,24 @@ fn sample(label: &str) -> Value {
     samples().into_iter().find(|(l, _)| *l == label).unwrap().1
 }
 
+/// `v` as the input to an export taking `accepts`. An only parameter that is a tuple
+/// comes in the argument tuple; any other may come bare, and "mix" is one itself.
+fn argument(accepts: &str, v: Value) -> Value {
+    if accepts == "tuple" {
+        Value::Tuple(vec![v])
+    } else {
+        v
+    }
+}
+
 // A value of the declared type decodes as itself; every other sample is
 // refused with the error status: never decoded as something else, never a trap.
 #[test]
 fn test_exports_refuse_values_of_other_types() {
     for (name, accepts) in exports() {
         for (label, v) in samples() {
-            let got = call_raw(name, &pack::encode(&v).unwrap());
+            let input = argument(accepts, v.clone());
+            let got = call_raw(name, &pack::encode(&input).unwrap());
             if label == accepts {
                 match got {
                     Outcome::Ok(out) => assert_eq!(out, echoed(name, &v), "{name} <- {label}"),
@@ -296,8 +307,8 @@ fn test_exports_refuse_values_of_other_types() {
 #[test]
 fn test_exports_take_a_wrapped_argument() {
     for (name, accepts) in exports() {
-        if accepts == "tuple" || accepts == "mix" {
-            continue; // a declared tuple is the value itself
+        if accepts == "mix" {
+            continue; // several parameters: the argument tuple itself
         }
         let v = sample(accepts);
         let wrapped = Value::Tuple(vec![v.clone()]);
@@ -308,11 +319,28 @@ fn test_exports_take_a_wrapped_argument() {
     }
 }
 
+// A tuple is never read as the argument tuple: bare, its items are two arguments, and
+// the export takes one (t-64f9d6).
+#[test]
+fn test_an_only_tuple_parameter_is_one_argument() {
+    for items in [
+        vec![Value::S32(1), Value::String("a".into())],
+        vec![Value::S32(1)],
+        vec![],
+        vec![sample("tuple"), sample("tuple")],
+        vec![Value::Tuple(vec![sample("tuple")])],
+    ] {
+        let input = Value::Tuple(items);
+        let got = call_raw("tuple-id", &pack::encode(&input).unwrap());
+        assert!(matches!(got, Outcome::Status(-1)), "{input:?}: {got:?}");
+    }
+}
+
 // Malformed buffers: refused before any read, for every export.
 #[test]
 fn test_exports_refuse_malformed_input() {
     for (name, accepts) in exports() {
-        let good = pack::encode(&sample(accepts)).unwrap();
+        let good = pack::encode(&argument(accepts, sample(accepts))).unwrap();
         let mut cases: Vec<(String, Vec<u8>)> = vec![
             ("empty".into(), vec![]),
             ("garbage".into(), vec![0xff; 64]),
@@ -453,10 +481,12 @@ fn test_exports_take_any_node_order() {
     let s32 = (0x02, 7i32.to_le_bytes().to_vec());
     let string = (0x06, [u32s(&[1]), b"a".to_vec()].concat());
     let want = sample("tuple");
-    // root first: tuple, s32, string
-    let first = cgrf(0, &[tuple(1, 2), s32.clone(), string.clone()]);
-    // root in the middle: s32, tuple, string
-    let middle = cgrf(1, &[s32.clone(), tuple(0, 2), string.clone()]);
+    // the argument tuple, holding the tuple
+    let args = |i: u32| (0x0B, u32s(&[1, i]));
+    // root first: args, tuple, s32, string
+    let first = cgrf(0, &[args(1), tuple(2, 3), s32.clone(), string.clone()]);
+    // root in the middle: s32, args, tuple, string
+    let middle = cgrf(1, &[s32.clone(), args(2), tuple(0, 3), string.clone()]);
     for bytes in [first, middle] {
         match call_raw("tuple-id", &bytes) {
             Outcome::Ok(out) => assert_eq!(
@@ -468,7 +498,7 @@ fn test_exports_take_any_node_order() {
         }
     }
     // but every node must be reached once: a stray extra node is refused
-    let stray = cgrf(0, &[tuple(1, 2), s32.clone(), string.clone(), s32]);
+    let stray = cgrf(0, &[args(1), tuple(2, 3), s32.clone(), string.clone(), s32]);
     assert!(matches!(call_raw("tuple-id", &stray), Outcome::Status(-1)));
 }
 
@@ -872,7 +902,7 @@ fn test_fuzz_exports_against_pack_decoder() {
     for (name, accepts) in exports() {
         let mut rng = Rng(seed ^ name.len() as u64 ^ (name.as_bytes()[0] as u64) << 32);
         for case in 0..cases {
-            let good = pack::encode(&random_value(&mut rng, accepts)).unwrap();
+            let good = pack::encode(&argument(accepts, random_value(&mut rng, accepts))).unwrap();
             let other_label = labels[rng.below(labels.len())];
             let other = pack::encode(&random_value(&mut rng, other_label)).unwrap();
             let input = if case % 4 == 0 {
@@ -889,9 +919,7 @@ fn test_fuzz_exports_against_pack_decoder() {
                     // for hundreds of GB (and abort where memory isn't overcommitted).
                     // An accepted input has passed the validator, so its counts fit.
                     let pack_reads = pack::decode(&input).ok().map(|v| match v {
-                        Value::Tuple(mut items) if items.len() == 1 && accepts != "tuple" => {
-                            items.remove(0)
-                        }
+                        Value::Tuple(mut items) if items.len() == 1 => items.remove(0),
                         v => v,
                     });
                     let v = pack_reads

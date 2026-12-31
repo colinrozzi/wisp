@@ -291,7 +291,6 @@ fn imports(calls: Arc<Mutex<Vec<String>>>, files: Files) -> HostImports {
     for name in [
         "connect",
         "listen",
-        "accept",
         "activate",
         "set-active",
         "transfer",

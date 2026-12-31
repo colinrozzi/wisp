@@ -35,6 +35,8 @@
   (fn pairs ((pairs list<tuple<string s32>>)) s32 (list-len pairs)))
 (export "test:lists/core.pair"
   (fn pair ((name string) (pair tuple<string s32>)) string "a pair"))
+(export "test:lists/core.only-pair"
+  (fn only-pair ((pair tuple<string s32>)) tuple<string s32> pair))
 (export "test:lists/core.maybe"
   (fn maybe ((names option<list<string>>)) string
     (match names ((some xs) (joined xs 0 "")) ((none) "none"))))
