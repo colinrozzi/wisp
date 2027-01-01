@@ -45,76 +45,10 @@ pub(crate) struct WispModule {
 /// `(require SET "path")`: the file, and what it brings in from it.
 #[derive(Debug, Clone)]
 pub(crate) struct Require {
-    pub path: PathBuf,
-    pub set: ImportSet,
-}
-
-/// What a require names (wisp/interpreter/modules.wisp, "What a require brings in").
-#[derive(Debug, Clone)]
-pub(crate) enum ImportSet {
-    /// `NAME`: everything the module provides
-    All,
-    /// `(only-in SET name ...)`
-    Only(Box<ImportSet>, Vec<String>),
-    /// `(prefix-in PREFIX SET)`
-    Prefix(String, Box<ImportSet>),
-}
-
-impl ImportSet {
-    fn parse(spec: &Form) -> Result<ImportSet, String> {
-        if sym(spec).is_some() {
-            return Ok(ImportSet::All);
-        }
-        let v = items(spec).unwrap_or(&[]);
-        match (v.first().and_then(sym), v) {
-            (Some("only-in"), [_, set, names @ ..]) => {
-                let names = names
-                    .iter()
-                    .map(|n| sym(n).map(String::from))
-                    .collect::<Option<Vec<_>>>()
-                    .ok_or("only-in expects symbols after the module")?;
-                Ok(ImportSet::Only(Box::new(Self::parse(set)?), names))
-            }
-            (Some("only-in"), _) => Err("only-in expects (only-in MODULE name ...)".into()),
-            (Some("prefix-in"), [_, prefix, set]) => {
-                let prefix = sym(prefix).ok_or("prefix-in expects a symbol prefix")?;
-                Ok(ImportSet::Prefix(
-                    prefix.to_string(),
-                    Box::new(Self::parse(set)?),
-                ))
-            }
-            (Some("prefix-in"), _) => Err("prefix-in expects (prefix-in PREFIX MODULE)".into()),
-            _ => Err(
-                "require expects a module name, (only-in MODULE name ...) or (prefix-in PREFIX MODULE)"
-                    .into(),
-            ),
-        }
-    }
-
-    /// The names it brings in from `module`, which provides `provides`: each as the requirer
-    /// sees it, then as the module provides it.
-    fn names(&self, module: &str, provides: &[String]) -> Result<Vec<(String, String)>, String> {
-        match self {
-            ImportSet::All => Ok(provides.iter().map(|p| (p.clone(), p.clone())).collect()),
-            ImportSet::Only(set, only) => {
-                let names = set.names(module, provides)?;
-                only.iter()
-                    .map(|n| {
-                        names
-                            .iter()
-                            .find(|(local, _)| local == n)
-                            .cloned()
-                            .ok_or_else(|| format!("only-in: module {module} does not provide {n}"))
-                    })
-                    .collect()
-            }
-            ImportSet::Prefix(prefix, set) => Ok(set
-                .names(module, provides)?
-                .into_iter()
-                .map(|(local, p)| (format!("{prefix}{local}"), p))
-                .collect()),
-        }
-    }
+    /// Index in the dependency-first module graph.
+    module: usize,
+    /// The import expression, interpreted by the shared frontend at link time.
+    pub spec: String,
 }
 
 impl WispModule {
@@ -280,10 +214,11 @@ fn let_bindings(e: &Form) -> Option<Vec<&[Form]>> {
 
 /// Parse a module file: exactly one `(module NAME form ...)`. `runtime` is runtime.wisp,
 /// which has the reader beside it.
-pub(crate) fn read_module(
+fn read_module(
     path: &Path,
     roots: &[PathBuf],
     runtime: &Path,
+    mut load: impl FnMut(&Path) -> Result<usize, String>,
 ) -> Result<WispModule, String> {
     let forms = read_forms(path, runtime)?;
     let mut macros = Vec::new();
@@ -350,8 +285,11 @@ pub(crate) fn read_module(
                     }
                 };
                 m.requires.push(Require {
-                    path: resolve(path, &rel, roots)?,
-                    set: ImportSet::parse(&f[1]).map_err(|e| format!("{}: {e}", m.name))?,
+                    module: load(&resolve(path, &rel, roots)?)?,
+                    spec: match &f[1] {
+                        Form::Str(spec) => spec.clone(),
+                        _ => return Err(format!("{}: expected a checked import set", m.name)),
+                    },
                 });
             }
             Some("define") => {
@@ -416,25 +354,21 @@ pub(crate) type VisibleRecord = (String, String, Fields);
 
 /// The records `entry`'s contracts may name: its own, and each record a module it
 /// requires provides, with the module that declares it (contract::Records).
-pub(crate) fn visible_records(
-    entry: &WispModule,
-    roots: &[PathBuf],
-    runtime: &Path,
-) -> Result<Vec<VisibleRecord>, String> {
+pub(crate) fn visible_records(entry: &WispModule, modules: &[WispModule]) -> Vec<VisibleRecord> {
     let mut out: Vec<VisibleRecord> = entry
         .records
         .iter()
         .map(|(n, f)| (entry.name.clone(), n.clone(), f.clone()))
         .collect();
     for r in &entry.requires {
-        let dep = read_module(&r.path, roots, runtime)?;
+        let dep = &modules[r.module];
         for (n, f) in dep.records.iter().filter(|(n, _)| dep.provides.contains(n)) {
             if !out.iter().any(|(_, m, _)| m == n) {
                 out.push((dep.name.clone(), n.clone(), f.clone()));
             }
         }
     }
-    Ok(out)
+    out
 }
 
 /// A required path: "./x.wisp" beside the requiring file, otherwise under one of the
@@ -459,27 +393,55 @@ pub(crate) fn load_modules(
     roots: &[PathBuf],
     runtime: &Path,
 ) -> Result<Vec<WispModule>, String> {
-    fn visit(
-        p: &Path,
-        roots: &[PathBuf],
-        runtime: &Path,
-        seen: &mut BTreeSet<PathBuf>,
-        out: &mut Vec<WispModule>,
-    ) -> Result<(), String> {
-        let key = std::fs::canonicalize(p).map_err(|e| format!("{}: {e}", p.display()))?;
-        if !seen.insert(key) {
-            return Ok(());
-        }
-        let m = read_module(p, roots, runtime)?;
-        for r in m.requires.clone() {
-            visit(&r.path, roots, runtime, seen, out)?;
-        }
-        out.push(m);
-        Ok(())
+    #[derive(Default)]
+    struct Graph {
+        active: Vec<PathBuf>,
+        loaded: BTreeMap<PathBuf, usize>,
+        modules: Vec<WispModule>,
     }
-    let mut out = Vec::new();
-    visit(entry, roots, runtime, &mut BTreeSet::new(), &mut out)?;
-    Ok(out)
+    impl Graph {
+        fn visit(
+            &mut self,
+            path: &Path,
+            roots: &[PathBuf],
+            runtime: &Path,
+        ) -> Result<usize, String> {
+            let key =
+                std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if let Some(index) = self.loaded.get(&key) {
+                return Ok(*index);
+            }
+            if let Some(start) = self.active.iter().position(|p| p == &key) {
+                let cycle = self.active[start..]
+                    .iter()
+                    .chain([&key])
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(" -> ");
+                return Err(format!("module dependency cycle: {cycle}"));
+            }
+            self.active.push(key.clone());
+            let m = read_module(path, roots, runtime, |dependency| {
+                self.visit(dependency, roots, runtime)
+            })?;
+            self.active.pop();
+            if let Some(prior) = self.modules.iter().find(|other| other.name == m.name) {
+                return Err(format!(
+                    "module {} defined in both {} and {}",
+                    m.name,
+                    prior.path.display(),
+                    path.display()
+                ));
+            }
+            let index = self.modules.len();
+            self.loaded.insert(key, index);
+            self.modules.push(m);
+            Ok(index)
+        }
+    }
+    let mut graph = Graph::default();
+    graph.visit(entry, roots, runtime)?;
+    Ok(graph.modules)
 }
 
 /// A Wisp name as part of a Granite identifier.
@@ -1454,7 +1416,7 @@ impl Emitter {
 /// step budget, every module's functions, and the closure dispatcher. Exports are added by
 /// the caller (contract-out's, or a test's).
 pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Result<String, String> {
-    emit_wisp_shared(entry, roots, runtime, &[])
+    emit_wisp_shared(&load_modules(entry, roots, runtime)?, runtime, &[])
 }
 
 /// [`emit_wisp`], with the modules in `shared` (modules the entry requires, which the bundle
@@ -1463,12 +1425,11 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
 /// module; lux, ivo). Each must provide only contracted functions and its records: a value
 /// would cross the contract as a copy, and its state would be doubled again.
 pub(crate) fn emit_wisp_shared(
-    entry: &Path,
-    roots: &[PathBuf],
+    modules: &[WispModule],
     runtime: &Path,
     shared: &[String],
 ) -> Result<String, String> {
-    let modules = load_modules(entry, roots, runtime)?;
+    let entry = &modules.last().ok_or("empty module graph")?.path;
     let mut em = Emitter {
         globals: BTreeMap::new(),
         imports: BTreeMap::new(),
@@ -1485,7 +1446,7 @@ pub(crate) fn emit_wisp_shared(
     };
     // every module's top-level names first, so order of defines doesn't matter
     let mut by_path: Vec<(String, Vec<String>, BTreeMap<String, Global>)> = vec![];
-    for m in &modules {
+    for m in modules {
         let mut g = BTreeMap::new();
         for (name, value) in &m.defines {
             let granite = format!("w--{}--{}", mangle(&m.name), mangle(name));
@@ -1544,19 +1505,22 @@ pub(crate) fn emit_wisp_shared(
     // what each module provides: a name of its own or one it requires, and with a record's
     // constructor its accessors (the interpreter's provide-accessors)
     let mut provided: BTreeMap<String, BTreeMap<String, Global>> = BTreeMap::new();
-    for m in &modules {
+    for m in modules {
         let mut seen: BTreeMap<String, Global> = BTreeMap::new();
         let mut from: BTreeMap<String, (String, String)> = BTreeMap::new();
         let types = type_scope.entry(m.name.clone()).or_default();
         for r in &m.requires {
-            let dep = read_module(&r.path, roots, runtime)?;
+            let dep = &modules[r.module];
             let provides = provided
                 .get(&dep.name)
                 .ok_or_else(|| format!("module dependency cycle: {}", dep.name))?;
-            let names = r
-                .set
-                .names(&dep.name, &provides.keys().cloned().collect::<Vec<_>>())
-                .map_err(|e| format!("{}: {e}", m.name))?;
+            let names = crate::read::resolve_imports(
+                runtime,
+                &r.spec,
+                &dep.name,
+                &provides.keys().cloned().collect::<Vec<_>>(),
+            )
+            .map_err(|e| format!("{}: {e}", m.name))?;
             for (local, p) in names {
                 let provide = (dep.name.clone(), p.clone());
                 if let Some(prior) = from.insert(local.clone(), provide.clone())
@@ -1595,7 +1559,7 @@ pub(crate) fn emit_wisp_shared(
         provided.insert(m.name.clone(), out);
         em.imports.insert(m.name.clone(), seen);
     }
-    for m in &modules {
+    for m in modules {
         let own = m
             .records
             .iter()
@@ -1613,7 +1577,7 @@ pub(crate) fn emit_wisp_shared(
     }
     // an adapter per top-level function, so it can be passed as a value
     let mut adapters = vec![];
-    for m in &modules {
+    for m in modules {
         let names: Vec<(String, Global)> = em.globals[&m.name].clone().into_iter().collect();
         for (name, g) in names {
             if let Global::Fn { granite, arity, .. } = g {
@@ -1635,7 +1599,7 @@ pub(crate) fn emit_wisp_shared(
         }
     }
     // imports were copied before the adapter ids were set: refresh them
-    for m in &modules {
+    for m in modules {
         let mut seen = em.imports[&m.name].clone();
         for (_, v) in seen.iter_mut() {
             if let Global::Fn { granite, .. } = v.clone() {
@@ -1663,7 +1627,7 @@ pub(crate) fn emit_wisp_shared(
     );
     // every value define, in module and source order (each module's start, wisp-init--<m>)
     let mut value_defines: Vec<(String, String)> = Vec::new();
-    for m in &modules {
+    for m in modules {
         for (rname, fields) in &m.records {
             let id = record_id_fn(&m.name, rname);
             let mut schema = Vec::new();
@@ -1681,7 +1645,7 @@ pub(crate) fn emit_wisp_shared(
             ));
         }
     }
-    for m in &modules {
+    for m in modules {
         em.module = m.name.clone();
         for (name, value) in &m.defines {
             let g = em.globals[&m.name][name].clone();
@@ -1744,8 +1708,7 @@ pub(crate) fn emit_wisp_shared(
     out.push_str(
         "; a define's failure, as the package's: the module it is in, and why\n(fn wisp-load-failed ((prefix string) (v value)) value\n  (value-case v ((failure why) (failure (string-append prefix why))) (else v)))\n\n",
     );
-    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    for m in &modules {
+    for m in modules {
         let mut init = String::from("(nil)");
         for (g, _) in value_defines
             .iter()
@@ -1762,12 +1725,11 @@ pub(crate) fn emit_wisp_shared(
             );
         }
         for r in m.requires.iter().rev() {
-            if let Some(d) = modules.iter().find(|d| canon(&d.path) == canon(&r.path)) {
-                let id = contract::module_ident(&d.name);
-                init = format!(
-                    "(let (r-{id} (wisp-init--{id}))\n        (if (failed? r-{id}) r-{id}\n          {init}))"
-                );
-            }
+            let d = &modules[r.module];
+            let id = contract::module_ident(&d.name);
+            init = format!(
+                "(let (r-{id} (wisp-init--{id}))\n        (if (failed? r-{id}) r-{id}\n          {init}))"
+            );
         }
         let id = contract::module_ident(&m.name);
         out.push_str(&format!(
@@ -1841,7 +1803,7 @@ pub(crate) fn emit_wisp_shared(
             contract::steps_export_shared(&entry_module.name)
         });
         out.push_str(&contract::start_export(&entry_module.name));
-        let visible = visible_records(entry_module, roots, runtime)?;
+        let visible = visible_records(entry_module, modules);
         for line in
             contract::records_decl(&entry_module.name, &visible, &entry_module.contracts)?.lines()
         {
@@ -1914,6 +1876,32 @@ pub(crate) fn emit_wisp_shared(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_loaded_graph_owns_its_modules_and_reports_cycles() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let runtime = root.join("../interpreter/runtime.wisp");
+        let dir = root
+            .join("target/graph-tests")
+            .join(std::process::id().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.wisp");
+        let b = dir.join("b.wisp");
+        std::fs::write(&a, r#"(module a (require b "./b.wisp") (define (f) (g)))"#).unwrap();
+        std::fs::write(&b, r#"(module b (require a "./a.wisp"))"#).unwrap();
+        let error = load_modules(&a, &[], &runtime).unwrap_err();
+        assert!(error.starts_with("module dependency cycle:"), "{error}");
+        assert!(
+            error.contains("a.wisp ->") && error.contains("b.wisp ->") && error.ends_with("a.wisp"),
+            "{error}"
+        );
+        std::fs::write(&b, "(module b (provide g) (define (g) 42))").unwrap();
+        let modules = load_modules(&a, &[], &runtime).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(modules.len(), 2);
+        let source = emit_wisp_shared(&modules, &runtime, &[]).unwrap();
+        assert!(source.contains("w--b--g"));
+    }
 
     /// A failed evaluation releases what it opened (rpc.wisp's finish-evaluation), which it
     /// knows from track-verb. A package's host calls don't pass through that, so a compiled

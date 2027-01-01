@@ -1013,6 +1013,14 @@ fn bad_import_sets_are_refused_compiled() {
     }
     for (requires, error) in [
         (
+            r#"(require (only-in (prefix-in a/ one) size) "./one.wisp")"#,
+            "bad: only-in: module one does not provide size",
+        ),
+        (
+            r#"(require (only-in one 42) "./missing.wisp")"#,
+            "bad: only-in expects symbols after the module",
+        ),
+        (
             "(require one \"./one.wisp\") (require two \"./two.wisp\")",
             "bad: conflicting import: size from one and two",
         ),

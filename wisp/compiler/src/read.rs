@@ -86,6 +86,49 @@ pub(crate) fn read_forms(path: &Path, runtime: &Path) -> std::result::Result<Vec
     }
 }
 
+/// Project the shared frontend's imported records to the two names the
+/// emitter needs. Session-only macro imports cannot cross this boundary yet.
+pub(crate) fn resolve_imports(
+    runtime: &Path,
+    spec: &str,
+    provider: &str,
+    exports: &[String],
+) -> Result<Vec<(String, String)>> {
+    use PackValue::{List, Record, String as Text};
+    let reader = reader(&runtime.with_file_name("read-module.wisp"))?;
+    let answer = reader.resolve_imports(spec, provider, exports)?;
+    let PackValue::Result { value, .. } = answer else {
+        return Err(unexpected(&answer));
+    };
+    let items = match value {
+        Ok(list) => match *list {
+            List { items, .. } => items,
+            other => return Err(unexpected(&other)),
+        },
+        Err(error) => match *error {
+            Text(message) => bail!("{message}"),
+            other => return Err(unexpected(&other)),
+        },
+    };
+    items
+        .into_iter()
+        .map(|item| {
+            if let Record { fields, .. } = &item
+                && let [
+                    (_, Text(local)),
+                    (_, Text(source)),
+                    (_, Text(export)),
+                    (_, PackValue::S32(0)),
+                ] = fields.as_slice()
+                && source == provider
+            {
+                return Ok((local.clone(), export.clone()));
+            }
+            Err(unexpected(&item))
+        })
+        .collect()
+}
+
 /// Refuse `name`, which no module defines, unless it is one of the runtime's own functions:
 /// the session's own answer, from the code it looks names up with (`runtime` as in
 /// [`read_forms`]).
@@ -196,6 +239,9 @@ fn read_error(value: PackValue, text: &str, file: &str) -> Result<String> {
     else {
         return Err(unexpected(&value));
     };
+    if *line == 0 {
+        return Ok(message.clone());
+    }
     let place = format!("line {line}, column {column}: ");
     let message = message.strip_prefix(&place).unwrap_or(message);
     let (line, column) = (*line as usize, *column as usize);

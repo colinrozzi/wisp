@@ -7,6 +7,7 @@
 (include "host-names.wisp")
 (include "hints.wisp")
 (include "program-ir.wisp")
+(include "imports.wisp")
 (include "macros.wisp")
 (include "syntax-rules.wisp")
 (include "syntax-case.wisp")
@@ -78,14 +79,28 @@
   (if (i32.ge_s index (string-len s)) out
     (text-bytes s (i32.add index 1) (list-push out (u8 (string-ref s index))))))
 
+; Check before the host follows a path. Only lists and symbols survive
+; validation, so their readable spelling is a lossless import expression.
+(fn compile-require ((v value)) value
+  (let (xs (items-of v))
+    (if (i32.lt_s (list-len xs) 2) v
+      (let (spec (list-get xs 1))
+        (let (source (import-set-module spec))
+          (if (failed? source) source
+            (sequence (copy-list xs 2 (ir-prefix (list-get xs 0) (text (show spec)))))))))))
+
+(fn compile-item ((item value)) value
+  (if (macro-declaration? (form-head item)) item
+    (let (expanded (lower-form item))
+      (if (string=? (form-head expanded) "require") (compile-require expanded) expanded))))
+
 (fn compile-body ((body (list value)) (i s32) (out (list value))) value
   (if (i32.ge_s i (list-len body)) (sequence out)
-    (let (item (list-get body i))
-     (let (expanded (if (macro-declaration? (form-head item)) item (lower-form item)))
+    (let (expanded (compile-item (list-get body i)))
       (if (failed? expanded) expanded
         (begin
           (remember-private expanded)
-          (compile-body body (i32.add i 1) (list-push out expanded))))))))
+          (compile-body body (i32.add i 1) (list-push out expanded)))))))
 
 ; Granite runtime declarations are also read through this package. Only a
 ; Wisp module enters expansion and lexical resolution.
@@ -107,11 +122,18 @@
                 (let (result (compile-body xs 2 (ir-prefix (list-get xs 0) (list-get xs 1))))
                   (if (failed? result) result (sequence (list-push (list-new value) result))))))))))))
 
+; A reader failure carries a real source location. Expansion and link
+; errors identify their module until the frontend has expansion spans.
 (export (fn read-source ((source string)) (result (list form) unreadable)
-  (let (forms (compile-source (read-forms source 0 (list-new value))))
-    (value-case forms
+  (let (parsed (read-forms source 0 (list-new value)))
+    (value-case parsed
       ((failure message) (err (list form) unreadable (unreadable (global.get $failure-line) (global.get $failure-column) message)))
-      (else (ok (list form) unreadable (to-forms (items-of forms) 0 (list-new form))))))))
+      (else
+        (let (forms (compile-source parsed))
+          (value-case forms
+            ((failure problem) (err (list form) unreadable
+              (unreadable 0 0 (string-append (global.get $current-module) (string-append ": " problem)))))
+            (else (ok (list form) unreadable (to-forms (items-of forms) 0 (list-new form)))))))))))
 
 ; Why compiled code can't use NAME, which no module defines: "" if it is one of the
 ; runtime's own functions, and otherwise the session's error for a name it doesn't have.
@@ -126,3 +148,17 @@
 ; has no evaluator here and must never execute a module's initialization.
 (fn eval ((expr value) (env (list binding)) (depth s32) (top s32)) value
   (failure "runtime evaluation is unavailable during compilation"))
+
+; Link a require against the complete provider interface, including any
+; re-exports and record accessors. The host resolves the file path.
+(export (fn resolve-imports ((source string) (provider string) (names (list string))) (result (list imported) string)
+  (let (parsed (read-forms source 0 (list-new value)))
+    (if (i32.ne (list-len (items-of parsed)) 1)
+      (err (list imported) string "require expects one import set")
+      (let (spec (list-get (items-of parsed) 0))
+        (let (checked (import-set-module spec))
+          (if (failed? checked) (err (list imported) string (failure-message checked))
+            (let (set (import-set-of spec provider names (list-new binding)))
+              (if (string-len (import-set.missing set))
+                (err (list imported) string (failure-message (missing-import provider (import-set.missing set))))
+                (ok (list imported) string (import-set.names set)))))))))))
