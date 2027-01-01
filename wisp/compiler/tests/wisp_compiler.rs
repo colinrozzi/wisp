@@ -1102,8 +1102,7 @@ fn private_macros_expand_but_exports_require_module_linking() {
             &[root.join("..")],
             &root.join("../interpreter/runtime.wisp"),
         )
-        .err()
-        .expect("invalid module")
+        .expect_err("invalid module")
         .to_string();
         assert!(err.contains(expected), "{err}");
     }
@@ -1980,8 +1979,7 @@ fn macro_introduced_definitions_are_private() {
     };
     assert!(
         emit("")
-            .err()
-            .expect("hidden must be unbound")
+            .expect_err("hidden must be unbound")
             .to_string()
             .contains("hidden")
     );
