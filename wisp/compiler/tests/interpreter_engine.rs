@@ -1178,9 +1178,19 @@ async fn reload_declarations_session(first: &mut WasmtimeInstance, files: &Files
     assert_eq!(evaluate(first, "(match p ((pt a b) (+ a b)))").await, "4");
     assert_eq!(evaluate(first, "(hits)").await, "2");
 
-    // Failed reloads restore everything: a duplicate in one file, a name another
-    // module declared, and a changed trait that another module has an instance of.
-    evaluate(first, "(module mine (record thing (n s32)))").await;
+    // Reloading a private record leaves another module's namesake alone.
+    assert_eq!(
+        evaluate(first, "(module mine (provide read-mine) (record thing (n s32)) (define saved (thing 9)) (define (read-mine) (thing.n saved))) (require mine)").await,
+        "()"
+    );
+    set(&format!("{v3}\n  (record thing (other s32))"));
+    assert_eq!(evaluate(first, "(reload shapes)").await, "()");
+    assert_eq!(evaluate(first, "(read-mine)").await, "9");
+    set(&v3);
+    assert_eq!(evaluate(first, "(reload shapes)").await, "()");
+    assert_eq!(evaluate(first, "(read-mine)").await, "9");
+
+    // Failed reloads restore duplicate declarations and changed traits.
     evaluate(
         first,
         "(module inst (instance (Sized string) (fn size ((x string)) s32 1)))",
@@ -1192,7 +1202,7 @@ async fn reload_declarations_session(first: &mut WasmtimeInstance, files: &Files
             "invalid or already defined type name",
         ),
         (
-            format!("{v3}\n  (record thing (n s32))"),
+            format!("{v3}\n  (record thing (n s32))\n  (record thing (m s32))"),
             "invalid or already defined type name",
         ),
         (

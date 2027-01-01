@@ -13,7 +13,6 @@
 (include "syntax-case.wisp")
 
 ; Each build has an isolated module graph and no actor or host effects.
-(global $current-module string mut 0)
 (include "compiler-macros.wisp")
 (fn failure-in ((form value) (v value)) value v)
 
@@ -102,13 +101,21 @@
         (if (string=? (form-head expanded) "require")
           (failure "require must be a source directive") expanded)))))
 
+; Lowering already expanded these children in order. Never expand them twice.
+(fn collect-expanded ((v value) (out (list value))) (list value)
+  (if (string=? (form-head v) "begin")
+    (collect-children (items-of v) 1 out)
+    (begin (remember-private v) (list-push out v))))
+
+(fn collect-children ((xs (list value)) (i s32) (out (list value))) (list value)
+  (if (i32.ge_s i (list-len xs)) out
+    (collect-children xs (i32.add i 1) (collect-expanded (list-get xs i) out))))
+
 (fn compile-body ((body (list value)) (i s32) (out (list value))) value
   (if (i32.ge_s i (list-len body)) (sequence out)
     (let (expanded (compile-item (list-get body i)))
       (if (failed? expanded) expanded
-        (begin
-          (remember-private expanded)
-          (compile-body body (i32.add i 1) (list-push out expanded)))))))
+        (compile-body body (i32.add i 1) (collect-expanded expanded out))))))
 
 (fn compile-module ((forms value) (scan s32)) value
   (if (i32.ne (list-len (items-of forms)) 1) (if scan (nil) forms)

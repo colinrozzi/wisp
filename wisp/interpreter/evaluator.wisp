@@ -25,7 +25,6 @@
 (include "signatures.wisp")
 
 (global $started s32 mut 0)
-(global $bindings (list binding) mut 0)
 (global $steps s32 mut 0)
 ; The limit the running evaluation or handler call obeys, and the one (step-limit N)
 ; sets. start-steps copies one to the other, so a runaway loop cannot raise its own.

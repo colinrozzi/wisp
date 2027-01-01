@@ -804,7 +804,7 @@
       (let (id (list-len (global.get $types)))
         (let (schema (build-schema names values 0 (list-new value)))
           (begin
-            (global.set $types (list-push (global.get $types) (named-type name id 0 schema)))
+            (global.set $types (list-push (global.get $types) (named-type name "" id 0 schema)))
             id))))))
 ; An unsigned number arrives as an s32 (unmarshal-node). In a record whose declaration says
 ; the field is a u32 or a u16, it is one.
