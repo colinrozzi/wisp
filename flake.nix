@@ -8,11 +8,12 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    crane.follows = "theater/crane";
     # Current upstream main, verified 2026-10-05. Keep its own build inputs.
     theater.url = "github:colinrozzi/theater/e2546700e00cb8c4a8050f27c62388bd57646483";
   };
 
-  outputs = { self, nixpkgs, flake-utils, rust-overlay, theater }:
+  outputs = { self, nixpkgs, flake-utils, rust-overlay, theater, crane }:
     flake-utils.lib.eachDefaultSystem (system:
       let
         overlays = [ (import rust-overlay) ];
@@ -39,6 +40,84 @@
           rustToolchain
         ];
 
+        # What CI's cargo commands compile that isn't this repo's: every dependency, built by those
+        # same commands over empty crates. It changes with the Cargo.tomls, the Cargo.locks and the
+        # toolchain, not with the code. There's one for each workspace, Granite's (the shell
+        # .#ci), Wisp's compiler's (.#ci-wisp) and the daemon's (.#ci-daemon). The shell has it as
+        # $CI_DEPS, and tools/ci-cargo.sh puts it in the workspace's target/.
+        craneLib = (crane.mkLib pkgs).overrideToolchain rustToolchain;
+        manifests = pkgs.lib.fileset.toSource {
+          root = ./.;
+          fileset = pkgs.lib.fileset.unions [
+            ./Cargo.toml ./Cargo.lock ./src ./wisp-repl
+            ./wisp/compiler/Cargo.toml ./wisp/compiler/Cargo.lock ./wisp/compiler/src
+            ./wisp/actor/theater-repl/Cargo.toml ./wisp/actor/theater-repl/Cargo.lock
+            ./wisp/actor/theater-repl/src ./wisp/actor/theater-repl/build.rs
+          ];
+        };
+        # It's built in the dev shell's environment, so a build script finds nothing changed there.
+        ciDeps = { name, dir, cargoLock, commands }:
+          self.devShells.${system}.default.overrideAttrs (old: {
+          name = "${name}-ci-deps";
+          src = craneLib.mkDummySrc { src = manifests; };
+          inherit cargoLock;
+          nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.zstd ];
+          vendor = craneLib.vendorCargoDeps { inherit cargoLock; };
+          phases = [ "unpackPhase" "buildPhase" "installPhase" ];
+          buildPhase = ''
+            # A build script can name a file by its path here, and cargo then looks whether it is
+            # still there: so target/ is made where it stays
+            export CARGO_HOME=$PWD/cargo-home CARGO_TARGET_DIR=$out/target
+            mkdir -p $CARGO_HOME
+            cp $vendor/config.toml $CARGO_HOME/
+            cd ${dir}
+            cp --no-preserve=mode $cargoLock Cargo.lock
+            ${commands}
+          '';
+          installPhase = ''
+            cp $vendor/config.toml $out/
+            # without what the empty crates made
+            find $out/target \( -name 'granite*' -o -name 'libgranite*' -o -name 'wisp[-_]repl*' \
+              -o -name 'wisp[-_]compiler*' -o -name 'libwisp_compiler*' \
+              -o -name 'theater[-_]repl*' -o -name 'libtheater_repl*' \) -prune -exec rm -rf {} +
+            tar -C $out/target -c . | zstd -T0 -10 -o $out/target.tar.zst
+            find $out/target -type f -not -path "*/build/*/out/*" -delete
+            find $out/target -type d -empty -delete
+          '';
+        });
+        graniteDeps = ciDeps {
+          name = "granite";
+          dir = ".";
+          cargoLock = ./Cargo.lock;
+          commands = ''
+            cargo clippy --locked --workspace --all-targets --all-features
+            cargo test --locked --no-run --workspace
+          '';
+        };
+        wispDeps = ciDeps {
+          name = "wisp-compiler";
+          dir = "wisp/compiler";
+          cargoLock = ./wisp/compiler/Cargo.lock;
+          commands = ''
+            cargo clippy --locked --all-targets
+            cargo test --locked --no-run
+          '';
+        };
+        daemonDeps = ciDeps {
+          name = "theater-repl";
+          dir = "wisp/actor/theater-repl";
+          cargoLock = ./wisp/actor/theater-repl/Cargo.lock;
+          commands = ''
+            cargo clippy --locked --all-targets
+            cargo test --locked --no-run
+          '';
+        };
+        ciShell = deps: dir: self.devShells.${system}.default.overrideAttrs (old: {
+          nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.zstd ];
+          CI_DEPS = "${deps}";
+          CI_DIR = dir;
+        });
+
       in {
         devShells.default = pkgs.mkShell {
           inherit buildInputs nativeBuildInputs;
@@ -60,6 +139,11 @@
             echo "  cargo test                Run tests"
           '';
         };
+
+        # The dev shell, and a workspace's dependencies, compiled
+        devShells.ci = ciShell graniteDeps ".";
+        devShells.ci-wisp = ciShell wispDeps "wisp/compiler";
+        devShells.ci-daemon = ciShell daemonDeps "wisp/actor/theater-repl";
 
         # The compiler: nix profile install github:colinrozzi/wisp
         packages.default = pkgs.rustPlatform.buildRustPackage {

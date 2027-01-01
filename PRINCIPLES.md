@@ -457,6 +457,22 @@ timer that found nothing.
 leaves the watched one's `on-tick` alone, and the two verbs: decided in building, ticket
 t-bf6554.*
 
+## CI compiles only this repo's code
+
+Its dependencies come compiled, as a Nix derivation: `ciDeps` in flake.nix runs CI's own cargo commands over
+empty crates. `tools/ci-cargo.sh` puts the result in `target/`, and cargo compiles the rest.
+
+**Why:** a derivation is kept by what it's made of, so any branch finds it, in cache.colinrozzi.com.
+Compiling the dependencies was most of the time a run took before its tests.
+
+**So:** `tools/ci-cargo.sh` fails if cargo compiles a dependency again, as that would only show as a slow
+run: when CI's commands change, the ones in flake.nix change with them. After a change to a Cargo.toml, a
+Cargo.lock or flake.lock, build the shells on the nixos box, or every job compiles the dependencies itself:
+`nix build --no-link .#devShells.x86_64-linux.{ci,ci-wisp,ci-daemon}`. A cache that's down makes a run slow, and doesn't fail it.
+
+*That Nix should help with the cargo dependencies: Colin, 2026-12-31. How: decided in building, ticket
+t-af228f702f0e, after pack-registry's (t-980a69b23f45).*
+
 ## Working here
 
 PRs merge fast, and problems are fixed forward: CI runs the full tests on main, not on

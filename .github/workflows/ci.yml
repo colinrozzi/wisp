@@ -17,8 +17,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: DeterminateSystems/nix-installer-action@main
-      - uses: DeterminateSystems/magic-nix-cache-action@main
+      - uses: ./.github/actions/nix
+        with:
+          cache-password: ${{ secrets.NIX_CACHE_PASSWORD }}
       - name: Check formatting
         run: |
           nix develop -c cargo fmt --all -- --check
@@ -27,14 +28,14 @@ jobs:
 
   # wisp/actor/granite-crypto.wasm is composed into the actor, and every signature check
   # runs in it: rebuild the pinned tag from source with nix and check the vendored file
-  # and the pin are those bytes (0305). Quick, so pull requests run it too.
+  # and the pin are those bytes (0305), so it doesn't take it from cache.colinrozzi.com.
+  # Quick, so pull requests run it too.
   granite-crypto:
     name: granite-crypto pin
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@main
-      - uses: DeterminateSystems/magic-nix-cache-action@main
       - name: Rebuild the pinned release and compare
         run: |
           set -euo pipefail
@@ -52,47 +53,38 @@ jobs:
 
   # Wisp's compiler (wisp/compiler) and the theater-repl daemon (wisp/actor/theater-repl)
   # are Cargo workspaces of their own, so Clippy and Build each cover them separately. The
-  # daemon builds Theater from git; the cache keeps later runs fast. Its build.rs generates
+  # daemon builds Theater from git. The dependencies come compiled, from the flake
+  # (tools/ci-cargo.sh), so cargo builds only what is here. The daemon's build.rs generates
   # wisp/actor/actor.wasm.
   clippy:
     name: Clippy
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: DeterminateSystems/nix-installer-action@main
-      - uses: DeterminateSystems/magic-nix-cache-action@main
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/nix
         with:
-          workspaces: |
-            . -> target
-            wisp/compiler -> target
-            wisp/actor/theater-repl -> target
+          cache-password: ${{ secrets.NIX_CACHE_PASSWORD }}
       - name: Run clippy
-        run: nix develop -c cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+        run: nix develop .#ci -c tools/ci-cargo.sh clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Run clippy on Wisp's compiler
-        run: nix develop -c cargo clippy --locked --manifest-path wisp/compiler/Cargo.toml --all-targets -- -D warnings
+        run: nix develop .#ci-wisp -c tools/ci-cargo.sh clippy --locked --all-targets -- -D warnings
       - name: Run clippy on the daemon
-        run: nix develop -c cargo clippy --locked --manifest-path wisp/actor/theater-repl/Cargo.toml --all-targets -- -D warnings
+        run: nix develop .#ci-daemon -c tools/ci-cargo.sh clippy --locked --all-targets -- -D warnings
 
   build:
     name: Build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: DeterminateSystems/nix-installer-action@main
-      - uses: DeterminateSystems/magic-nix-cache-action@main
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/nix
         with:
-          workspaces: |
-            . -> target
-            wisp/compiler -> target
-            wisp/actor/theater-repl -> target
+          cache-password: ${{ secrets.NIX_CACHE_PASSWORD }}
       - name: Build
-        run: nix develop -c cargo build --locked --workspace --all-targets
+        run: nix develop .#ci -c tools/ci-cargo.sh build --locked --workspace --all-targets
       - name: Build Wisp's compiler
-        run: nix develop -c cargo build --locked --manifest-path wisp/compiler/Cargo.toml --all-targets
+        run: nix develop .#ci-wisp -c tools/ci-cargo.sh build --locked --all-targets
       - name: Build the daemon
-        run: nix develop -c cargo build --locked --manifest-path wisp/actor/theater-repl/Cargo.toml --all-targets
+        run: nix develop .#ci-daemon -c tools/ci-cargo.sh build --locked --all-targets
 
   test:
     name: Test
@@ -100,11 +92,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: DeterminateSystems/nix-installer-action@main
-      - uses: DeterminateSystems/magic-nix-cache-action@main
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/nix
+        with:
+          cache-password: ${{ secrets.NIX_CACHE_PASSWORD }}
       - name: Run tests
-        run: nix develop -c cargo test --locked --workspace -- --test-threads=2
+        run: nix develop .#ci -c tools/ci-cargo.sh test --locked --workspace -- --test-threads=2
 
   wisp-test:
     name: Wisp tests
@@ -112,13 +104,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: DeterminateSystems/nix-installer-action@main
-      - uses: DeterminateSystems/magic-nix-cache-action@main
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/nix
         with:
-          workspaces: wisp/compiler -> target
+          cache-password: ${{ secrets.NIX_CACHE_PASSWORD }}
       - name: Run tests
-        run: nix develop -c cargo test --locked --manifest-path wisp/compiler/Cargo.toml -- --test-threads=2
+        run: nix develop .#ci-wisp -c tools/ci-cargo.sh test --locked -- --test-threads=2
 
   daemon-test:
     name: Daemon tests
@@ -126,13 +116,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: DeterminateSystems/nix-installer-action@main
-      - uses: DeterminateSystems/magic-nix-cache-action@main
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/nix
         with:
-          workspaces: |
-            . -> target
-            wisp/compiler -> target
-            wisp/actor/theater-repl -> target
+          cache-password: ${{ secrets.NIX_CACHE_PASSWORD }}
       - name: Run tests
-        run: nix develop -c cargo test --locked --manifest-path wisp/actor/theater-repl/Cargo.toml -- --test-threads=2
+        run: nix develop .#ci-daemon -c tools/ci-cargo.sh test --locked -- --test-threads=2
