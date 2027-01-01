@@ -10,7 +10,23 @@
   (if (if (string-len input) (string=? (form-head form) "in-module") 0)
     (eval-in-module (items-of form) depth input index)
     (let (expanded (lower-form form))
-      (if (failed? expanded) expanded (eval expanded (list-new binding) depth 1)))))
+      (if (failed? expanded) expanded
+        (let (result (eval expanded (list-new binding) depth 1))
+          (if (if (failed? result) 0 (if (string-len input) (string=? (form-head form) "module") 0))
+            (remember-module-input (symbol-name (list-get (items-of form) 1)) input index result)
+            result))))))
+
+; Keep the exact literal module, even when require follows in the same input.
+; A session document has no path and therefore cannot overwrite a file.
+(fn remember-module-input ((name string) (input string) (index s32) (result value)) value
+  (let (i (find-module (global.get $modules) (i32.sub (list-len (global.get $modules)) 1) name))
+    (if (i32.lt_s i 0) result
+      (if (string-len (module.source (list-get (global.get $modules) i))) result
+        (let (start (edit-skip input 0 index))
+          (if (i32.lt_s start 0) result
+            (begin
+              (set-module-source name "" (substring input start (read-result.next (read-one input start 0))))
+              result)))))))
 
 (fn eval-in-module ((items (list value)) (depth s32) (input string) (index s32)) value
   (if (i32.ne (list-len items) 3) (failure "in-module expects a module and one edit command")
@@ -139,24 +155,37 @@
           (if (failed? old) (failure (string-append "no local definition: " key))
             (prepare-edit key form depth (submitted-define input index) old (global.get $document))))))))
 
+; Closures carry diagnostic place entries even when they capture no locals.
+; Treat every other capture as potentially stateful, including nested containers.
+(fn captures-state? ((env (list binding)) (i s32)) s32
+  (if (i32.ge_s i (list-len env)) 0
+    (if (string=? (binding.name (list-get env i)) (place-key))
+      (captures-state? env (i32.add i 1)) 1)))
+
+(fn needs-reset? ((v value)) s32
+  (value-case v
+    ((closure params body env home) (captures-state? env 0))
+    ((integer n) 0) ((wide-integer n) 0) ((single n) 0) ((double n) 0)
+    ((byte-value n) 0) ((u16-value n) 0) ((u32-value n) 0) ((u64-value n) 0)
+    ((boolean b) 0) ((sequence xs) (list-len xs))
+    (else 1)))
+
 (fn prepare-edit ((key string) (form value) (depth s32) (src string) (old value) (doc document)) value
   (let (xs (document.changes doc))
     (let (i (change-at xs key 0))
       (let (r (definition-range (document.baseline doc) key))
         (if (i32.eq (string-len src) 0) (failure "submit the edit separately from includes")
-          (if (i32.and (i32.ne (string-len (global.get $current-source)) 0) (i32.lt_s (edit-range.start r) 0))
-            (failure "expected one literal define in a single module file")
-            (let (c (change key (edit-range.start r) (edit-range.end r) src
-                       (if (i32.lt_s i 0) old (change.original (list-get xs i)))))
-              (if (if (i32.ge_s i 0) (string=? src (change.replacement (list-get xs i)))
-                    (if (i32.lt_s (change.start c) 0) 0
-                      (string=? src (substring (document.baseline doc) (change.start c) (change.end c))))) (nil)
-                (if (value-case old ((map-value m) 1) ((vector-value v) 1) (else 0))
-                  (failure "replacing live maps and vectors needs an explicit reset")
-                  (if (if (i32.lt_s (change.start c) 0) 0
-                        (string=? src (substring (document.baseline doc) (change.start c) (change.end c))))
-                    (discard-one doc key)
-                    (install-edit form depth c doc)))))))))))
+          (if (i32.lt_s (edit-range.start r) 0)
+            (failure "expected one literal define in the module")
+            (let (original (substring (document.baseline doc) (edit-range.start r) (edit-range.end r)))
+              (let (current (if (i32.lt_s i 0) original (change.replacement (list-get xs i))))
+                (if (string=? src current) (nil)
+                  (if (needs-reset? old)
+                    (failure "replacing potentially stateful bindings needs an explicit reset")
+                    (if (string=? src original) (discard-one doc key)
+                      (install-edit form depth
+                        (change key (edit-range.start r) (edit-range.end r) src
+                          (if (i32.lt_s i 0) old (change.original (list-get xs i)))) doc))))))))))))
 
 (fn install-edit ((form value) (depth s32) (c change) (doc document)) value
   (let (expanded (lower-form form))

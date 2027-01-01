@@ -20,7 +20,7 @@
 ; Redefinition replaces the old binding, so $bindings is bounded by distinct names.
 (fn publish ((name string) (v value)) value
   (begin
-    (shadow-imported-macro name)
+    (shadow-import name)
     (global.set $bindings (upsert-binding (global.get $bindings) name v)) v))
 ; Publish NAME, which a declaration that AT names makes: its own name, or one like POINT.x.
 ; When a macro from another module introduced AT, the template's own uses of NAME look in

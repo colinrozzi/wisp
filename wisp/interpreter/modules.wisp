@@ -694,10 +694,14 @@
   (let (at (macro-import name))
     (if (i32.lt_s at 0) 0
       (begin (global.set $current-imports (drop-at (global.get $current-imports) at 0 (list-new imported))) 1))))
-; A session's define shadows a macro it required.
-(fn shadow-imported-macro ((name string)) s32
+; Publishing a local value transfers ownership away from its provider.
+; A later edit, discard or reload must leave this binding alone.
+(fn shadow-import ((name string)) s32
   (if (string=? (global.get $current-module) "main")
-    (if (forget-macro-import name) (drop-macro name) 0) 0))
+    (let (at (current-import name))
+      (if (i32.lt_s at 0) 0
+        (if (forget-macro-import name) (drop-macro name)
+          (begin (global.set $current-imports (drop-at (global.get $current-imports) at 0 (list-new imported))) 1)))) 0))
 (fn import-value ((i imported) (env (list binding))) value
   (contract-wrap (imported.source i) (imported.export i) (lookup-local (imported.export i) env (i32.sub (list-len env) 1))))
 
