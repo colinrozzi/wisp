@@ -85,11 +85,9 @@ introduced names that remember their module.
    expanded keeps the old expansion until its own module is reloaded, which the help text
    should say, since a reloaded function does reach its callers at once.
 
-8. **Compiled modules refuse macros at first, then share the interpreter's expander.**
-   `wisp-compiler` already refuses `defmacro` and `define-syntax` by name. It would also have
-   to refuse requiring a macro. To support them, the bundle should run the interpreter's
-   own expander over the module before emitting it, not a second one written in Rust, so
-   the two can't disagree.
+8. **Compiled modules share the interpreter's expander.** Source modules in
+   one graph can import transformers. The [compiler notes](../changes/WISP-COMPILER.md#loading-and-linking-modules)
+   describe the separate boundary for runtime packages.
 
 ## As built
 
@@ -120,7 +118,7 @@ Each is useful alone (A to C went in together):
 - **B. Home-module resolution** (4). It must come before C, or exports would freeze the
   wrong meaning into libraries.
 - **C. `provide` and `require` of macros** (3, 5 and 7), with import sets and `reload`.
-- **D. Compiled modules** (8). Refusing is done; sharing the expander isn't.
+- **D. Compiled modules** (8). Expansion and source imports are shared. Runtime packages refuse macro exports.
 
 ## Questions for Colin
 

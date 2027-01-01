@@ -43,16 +43,21 @@ pub fn wisp_embedded(
     roots: &[PathBuf],
     runtime: &Path,
 ) -> Result<Vec<EmbeddedModule>, String> {
-    let m = emit::read_module(entry, roots, runtime)?;
-    Ok(emit::load_modules(entry, roots, runtime)?
-        .into_iter()
-        .filter(|d| d.name != m.name)
+    Ok(embedded_modules(&emit::load_modules(
+        entry, roots, runtime,
+    )?))
+}
+
+fn embedded_modules(modules: &[emit::WispModule]) -> Vec<EmbeddedModule> {
+    // load_modules always places the entry last.
+    modules[..modules.len() - 1]
+        .iter()
         .map(|d| EmbeddedModule {
             stateful: d.stateful(),
-            name: d.name,
-            path: d.path,
+            name: d.name.clone(),
+            path: d.path.clone(),
         })
-        .collect())
+        .collect()
 }
 
 /// One module a package registers with the interpreter: the entry, or a module it shares
@@ -74,7 +79,8 @@ pub fn wisp_package(
     runtime: &Path,
     shared: &[String],
 ) -> Result<WispPackage, String> {
-    let m = emit::read_module(entry, roots, runtime)?;
+    let all = emit::load_modules(entry, roots, runtime)?;
+    let m = all.last().ok_or("empty module graph")?;
     if m.contracts.is_empty() {
         return Err(format!(
             "{}: a compiled module provides with (contract-out ...)",
@@ -82,11 +88,10 @@ pub fn wisp_package(
         ));
     }
     m.check_exports()?;
-    let source = emit::emit_wisp_shared(entry, roots, runtime, shared)?;
-    let all = emit::load_modules(entry, roots, runtime)?;
+    let source = emit::emit_wisp_shared(&all, runtime, shared)?;
     let mut callers = String::new();
     let mut declared = std::collections::BTreeSet::new();
-    let (entry_callers, entry_module) = packaged(&m, roots, runtime)?;
+    let (entry_callers, entry_module) = packaged(m, &all)?;
     let mut push_callers = |text: String| {
         for line in text.lines() {
             // a record declared once, though several modules' contracts name it
@@ -103,11 +108,11 @@ pub fn wisp_package(
         let sm = all.iter().find(|d| &d.name == name).ok_or_else(|| {
             format!("shared module {name} isn't among the modules the entry requires")
         })?;
-        let (c, pm) = packaged(sm, roots, runtime)?;
+        let (c, pm) = packaged(sm, &all)?;
         push_callers(c);
         shared_modules.push(pm);
     }
-    let embedded = wisp_embedded(entry, roots, runtime)?;
+    let embedded = embedded_modules(&all);
     Ok(WispPackage {
         embedded,
         records: entry_module.records,
@@ -124,12 +129,11 @@ pub fn wisp_package(
 /// provide) and its registration.
 fn packaged(
     m: &emit::WispModule,
-    roots: &[PathBuf],
-    runtime: &Path,
+    modules: &[emit::WispModule],
 ) -> Result<(String, PackagedModule), String> {
     let mut callers = contract::steps_import(&m.name);
     callers.push_str(&contract::start_caller(&m.name));
-    let visible = emit::visible_records(m, roots, runtime)?;
+    let visible = emit::visible_records(m, modules);
     callers.push_str(&contract::records_decl(&m.name, &visible, &m.contracts)?);
     for (name, contract) in &m.contracts {
         callers.push('\n');

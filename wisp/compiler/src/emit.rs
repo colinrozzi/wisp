@@ -33,6 +33,9 @@ use std::path::{Path, PathBuf};
 pub(crate) struct WispModule {
     pub name: String,
     pub provides: Vec<String>,
+    macros: BTreeSet<String>,
+    /// Public constructor spelling to declaring module and record index.
+    exported_records: BTreeMap<String, (usize, usize)>,
     pub contracts: Vec<(String, Form)>,
     pub requires: Vec<Require>,
     pub defines: Vec<(String, Form)>,
@@ -45,79 +48,53 @@ pub(crate) struct WispModule {
 /// `(require SET "path")`: the file, and what it brings in from it.
 #[derive(Debug, Clone)]
 pub(crate) struct Require {
-    pub path: PathBuf,
-    pub set: ImportSet,
-}
-
-/// What a require names (wisp/interpreter/modules.wisp, "What a require brings in").
-#[derive(Debug, Clone)]
-pub(crate) enum ImportSet {
-    /// `NAME`: everything the module provides
-    All,
-    /// `(only-in SET name ...)`
-    Only(Box<ImportSet>, Vec<String>),
-    /// `(prefix-in PREFIX SET)`
-    Prefix(String, Box<ImportSet>),
-}
-
-impl ImportSet {
-    fn parse(spec: &Form) -> Result<ImportSet, String> {
-        if sym(spec).is_some() {
-            return Ok(ImportSet::All);
-        }
-        let v = items(spec).unwrap_or(&[]);
-        match (v.first().and_then(sym), v) {
-            (Some("only-in"), [_, set, names @ ..]) => {
-                let names = names
-                    .iter()
-                    .map(|n| sym(n).map(String::from))
-                    .collect::<Option<Vec<_>>>()
-                    .ok_or("only-in expects symbols after the module")?;
-                Ok(ImportSet::Only(Box::new(Self::parse(set)?), names))
-            }
-            (Some("only-in"), _) => Err("only-in expects (only-in MODULE name ...)".into()),
-            (Some("prefix-in"), [_, prefix, set]) => {
-                let prefix = sym(prefix).ok_or("prefix-in expects a symbol prefix")?;
-                Ok(ImportSet::Prefix(
-                    prefix.to_string(),
-                    Box::new(Self::parse(set)?),
-                ))
-            }
-            (Some("prefix-in"), _) => Err("prefix-in expects (prefix-in PREFIX MODULE)".into()),
-            _ => Err(
-                "require expects a module name, (only-in MODULE name ...) or (prefix-in PREFIX MODULE)"
-                    .into(),
-            ),
-        }
-    }
-
-    /// The names it brings in from `module`, which provides `provides`: each as the requirer
-    /// sees it, then as the module provides it.
-    fn names(&self, module: &str, provides: &[String]) -> Result<Vec<(String, String)>, String> {
-        match self {
-            ImportSet::All => Ok(provides.iter().map(|p| (p.clone(), p.clone())).collect()),
-            ImportSet::Only(set, only) => {
-                let names = set.names(module, provides)?;
-                only.iter()
-                    .map(|n| {
-                        names
-                            .iter()
-                            .find(|(local, _)| local == n)
-                            .cloned()
-                            .ok_or_else(|| format!("only-in: module {module} does not provide {n}"))
-                    })
-                    .collect()
-            }
-            ImportSet::Prefix(prefix, set) => Ok(set
-                .names(module, provides)?
-                .into_iter()
-                .map(|(local, p)| (format!("{prefix}{local}"), p))
-                .collect()),
-        }
-    }
+    /// Index in the dependency-first module graph.
+    module: usize,
+    /// Local and provider names selected by the shared frontend.
+    names: Vec<(String, String)>,
 }
 
 impl WispModule {
+    /// Preserve the nominal owner across re-exports. A filtered import
+    /// carries only the field accessors actually brought into scope.
+    fn link_records(&mut self, earlier: &[Self]) {
+        let mut fields = BTreeSet::new();
+        for public in &self.provides {
+            if let Some(index) = self.records.iter().position(|(name, _)| name == public) {
+                self.exported_records
+                    .insert(public.clone(), (earlier.len(), index));
+                fields.extend(
+                    self.records[index]
+                        .1
+                        .iter()
+                        .map(|(field, _)| format!("{public}.{field}")),
+                );
+            } else if !self.defines.iter().any(|(n, _)| n == public) {
+                for r in &self.requires {
+                    let provider = &earlier[r.module];
+                    let Some((_, original)) = r.names.iter().find(|(alias, _)| alias == public)
+                    else {
+                        continue;
+                    };
+                    if let Some(&(owner, index)) = provider.exported_records.get(original) {
+                        self.exported_records.insert(public.clone(), (owner, index));
+                        for (field, _) in &earlier[owner].records[index].1 {
+                            let alias = format!("{public}.{field}");
+                            if r.names.iter().any(|(local, _)| local == &alias) {
+                                fields.insert(alias);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for field in fields {
+            if !self.provides.contains(&field) {
+                self.provides.push(field);
+            }
+        }
+    }
+
     /// Whether the module may keep state. Wisp has no set!, so state is a vector or map a
     /// top-level define holds (hash-map, make-vector, list->vector, vector-copy, ... or a
     /// helper that returns one). A module is stateless only if every top-level define is a
@@ -135,6 +112,12 @@ impl WispModule {
     /// accessors. Anything else would be an unbound symbol there, found only when the bundle
     /// runs, so it is refused as the bundle is built.
     pub fn check_exports(&self) -> Result<(), String> {
+        if let Some(name) = self.macros.first() {
+            return Err(format!(
+                "{}: compiled modules cannot export macro {name}",
+                self.name
+            ));
+        }
         let provided = |n: &str| self.provides.iter().any(|p| p == n);
         for p in &self.provides {
             let own_record = self.records.iter().any(|(r, _)| r == p);
@@ -219,6 +202,7 @@ fn pure(e: &Form) -> bool {
         | Form::Float { .. }
         | Form::Str(..)
         | Form::Bytes(..)
+        | Form::Home { .. }
         | Form::Private { .. }
         | Form::Local { .. }
         | Form::Sym(..) => true,
@@ -241,7 +225,7 @@ fn pure(e: &Form) -> bool {
 
 fn sym(e: &Form) -> Option<&str> {
     match e {
-        Form::Sym(s) => Some(s),
+        Form::Sym(s) | Form::Home { name: s, .. } => Some(s),
         Form::Local { key, .. } | Form::Private { key, .. } => Some(key),
         _ => None,
     }
@@ -278,14 +262,9 @@ fn let_bindings(e: &Form) -> Option<Vec<&[Form]>> {
     items(e)?.iter().map(items).collect()
 }
 
-/// Parse a module file: exactly one `(module NAME form ...)`. `runtime` is runtime.wisp,
-/// which has the reader beside it.
-pub(crate) fn read_module(
-    path: &Path,
-    roots: &[PathBuf],
-    runtime: &Path,
-) -> Result<WispModule, String> {
-    let forms = read_forms(path, runtime)?;
+/// Decode one module after its dependencies have been linked in the frontend.
+fn read_module(path: &Path, forms: Vec<Form>, deps: Vec<usize>) -> Result<WispModule, String> {
+    let mut deps = deps.into_iter();
     let mut macros = Vec::new();
     let [module] = forms.as_slice() else {
         return Err(format!(
@@ -303,6 +282,8 @@ pub(crate) fn read_module(
     let mut m = WispModule {
         name,
         provides: vec![],
+        macros: BTreeSet::new(),
+        exported_records: BTreeMap::new(),
         contracts: vec![],
         requires: vec![],
         defines: vec![],
@@ -340,18 +321,19 @@ pub(crate) fn read_module(
                 }
             }
             Some("require") => {
-                let rel = match f.get(2) {
-                    Some(Form::Str(s)) => s.clone(),
-                    _ => {
-                        return Err(format!(
-                            "{}: require needs (require alias \"path\")",
-                            m.name
-                        ));
-                    }
-                };
+                let mut names = vec![];
+                for entry in f.get(1).and_then(items).ok_or("missing import table")? {
+                    let [local, original] = items(entry).ok_or("invalid import")? else {
+                        return Err("invalid import".into());
+                    };
+                    names.push((
+                        sym(local).ok_or("missing local")?.to_owned(),
+                        sym(original).ok_or("missing export")?.to_owned(),
+                    ));
+                }
                 m.requires.push(Require {
-                    path: resolve(path, &rel, roots)?,
-                    set: ImportSet::parse(&f[1]).map_err(|e| format!("{}: {e}", m.name))?,
+                    module: deps.next().ok_or("missing provider")?,
+                    names,
                 });
             }
             Some("define") => {
@@ -389,8 +371,17 @@ pub(crate) fn read_module(
                 }
                 m.records.push((n.to_string(), fields));
             }
-            Some("defmacro" | "define-syntax") => {
-                macros.push(f.get(1).and_then(sym).ok_or("macro needs a name")?);
+            Some("defmacro" | "define-syntax") => {}
+            Some(" transformer-names") => {
+                for item in &f[1..] {
+                    let [name, legacy] = items(item).ok_or("invalid transformer")? else {
+                        return Err("invalid transformer".into());
+                    };
+                    macros.push((
+                        sym(name).ok_or("missing transformer name")?,
+                        sym(legacy) == Some("true"),
+                    ));
+                }
             }
             other => {
                 return Err(format!(
@@ -400,14 +391,18 @@ pub(crate) fn read_module(
             }
         }
     }
-    for name in macros {
+    if deps.next().is_some() {
+        return Err("unused provider".into());
+    }
+    for (name, legacy) in macros {
         if m.provides.iter().any(|p| p == name) {
-            return Err(format!(
-                "{}: compiled modules cannot export macro {name}",
-                m.name
-            ));
+            if legacy {
+                return Err(format!("{}: cannot provide defmacro {name}", m.name));
+            }
+            m.macros.insert(name.to_string());
         }
     }
+    m.provides.retain(|p| !m.macros.contains(p));
     Ok(m)
 }
 
@@ -416,25 +411,22 @@ pub(crate) type VisibleRecord = (String, String, Fields);
 
 /// The records `entry`'s contracts may name: its own, and each record a module it
 /// requires provides, with the module that declares it (contract::Records).
-pub(crate) fn visible_records(
-    entry: &WispModule,
-    roots: &[PathBuf],
-    runtime: &Path,
-) -> Result<Vec<VisibleRecord>, String> {
+pub(crate) fn visible_records(entry: &WispModule, modules: &[WispModule]) -> Vec<VisibleRecord> {
     let mut out: Vec<VisibleRecord> = entry
         .records
         .iter()
         .map(|(n, f)| (entry.name.clone(), n.clone(), f.clone()))
         .collect();
     for r in &entry.requires {
-        let dep = read_module(&r.path, roots, runtime)?;
-        for (n, f) in dep.records.iter().filter(|(n, _)| dep.provides.contains(n)) {
+        let dep = &modules[r.module];
+        for &(owner, index) in dep.exported_records.values() {
+            let (n, f) = &modules[owner].records[index];
             if !out.iter().any(|(_, m, _)| m == n) {
-                out.push((dep.name.clone(), n.clone(), f.clone()));
+                out.push((modules[owner].name.clone(), n.clone(), f.clone()));
             }
         }
     }
-    Ok(out)
+    out
 }
 
 /// A required path: "./x.wisp" beside the requiring file, otherwise under one of the
@@ -459,27 +451,72 @@ pub(crate) fn load_modules(
     roots: &[PathBuf],
     runtime: &Path,
 ) -> Result<Vec<WispModule>, String> {
-    fn visit(
-        p: &Path,
-        roots: &[PathBuf],
-        runtime: &Path,
-        seen: &mut BTreeSet<PathBuf>,
-        out: &mut Vec<WispModule>,
-    ) -> Result<(), String> {
-        let key = std::fs::canonicalize(p).map_err(|e| format!("{}: {e}", p.display()))?;
-        if !seen.insert(key) {
-            return Ok(());
-        }
-        let m = read_module(p, roots, runtime)?;
-        for r in m.requires.clone() {
-            visit(&r.path, roots, runtime, seen, out)?;
-        }
-        out.push(m);
-        Ok(())
+    #[derive(Default)]
+    struct Graph {
+        active: Vec<PathBuf>,
+        loaded: BTreeMap<PathBuf, usize>,
+        modules: Vec<WispModule>,
     }
-    let mut out = Vec::new();
-    visit(entry, roots, runtime, &mut BTreeSet::new(), &mut out)?;
-    Ok(out)
+    impl Graph {
+        fn visit(
+            &mut self,
+            path: &Path,
+            roots: &[PathBuf],
+            frontend: &mut crate::interpreter::FrontendSession,
+        ) -> Result<usize, String> {
+            let key =
+                std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if let Some(index) = self.loaded.get(&key) {
+                return Ok(*index);
+            }
+            if let Some(start) = self.active.iter().position(|p| p == &key) {
+                let cycle = self.active[start..]
+                    .iter()
+                    .chain([&key])
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(" -> ");
+                return Err(format!("module dependency cycle: {cycle}"));
+            }
+            self.active.push(key.clone());
+            let text =
+                std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let mut deps = vec![];
+            let mut providers = vec![];
+            for form in frontend.dependencies(path, &text)? {
+                let Form::Str(rel) = form else {
+                    return Err(format!(
+                        "{}: expected a literal module path",
+                        path.display()
+                    ));
+                };
+                let id = self.visit(&resolve(path, &rel, roots)?, roots, frontend)?;
+                deps.push(id);
+                let provider = &self.modules[id];
+                let mut names = vec![provider.name.clone()];
+                names.extend(provider.provides.iter().chain(&provider.macros).cloned());
+                providers.push(names);
+            }
+            let mut m = read_module(path, frontend.expand(path, &text, providers)?, deps)?;
+            m.link_records(&self.modules);
+            self.active.pop();
+            if let Some(prior) = self.modules.iter().find(|other| other.name == m.name) {
+                return Err(format!(
+                    "module {} defined in both {} and {}",
+                    m.name,
+                    prior.path.display(),
+                    path.display()
+                ));
+            }
+            let index = self.modules.len();
+            self.loaded.insert(key, index);
+            self.modules.push(m);
+            Ok(index)
+        }
+    }
+    let mut graph = Graph::default();
+    graph.visit(entry, roots, &mut crate::read::frontend(runtime)?)?;
+    Ok(graph.modules)
 }
 
 /// A Wisp name as part of a Granite identifier.
@@ -732,7 +769,10 @@ fn pattern_names(pattern: &Form, out: &mut Vec<String>) -> Result<(), String> {
 /// A form as source, for an error to name it.
 fn shown(e: &Form) -> String {
     match e {
-        Form::Sym(s) | Form::Private { name: s, .. } | Form::Local { name: s, .. } => s.clone(),
+        Form::Sym(s)
+        | Form::Home { name: s, .. }
+        | Form::Private { name: s, .. }
+        | Form::Local { name: s, .. } => s.clone(),
         Form::Int { value, .. } => value.to_string(),
         Form::Float { value, .. } => format!("{value:?}"),
         Form::Str(s) => granite_string(s),
@@ -855,7 +895,7 @@ const TEMPLATES: &[&str] = &[
 /// The names a type is made of: `(list (option page))` -> page.
 fn type_symbols(t: &Form, out: &mut Vec<String>) {
     match t {
-        Form::Sym(s) => out.push(s.clone()),
+        Form::Sym(s) | Form::Home { name: s, .. } => out.push(s.clone()),
         Form::List(v) => v.iter().skip(1).for_each(|x| type_symbols(x, out)),
         _ => {}
     }
@@ -863,7 +903,7 @@ fn type_symbols(t: &Form, out: &mut Vec<String>) {
 
 fn check_type(t: &Form, records: &BTreeSet<String>) -> Result<(), String> {
     match t {
-        Form::Sym(s) => {
+        Form::Sym(s) | Form::Home { name: s, .. } => {
             let base = [
                 "s32", "s64", "f32", "f64", "u8", "u16", "u32", "u64", "bool", "string", "unit",
             ];
@@ -915,11 +955,15 @@ impl Emitter {
         format!("v{}-{}", self.next_var, mangle(base))
     }
 
-    fn lookup_global(&self, name: &str) -> Option<Global> {
+    fn lookup_global(&self, name: &str, home: Option<&str>) -> Option<Global> {
         self.globals
-            .get(&self.module)
+            .get(home.unwrap_or(&self.module))
             .and_then(|g| g.get(name))
-            .or_else(|| self.imports.get(&self.module).and_then(|g| g.get(name)))
+            .or_else(|| {
+                self.imports
+                    .get(home.unwrap_or(&self.module))
+                    .and_then(|g| g.get(name))
+            })
             .cloned()
     }
 
@@ -1007,7 +1051,7 @@ impl Emitter {
             return Ok(n);
         }
         Ok(match e {
-            Form::Private { name, .. } | Form::Local { name, .. } => {
+            Form::Home { name, .. } | Form::Private { name, .. } | Form::Local { name, .. } => {
                 format!("(symbol {})", granite_string(name))
             }
             Form::Sym(s) => match s.as_str() {
@@ -1039,7 +1083,8 @@ impl Emitter {
                 .find(|l| &l.name == key)
                 .map(|l| l.expr.clone())
                 .ok_or_else(|| format!("missing lexical slot for {name}")),
-            Form::Sym(s) | Form::Private { key: s, .. } => self.global_value(s),
+            Form::Sym(s) | Form::Private { key: s, .. } => self.global_value(s, None),
+            Form::Home { name, module } => self.global_value(name, Some(module)),
             Form::List(v) if v.is_empty() => Err("() can't be evaluated".into()),
             Form::List(v) => self.form(v, locals),
             other => Err(format!("{other:?} isn't in the compiled subset")),
@@ -1055,13 +1100,13 @@ impl Emitter {
         check_builtin(name, &self.runtime)
     }
 
-    fn global_value(&mut self, s: &str) -> Result<String, String> {
+    fn global_value(&mut self, s: &str, home: Option<&str>) -> Result<String, String> {
         match s {
             "true" | "#t" => return Ok("(boolean 1)".into()),
             "false" | "#f" => return Ok("(boolean 0)".into()),
             _ => {}
         }
-        let found = match self.lookup_global(s) {
+        let found = match self.lookup_global(s, home) {
             Some(g) => Some(g),
             None => self.host_record_global(s),
         };
@@ -1097,12 +1142,19 @@ impl Emitter {
             let form = v.iter().map(shown).collect::<Vec<_>>().join(" ");
             return Err(format!("({form}) isn't in the compiled subset"));
         }
-        if let Form::Sym(head) | Form::Private { key: head, .. } = &v[0] {
+        if let Form::Sym(head) | Form::Home { name: head, .. } | Form::Private { key: head, .. } =
+            &v[0]
+        {
+            let home = match &v[0] {
+                Form::Home { module, .. } => Some(module.as_str()),
+                _ => None,
+            };
             let h = head.as_str();
-            if SPECIAL.contains(&h) {
+            let resolved = self.lookup_global(h, home);
+            if SPECIAL.contains(&h) && !(matches!(h, "and" | "or" | "cond") && resolved.is_some()) {
                 return self.special(h, v, locals);
             }
-            let found = match self.lookup_global(h) {
+            let found = match resolved {
                 Some(g) => Some(g),
                 None => self.host_record_global(h),
             };
@@ -1454,7 +1506,7 @@ impl Emitter {
 /// step budget, every module's functions, and the closure dispatcher. Exports are added by
 /// the caller (contract-out's, or a test's).
 pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Result<String, String> {
-    emit_wisp_shared(entry, roots, runtime, &[])
+    emit_wisp_shared(&load_modules(entry, roots, runtime)?, runtime, &[])
 }
 
 /// [`emit_wisp`], with the modules in `shared` (modules the entry requires, which the bundle
@@ -1463,12 +1515,18 @@ pub(crate) fn emit_wisp(entry: &Path, roots: &[PathBuf], runtime: &Path) -> Resu
 /// module; lux, ivo). Each must provide only contracted functions and its records: a value
 /// would cross the contract as a copy, and its state would be doubled again.
 pub(crate) fn emit_wisp_shared(
-    entry: &Path,
-    roots: &[PathBuf],
+    modules: &[WispModule],
     runtime: &Path,
     shared: &[String],
 ) -> Result<String, String> {
-    let modules = load_modules(entry, roots, runtime)?;
+    let entry_module = modules.last().ok_or("empty module graph")?;
+    if let Some(name) = entry_module.macros.first() {
+        return Err(format!(
+            "{}: compiled modules cannot export macro {name}",
+            entry_module.name
+        ));
+    }
+    let entry = &entry_module.path;
     let mut em = Emitter {
         globals: BTreeMap::new(),
         imports: BTreeMap::new(),
@@ -1485,7 +1543,7 @@ pub(crate) fn emit_wisp_shared(
     };
     // every module's top-level names first, so order of defines doesn't matter
     let mut by_path: Vec<(String, Vec<String>, BTreeMap<String, Global>)> = vec![];
-    for m in &modules {
+    for m in modules {
         let mut g = BTreeMap::new();
         for (name, value) in &m.defines {
             let granite = format!("w--{}--{}", mangle(&m.name), mangle(name));
@@ -1544,30 +1602,21 @@ pub(crate) fn emit_wisp_shared(
     // what each module provides: a name of its own or one it requires, and with a record's
     // constructor its accessors (the interpreter's provide-accessors)
     let mut provided: BTreeMap<String, BTreeMap<String, Global>> = BTreeMap::new();
-    for m in &modules {
+    for m in modules {
         let mut seen: BTreeMap<String, Global> = BTreeMap::new();
-        let mut from: BTreeMap<String, (String, String)> = BTreeMap::new();
         let types = type_scope.entry(m.name.clone()).or_default();
         for r in &m.requires {
-            let dep = read_module(&r.path, roots, runtime)?;
+            let dep = &modules[r.module];
             let provides = provided
                 .get(&dep.name)
                 .ok_or_else(|| format!("module dependency cycle: {}", dep.name))?;
-            let names = r
-                .set
-                .names(&dep.name, &provides.keys().cloned().collect::<Vec<_>>())
-                .map_err(|e| format!("{}: {e}", m.name))?;
-            for (local, p) in names {
-                let provide = (dep.name.clone(), p.clone());
-                if let Some(prior) = from.insert(local.clone(), provide.clone())
-                    && prior != provide
-                {
-                    return Err(format!(
-                        "{}: conflicting import: {local} from {} and {}",
-                        m.name, prior.0, dep.name
-                    ));
+            for (local, p) in &r.names {
+                if !dep.macros.contains(p) {
+                    let value = provides.get(p).ok_or_else(|| {
+                        format!("module {} provides undefined name {p}", dep.name)
+                    })?;
+                    seen.insert(local.clone(), value.clone());
                 }
-                seen.insert(local, provides[&p].clone());
             }
             for x in provides.values() {
                 if let Global::Ctor { name, id, .. } = x {
@@ -1583,19 +1632,11 @@ pub(crate) fn emit_wisp_shared(
                 .or_else(|| seen.get(p))
                 .ok_or_else(|| format!("module {} provides undefined name {p}", m.name))?;
             out.insert(p.clone(), x.clone());
-            if let Global::Ctor { id: record, .. } = x {
-                let fields = seen.iter().chain(own).filter(|(n, x)| {
-                    n.strip_prefix(p.as_str())
-                        .is_some_and(|f| f.starts_with('.'))
-                        && matches!(x, Global::Field { id, .. } if id == record)
-                });
-                out.extend(fields.map(|(n, x)| (n.clone(), x.clone())));
-            }
         }
         provided.insert(m.name.clone(), out);
         em.imports.insert(m.name.clone(), seen);
     }
-    for m in &modules {
+    for m in modules {
         let own = m
             .records
             .iter()
@@ -1613,7 +1654,7 @@ pub(crate) fn emit_wisp_shared(
     }
     // an adapter per top-level function, so it can be passed as a value
     let mut adapters = vec![];
-    for m in &modules {
+    for m in modules {
         let names: Vec<(String, Global)> = em.globals[&m.name].clone().into_iter().collect();
         for (name, g) in names {
             if let Global::Fn { granite, arity, .. } = g {
@@ -1635,7 +1676,7 @@ pub(crate) fn emit_wisp_shared(
         }
     }
     // imports were copied before the adapter ids were set: refresh them
-    for m in &modules {
+    for m in modules {
         let mut seen = em.imports[&m.name].clone();
         for (_, v) in seen.iter_mut() {
             if let Global::Fn { granite, .. } = v.clone() {
@@ -1663,7 +1704,7 @@ pub(crate) fn emit_wisp_shared(
     );
     // every value define, in module and source order (each module's start, wisp-init--<m>)
     let mut value_defines: Vec<(String, String)> = Vec::new();
-    for m in &modules {
+    for m in modules {
         for (rname, fields) in &m.records {
             let id = record_id_fn(&m.name, rname);
             let mut schema = Vec::new();
@@ -1681,7 +1722,7 @@ pub(crate) fn emit_wisp_shared(
             ));
         }
     }
-    for m in &modules {
+    for m in modules {
         em.module = m.name.clone();
         for (name, value) in &m.defines {
             let g = em.globals[&m.name][name].clone();
@@ -1744,8 +1785,7 @@ pub(crate) fn emit_wisp_shared(
     out.push_str(
         "; a define's failure, as the package's: the module it is in, and why\n(fn wisp-load-failed ((prefix string) (v value)) value\n  (value-case v ((failure why) (failure (string-append prefix why))) (else v)))\n\n",
     );
-    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    for m in &modules {
+    for m in modules {
         let mut init = String::from("(nil)");
         for (g, _) in value_defines
             .iter()
@@ -1762,12 +1802,11 @@ pub(crate) fn emit_wisp_shared(
             );
         }
         for r in m.requires.iter().rev() {
-            if let Some(d) = modules.iter().find(|d| canon(&d.path) == canon(&r.path)) {
-                let id = contract::module_ident(&d.name);
-                init = format!(
-                    "(let (r-{id} (wisp-init--{id}))\n        (if (failed? r-{id}) r-{id}\n          {init}))"
-                );
-            }
+            let d = &modules[r.module];
+            let id = contract::module_ident(&d.name);
+            init = format!(
+                "(let (r-{id} (wisp-init--{id}))\n        (if (failed? r-{id}) r-{id}\n          {init}))"
+            );
         }
         let id = contract::module_ident(&m.name);
         out.push_str(&format!(
@@ -1841,7 +1880,7 @@ pub(crate) fn emit_wisp_shared(
             contract::steps_export_shared(&entry_module.name)
         });
         out.push_str(&contract::start_export(&entry_module.name));
-        let visible = visible_records(entry_module, roots, runtime)?;
+        let visible = visible_records(entry_module, modules);
         for line in
             contract::records_decl(&entry_module.name, &visible, &entry_module.contracts)?.lines()
         {
@@ -1914,6 +1953,32 @@ pub(crate) fn emit_wisp_shared(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_loaded_graph_owns_its_modules_and_reports_cycles() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let runtime = root.join("../interpreter/runtime.wisp");
+        let dir = root
+            .join("target/graph-tests")
+            .join(std::process::id().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.wisp");
+        let b = dir.join("b.wisp");
+        std::fs::write(&a, r#"(module a (require b "./b.wisp") (define (f) (g)))"#).unwrap();
+        std::fs::write(&b, r#"(module b (require a "./a.wisp"))"#).unwrap();
+        let error = load_modules(&a, &[], &runtime).unwrap_err();
+        assert!(error.starts_with("module dependency cycle:"), "{error}");
+        assert!(
+            error.contains("a.wisp ->") && error.contains("b.wisp ->") && error.ends_with("a.wisp"),
+            "{error}"
+        );
+        std::fs::write(&b, "(module b (provide g) (define (g) 42))").unwrap();
+        let modules = load_modules(&a, &[], &runtime).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(modules.len(), 2);
+        let source = emit_wisp_shared(&modules, &runtime, &[]).unwrap();
+        assert!(source.contains("w--b--g"));
+    }
 
     /// A failed evaluation releases what it opened (rpc.wisp's finish-evaluation), which it
     /// knows from track-verb. A package's host calls don't pass through that, so a compiled

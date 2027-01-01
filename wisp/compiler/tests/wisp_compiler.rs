@@ -1013,8 +1013,20 @@ fn bad_import_sets_are_refused_compiled() {
     }
     for (requires, error) in [
         (
+            r#"(require wrong "./one.wisp")"#,
+            "bad: required source did not define module wrong",
+        ),
+        (
+            r#"(require (only-in (prefix-in a/ one) size) "./one.wisp")"#,
+            "bad: only-in: module one does not provide size",
+        ),
+        (
+            r#"(require (only-in one 42) "./missing.wisp")"#,
+            "bad: only-in expects symbols after the module",
+        ),
+        (
             "(require one \"./one.wisp\") (require two \"./two.wisp\")",
-            "bad: conflicting import: size from one and two",
+            "bad: conflicting import: size from one and two; rename one side, like (require (prefix-in two/ two)), or take only some names with only-in",
         ),
         (
             "(require (only-in one nope) \"./one.wisp\")",
@@ -1038,24 +1050,47 @@ fn bad_import_sets_are_refused_compiled() {
         );
         assert_eq!(got.err().map(|e| e.to_string()).as_deref(), Some(error));
     }
+    std::fs::write(
+        dir.join("bridge.wisp"),
+        r#"(module bridge (require (prefix-in x/ one) "./one.wisp") (provide x/box))"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("client.wisp"),
+        r#"(module client (require (only-in bridge x/box x/box.w) "./bridge.wisp")
+        (define (run) (x/box.w (x/box 7))))"#,
+    )
+    .unwrap();
+    wisp_compiler::emit_wisp_module(
+        &dir.join("client.wisp"),
+        &[root.join("..")],
+        &root.join("../interpreter/runtime.wisp"),
+    )
+    .expect("re-exported accessor");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
-fn private_macros_expand_but_exports_require_module_linking() {
+fn private_and_imported_macros_expand_in_their_definition_modules() {
     use pack::abi::Value;
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let dir = std::env::temp_dir().join(format!("wisp_macros_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
-    write(
-        "check.wisp",
-        "(module check (provide check) (define-syntax check (syntax-rules () ((_ e) (if e 1 0)))))",
-    );
-    write(
-        "app.wisp",
-        "(module app (provide f) (require check \"./check.wisp\") (define f (lambda (x) (check x))))",
-    );
+    let check = r#"(module check (provide check)
+        (define (helper x) (+ x 2))
+        (define-syntax inner (syntax-rules () ((_ e) (helper e))))
+        (define-syntax check (syntax-rules () ((_ e) (inner e)))))"#;
+    let bridge =
+        r#"(module bridge (provide c/check) (require (prefix-in c/ check) "./check.wisp"))"#;
+    let app = r#"(module app
+        (provide (contract-out (f (-> s32 s32))))
+        (require (prefix-in p/ (only-in bridge c/check)) "./bridge.wisp")
+        (define (helper x) 999)
+        (define (f x) (p/c/check x)))"#;
+    write("check.wisp", check);
+    write("bridge.wisp", bridge);
+    write("app.wisp", app);
     let local = r#"(module local
         (provide (contract-out (answer (-> s32 s32))))
         (defmacro inc (x) `(+ ,x 1))
@@ -1106,15 +1141,34 @@ fn private_macros_expand_but_exports_require_module_linking() {
         .to_string();
         assert!(err.contains(expected), "{err}");
     }
-    for file in ["check.wisp", "app.wisp"] {
-        let error = "check: compiled modules cannot export macro check";
-        let got = wisp_compiler::emit_wisp_module(
-            &dir.join(file),
+    let interpreted = session
+        .evaluate(&format!("{check} {bridge} {app} (require app) (f 40)"))
+        .unwrap();
+    assert_eq!(interpreted, "42");
+    let build = |name: &str| {
+        wisp_compiler::emit_wisp_module(
+            &dir.join(name),
             &[root.join("..")],
             &root.join("../interpreter/runtime.wisp"),
-        );
-        assert_eq!(got.err().map(|e| e.to_string()).as_deref(), Some(error));
+        )
+    };
+    let mut pkg = Package::compile(&build("app.wisp").unwrap(), "app");
+    match pkg.call(
+        "wisp:module/app.wisp-pkg--app--f",
+        Value::Tuple(vec![Value::S32(1_000_000), Value::S32(40)]),
+    ) {
+        Value::Result { value: Ok(x), .. } => assert_eq!(*x, Value::S32(42)),
+        other => panic!("{other:?}"),
     }
+    assert_eq!(
+        build("check.wisp").unwrap_err(),
+        "check: compiled modules cannot export macro check"
+    );
+    write(
+        "bad.wisp",
+        "(module bad (provide inc) (defmacro inc (x) `(+ ,x 1)))",
+    );
+    assert!(build("bad.wisp").unwrap_err().contains("defmacro"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

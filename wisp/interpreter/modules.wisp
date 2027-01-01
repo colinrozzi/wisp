@@ -16,7 +16,7 @@
 ; the module that declares or requires it.
 ; `source` is the explicit path/URL the module was loaded from, or "" for a module
 ; defined in-session; reload re-reads it.
-(record imported (name string) (source string) (export string) (macro? s32))
+(include "imports.wisp")
 ; Keep the original file and its edits on the module so rollback of failed
 ; loads and reloads also restores the exact editing baseline.
 (record change (key string) (start s32) (end s32) (replacement string) (original value))
@@ -563,75 +563,6 @@
           (nil))))))
 
 ; The index of the import bound as NAME, or -1.
-(fn import-index ((imports (list imported)) (index s32) (name string)) s32
-  (if (i32.lt_s index 0) -1
-    (if (string=? name (imported.name (list-get imports index))) index
-      (import-index imports (i32.sub index 1) name))))
-
-; ---- What a require brings in ----------------------------------------------
-; A require names an import set, and import sets nest:
-;
-;   NAME                       every name module NAME provides
-;   (only-in SET name ...)     only those names of SET
-;   (prefix-in PREFIX SET)     SET, each name with PREFIX in front
-;
-; so (prefix-in s/ (only-in str split)) brings in s/split alone. PREFIX is any symbol;
-; it is used as written, separator included. An import set only chooses which provides
-; are bound and as what; the module is loaded the same way, once, whatever the set.
-
-; The module an import set takes from, as a symbol, or why it isn't an import set.
-; Checks the whole set, so a malformed one is refused before anything loads.
-(fn import-set-module ((spec value)) value
-  (if (symbol? spec) spec
-    (let (items (items-of spec))
-      (let (head (form-head spec))
-        (if (string=? head "only-in")
-          (if (i32.lt_s (list-len items) 2) (failure "only-in expects (only-in MODULE name ...)")
-            (if (all-symbols? items 2) (import-set-module (list-get items 1))
-              (failure "only-in expects symbols after the module")))
-          (if (string=? head "prefix-in")
-            (if (i32.ne (list-len items) 3) (failure "prefix-in expects (prefix-in PREFIX MODULE)")
-              (if (symbol? (list-get items 1)) (import-set-module (list-get items 2))
-                (failure "prefix-in expects a symbol prefix")))
-            (failure "require expects a module name, (only-in MODULE name ...) or (prefix-in PREFIX MODULE)")))))))
-(fn all-symbols? ((items (list value)) (index s32)) s32
-  (if (i32.ge_s index (list-len items)) 1
-    (if (symbol? (list-get items index)) (all-symbols? items (i32.add index 1)) 0)))
-
-; What a checked import set brings in from module SOURCE, which provides EXPORTS.
-; MISSING is the first name an only-in asks for that isn't there, or "".
-(record import-set (names (list imported)) (missing string))
-; The ones among MACROS come in as macros.
-(fn import-set-of ((spec value) (source string) (exports (list string)) (macros (list binding))) import-set
-  (if (symbol? spec) (import-set (plain-imports exports 0 source macros (list-new imported)) "")
-    (let (items (items-of spec))
-      (if (string=? (form-head spec) "only-in")
-        (let (inner (import-set-of (list-get items 1) source exports macros))
-          (if (string-len (import-set.missing inner)) inner
-            (only-imports (import-set.names inner) items 2 (list-new imported))))
-        (let (inner (import-set-of (list-get items 2) source exports macros))
-          (import-set
-            (prefix-imports (symbol-name (list-get items 1)) (import-set.names inner) 0 (list-new imported))
-            (import-set.missing inner)))))))
-(fn plain-imports ((exports (list string)) (index s32) (source string) (macros (list binding)) (out (list imported))) (list imported)
-  (if (i32.ge_s index (list-len exports)) out
-    (plain-imports exports (i32.add index 1) source macros
-      (list-push out (imported (list-get exports index) source (list-get exports index)
-        (i32.eq (unbound-in? (list-get exports index) macros) 0))))))
-(fn only-imports ((names (list imported)) (items (list value)) (index s32) (out (list imported))) import-set
-  (if (i32.ge_s index (list-len items)) (import-set out "")
-    (let (n (symbol-name (list-get items index)))
-      (let (at (import-index names (i32.sub (list-len names) 1) n))
-        (if (i32.lt_s at 0) (import-set out n)
-          (only-imports names items (i32.add index 1) (list-push out (list-get names at))))))))
-(fn prefix-imports ((prefix string) (names (list imported)) (index s32) (out (list imported))) (list imported)
-  (if (i32.ge_s index (list-len names)) out
-    (let (i (list-get names index))
-      (prefix-imports prefix names (i32.add index 1)
-        (list-push out (imported (string-append prefix (imported.name i)) (imported.source i) (imported.export i) (imported.macro? i)))))))
-
-(fn same-import? ((a imported) (b imported)) s32
-  (i32.and (string=? (imported.source a) (imported.source b)) (string=? (imported.export a) (imported.export b))))
 (fn current-import ((name string)) s32
   (import-index (global.get $current-imports) (i32.sub (list-len (global.get $current-imports)) 1) name))
 
@@ -641,20 +572,12 @@
 (fn imports-problem ((names (list imported)) (index s32) (env (list binding)) (macros (list binding))) value
   (if (i32.ge_s index (list-len names)) (nil)
     (let (i (list-get names index))
-      (let (at (current-import (imported.name i)))
-        (if (if (i32.lt_s at 0) 0 (i32.eq (same-import? (list-get (global.get $current-imports) at) i) 0))
-          (import-conflict (list-get (global.get $current-imports) at) i)
+      (let (problem (import-problem (global.get $current-imports) i))
+        (if (failed? problem) problem
           (if (if (imported.macro? i) 0 (unbound-in? (imported.export i) env))
             (failure (string-append "module " (string-append (imported.source i) (string-append " provides undefined name " (imported.export i)))))
             (if (if (imported.macro? i) (defmacro? (macro-named (imported.export i) macros)) 0) (provide-defmacro-problem (imported.export i))
               (imports-problem names (i32.add index 1) env macros))))))))
-(fn import-conflict ((prior imported) (new imported)) value
-  (let (source (imported.source new))
-    (failure (string-append "conflicting import: " (string-append (imported.name new)
-      (string-append " from " (string-append (imported.source prior)
-        (string-append " and " (string-append source
-          (string-append "; rename one side, like (require (prefix-in " (string-append source
-            (string-append "/ " (string-append source ")), or take only some names with only-in")))))))))))))
 
 ; Bind checked imports into the current module, each wrapped if contracted. One already
 ; bound from the same provide is left as it is.
@@ -713,7 +636,7 @@
       (let (m (list-get (global.get $modules) index))
         (let (set (import-set-of spec name (module.exports m) (module.macros m)))
           (if (string-len (import-set.missing set))
-            (failure (string-append "only-in: module " (string-append name (string-append " does not provide " (import-set.missing set)))))
+            (missing-import name (import-set.missing set))
             (let (problem (imports-problem (import-set.names set) 0 (module.env m) (module.macros m)))
               (if (failed? problem) problem
                 (bind-imports (import-set.names set) 0 (module.env m) (module.macros m))))))))))
@@ -924,12 +847,6 @@
   (if (i32.ge_s index (list-len items)) out
     (replace-at items target v (i32.add index 1)
       (list-push out (if (i32.eq index target) v (list-get items index))))))
-
-(fn drop-at ((items (list T)) (target s32) (index s32) (out (list T))) (list T)
-  (where T)
-  (if (i32.ge_s index (list-len items)) out
-    (drop-at items target (i32.add index 1)
-      (if (i32.eq index target) out (list-push out (list-get items index))))))
 
 ; Declare a record or variant: a new entry, unless this replaces M's own
 ; declaration and is identical to it (same kind, and the same field or case

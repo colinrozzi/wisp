@@ -7,15 +7,14 @@
 (include "host-names.wisp")
 (include "hints.wisp")
 (include "program-ir.wisp")
+(include "imports.wisp")
 (include "macros.wisp")
 (include "syntax-rules.wisp")
 (include "syntax-case.wisp")
 
-; The package runs one source at a time, with no actor or host effects.
+; Each build has an isolated module graph and no actor or host effects.
 (global $current-module string mut 0)
-(fn module-macros ((name string)) (list binding) (global.get $session-macros))
-(fn macro-import ((name string)) s32 -1)
-(fn forget-macro-import ((name string)) s32 0)
+(include "compiler-macros.wisp")
 (fn failure-in ((form value) (v value)) value v)
 
 ; A form as the compiler takes it. A number has its type's name, "" for an integer literal
@@ -24,6 +23,7 @@
   (form-name string)
   (form-local string string)
   (form-private string string)
+  (form-home string string)
   (form-text (list u8))
   (form-integer s64 string)
   (form-float f64 string)
@@ -49,7 +49,9 @@
   (if (string=? home " lexical") (form-local name key)
     (let (defs (global.get $private-definitions))
       (let (i (binding-index defs (i32.sub (list-len defs) 1) key))
-        (if (i32.lt_s i 0) (form-name name)
+        (if (i32.lt_s i 0)
+          (if (i32.or (string=? home "") (string=? home (global.get $current-module)))
+            (form-name name) (form-home name home))
           (form-private name (string-append " private:" (show (integer i)))))))))
 
 (fn to-form ((v value)) form
@@ -78,40 +80,77 @@
   (if (i32.ge_s index (string-len s)) out
     (text-bytes s (i32.add index 1) (list-push out (u8 (string-ref s index))))))
 
+; Discover literal dependencies before expansion. The host resolves paths
+; and supplies interfaces in this order without executing any initializer.
+(fn dependencies ((xs (list value)) (i s32) (out (list value))) value
+  (if (i32.ge_s i (list-len xs)) (sequence out)
+    (let (v (list-get xs i))
+      (if (string=? (form-head v) "require")
+        (let (parts (items-of v))
+          (if (i32.ne (list-len parts) 3) (failure "require needs (require alias \"path\")")
+            (let (source (import-set-module (list-get parts 1)))
+              (if (failed? source) source
+                (dependencies xs (i32.add i 1) (list-push out (list-get parts 2)))))))
+        (dependencies xs (i32.add i 1) out)))))
+
+(fn compile-item ((item value)) value
+  (if (macro-declaration? (form-head item))
+    (let (result (redeclare-macro item)) (if (failed? result) result item))
+    (if (string=? (form-head item) "require")
+      (link-require (list-get (items-of item) 1))
+      (let (expanded (lower-form item))
+        (if (string=? (form-head expanded) "require")
+          (failure "require must be a source directive") expanded)))))
+
 (fn compile-body ((body (list value)) (i s32) (out (list value))) value
   (if (i32.ge_s i (list-len body)) (sequence out)
-    (let (item (list-get body i))
-     (let (expanded (if (macro-declaration? (form-head item)) item (lower-form item)))
+    (let (expanded (compile-item (list-get body i)))
       (if (failed? expanded) expanded
         (begin
           (remember-private expanded)
-          (compile-body body (i32.add i 1) (list-push out expanded))))))))
+          (compile-body body (i32.add i 1) (list-push out expanded)))))))
 
-; Granite runtime declarations are also read through this package. Only a
-; Wisp module enters expansion and lexical resolution.
-(fn compile-source ((forms value)) value
-  (begin
-    (global.set $private-definitions (list-new binding))
-    (compile-module forms)))
-
-(fn compile-module ((forms value)) value
-  (if (i32.ne (list-len (items-of forms)) 1) forms
+(fn compile-module ((forms value) (scan s32)) value
+  (if (i32.ne (list-len (items-of forms)) 1) (if scan (nil) forms)
     (let (v (list-get (items-of forms) 0))
       (let (xs (items-of v))
-        (if (i32.or (i32.lt_s (list-len xs) 2) (i32.eq (string=? (form-head v) "module") 0)) forms
+        (if (i32.or (i32.lt_s (list-len xs) 2) (i32.eq (string=? (form-head v) "module") 0)) (if scan (nil) forms)
           (begin
             (global.set $current-module (symbol-name (list-get xs 1)))
-            (global.set $session-macros (list-new binding))
-            (let (declared (declare-macros xs 0))
-              (if (failed? declared) declared
-                (let (result (compile-body xs 2 (ir-prefix (list-get xs 0) (list-get xs 1))))
-                  (if (failed? result) result (sequence (list-push (list-new value) result))))))))))))
+            (if scan (dependencies xs 2 (list-new value))
+              (begin
+                (global.set $session-macros (list-new binding))
+                (global.set $compiler-imports (list-new imported))
+                (global.set $provider-index 0)
+                (let (declared (declare-macros xs 0))
+                  (if (failed? declared) declared
+                    (let (result (finish-linked-module
+                            (compile-body xs 2 (ir-prefix (list-get xs 0) (list-get xs 1)))))
+                      (if (failed? result) result (sequence (list-push (list-new value) result))))))))))))))
 
-(export (fn read-source ((source string)) (result (list form) unreadable)
-  (let (forms (compile-source (read-forms source 0 (list-new value))))
-    (value-case forms
-      ((failure message) (err (list form) unreadable (unreadable (global.get $failure-line) (global.get $failure-column) message)))
-      (else (ok (list form) unreadable (to-forms (items-of forms) 0 (list-new form))))))))
+; mode 0 reads Granite runtime declarations, 1 discovers paths, 2 expands.
+(fn read-mode ((source string) (mode s32)) (result (list form) unreadable)
+  (begin
+    (global.set $private-definitions (list-new binding))
+    (let (parsed (read-forms source 0 (list-new value)))
+      (value-case parsed
+        ((failure message) (err (list form) unreadable (unreadable (global.get $failure-line) (global.get $failure-column) message)))
+        (else
+          (let (forms (if mode (compile-module parsed (i32.eq mode 1)) parsed))
+            (value-case forms
+              ((failure problem) (err (list form) unreadable
+                (unreadable 0 0 (string-append (global.get $current-module) (string-append ": " problem)))))
+              (else (ok (list form) unreadable (to-forms (items-of forms) 0 (list-new form)))))))))))
+
+(export (fn read-source ((source string)) (result (list form) unreadable) (read-mode source 0)))
+(export (fn read-requires ((source string)) (result (list form) unreadable) (read-mode source 1)))
+(global $tables-ready s32 mut 0)
+(export (fn read-linked ((source string) (providers (list (list string)))) (result (list form) unreadable)
+  (begin
+    (if (global.get $tables-ready) 0
+      (begin (global.set $tables (list-new transformer-table)) (global.set $tables-ready 1) 0))
+    (global.set $providers providers)
+    (read-mode source 2))))
 
 ; Why compiled code can't use NAME, which no module defines: "" if it is one of the
 ; runtime's own functions, and otherwise the session's error for a name it doesn't have.

@@ -3,7 +3,7 @@
 //! definition of Wisp's syntax, and a module reads the same compiled as interpreted.
 //! Granite's tokenizer reads Granite only.
 
-use crate::interpreter::SourceReader;
+use crate::interpreter::{FrontendSession, SourceReader};
 use anyhow::{Result, anyhow, bail};
 use pack::abi::Value as PackValue;
 use std::collections::BTreeMap;
@@ -19,6 +19,10 @@ pub(crate) enum Form {
     Local {
         name: String,
         key: String,
+    },
+    Home {
+        name: String,
+        module: String,
     },
     Private {
         name: String,
@@ -77,12 +81,68 @@ pub(crate) fn read_forms(path: &Path, runtime: &Path) -> std::result::Result<Vec
     let answer = reader(&runtime.with_file_name("read-module.wisp"))
         .and_then(|reader| reader.read(&text))
         .map_err(failed)?;
+    decode_forms(path, &text, answer)
+}
+
+fn decode_forms(
+    path: &Path,
+    text: &str,
+    answer: PackValue,
+) -> std::result::Result<Vec<Form>, String> {
+    let name = path.display().to_string();
+    let failed = |e: anyhow::Error| format!("{name}: the Wisp reader failed: {e:#}");
     match answer {
         PackValue::Result { value: Ok(v), .. } => forms(*v).map_err(failed),
         PackValue::Result { value: Err(e), .. } => {
-            Err(read_error(*e, &text, &name).map_err(failed)?)
+            Err(read_error(*e, text, &name).map_err(failed)?)
         }
         other => Err(failed(unexpected(&other))),
+    }
+}
+
+pub(crate) fn frontend(runtime: &Path) -> std::result::Result<FrontendSession, String> {
+    reader(&runtime.with_file_name("read-module.wisp"))
+        .and_then(|r| r.session())
+        .map_err(|e| e.to_string())
+}
+
+impl FrontendSession {
+    pub(crate) fn dependencies(
+        &mut self,
+        path: &Path,
+        text: &str,
+    ) -> std::result::Result<Vec<Form>, String> {
+        let value = self
+            .call("read-requires", &PackValue::String(text.into()))
+            .map_err(|e| e.to_string())?;
+        decode_forms(path, text, value)
+    }
+
+    pub(crate) fn expand(
+        &mut self,
+        path: &Path,
+        text: &str,
+        providers: Vec<Vec<String>>,
+    ) -> std::result::Result<Vec<Form>, String> {
+        use pack::abi::ValueType;
+        let rows = providers
+            .into_iter()
+            .map(|row| PackValue::List {
+                elem_type: ValueType::String,
+                items: row.into_iter().map(PackValue::String).collect(),
+            })
+            .collect();
+        let input = PackValue::Tuple(vec![
+            PackValue::String(text.into()),
+            PackValue::List {
+                elem_type: ValueType::List(Box::new(ValueType::String)),
+                items: rows,
+            },
+        ]);
+        let value = self
+            .call("read-linked", &input)
+            .map_err(|e| e.to_string())?;
+        decode_forms(path, text, value)
     }
 }
 
@@ -136,6 +196,9 @@ fn form(value: PackValue) -> Result<Form> {
     Ok(match (case_name.as_str(), parts.next(), parts.next()) {
         ("form-local", Some(PackValue::String(name)), Some(PackValue::String(key))) => {
             Form::Local { name, key }
+        }
+        ("form-home", Some(PackValue::String(name)), Some(PackValue::String(module))) => {
+            Form::Home { name, module }
         }
         ("form-private", Some(PackValue::String(name)), Some(PackValue::String(key))) => {
             Form::Private { name, key }
@@ -196,6 +259,9 @@ fn read_error(value: PackValue, text: &str, file: &str) -> Result<String> {
     else {
         return Err(unexpected(&value));
     };
+    if *line == 0 {
+        return Ok(message.clone());
+    }
     let place = format!("line {line}, column {column}: ");
     let message = message.strip_prefix(&place).unwrap_or(message);
     let (line, column) = (*line as usize, *column as usize);

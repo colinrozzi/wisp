@@ -401,15 +401,37 @@ impl SourcePackage {
 
     /// What `export` gives for `source`.
     fn call(&self, export: &str, source: &str) -> Result<Value> {
+        self.call_value(export, &Value::String(source.into()))
+    }
+
+    fn call_value(&self, export: &str, input: &Value) -> Result<Value> {
+        self.session()?.call(export, input)
+    }
+
+    fn session(&self) -> Result<FrontendSession> {
         let mut store = Store::new(self.module.engine(), ());
         let instance = Linker::new(self.module.engine()).instantiate(&mut store, &self.module)?;
-        let memory = instance
-            .get_memory(&mut store, "memory")
+        Ok(FrontendSession { store, instance })
+    }
+}
+
+/// One module graph gets a fresh expander and retains definition environments
+/// only until the graph has been lowered.
+pub(crate) struct FrontendSession {
+    store: Store<()>,
+    instance: wasmtime::Instance,
+}
+
+impl FrontendSession {
+    pub(crate) fn call(&mut self, export: &str, input: &Value) -> Result<Value> {
+        let store = &mut self.store;
+        let memory = self
+            .instance
+            .get_memory(&mut *store, "memory")
             .context("package has no memory")?;
-        let alloc = instance.get_typed_func(&mut store, "__pack_alloc")?;
-        let export = instance.get_typed_func(&mut store, export)?;
-        let input = Value::String(source.into());
-        call_for_value(&mut store, memory, &alloc, &export, &input)
+        let alloc = self.instance.get_typed_func(&mut *store, "__pack_alloc")?;
+        let export = self.instance.get_typed_func(&mut *store, export)?;
+        call_for_value(store, memory, &alloc, &export, input)
     }
 }
 
@@ -438,6 +460,10 @@ impl Checker {
 pub(crate) struct SourceReader(SourcePackage);
 
 impl SourceReader {
+    pub(crate) fn session(&self) -> Result<FrontendSession> {
+        self.0.session()
+    }
+
     pub(crate) fn from_wasm(wasm: &[u8]) -> Result<Self> {
         SourcePackage::from_wasm(wasm).map(Self)
     }
