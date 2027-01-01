@@ -176,7 +176,8 @@
 ; Top-level forms that aren't expanded as a whole: a module expands its own body, with its
 ; own macros, and provide and require name things, macros among them, rather than use them.
 (fn unexpanded? ((name string)) s32
-  (i32.or (string=? name "module") (i32.or (string=? name "provide") (string=? name "require"))))
+  (i32.or (i32.or (string=? name "module") (string=? name "in-module"))
+    (i32.or (string=? name "provide") (string=? name "require"))))
 (fn expand-macro-items ((items (list value)) (index s32) (depth s32) (top s32) (made s32) (out (list value))) value
   (if (i32.ge_s index (list-len items)) (sequence out)
     (let (v (expand-macro-form (list-get items index) depth top made))

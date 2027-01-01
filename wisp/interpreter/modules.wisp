@@ -789,7 +789,7 @@
               (failure (string-append "module " (string-append name (string-append " provides undefined name " missing)))))
             (begin
               (set-module-source name (module.source old))
-              (rebind-importers name fresh))))))))
+              (rebind-importers name fresh ""))))))))
 
 ; Put the old module back, discarding whatever the failed reload registered.
 (fn restore-module ((name string) (old module) (error value)) value
@@ -812,16 +812,18 @@
 ; One importer's env/macros/imports after a reload, plus the names dropped so far.
 (record rebound (env (list binding)) (macros (list binding)) (imports (list imported)) (dropped (list string)))
 
+; ONLY selects one export for an interactive edit. Reload passes "" for all.
 ; Walk one importer's imports. An import from SOURCE-NAME that the new version FRESH
 ; still provides is overwritten, under the name it was imported as, with the new value or
 ; macro (the overwrite path require's idempotent skip lacks); one it no longer provides is
 ; unbound and reported. Imports from other modules pass through. drop-binding copies, so
 ; the importer's original lists are never mutated.
-(fn rebind-imports ((source-name string) (fresh module) (imports (list imported)) (index s32) (acc rebound)) rebound
+(fn rebind-imports ((source-name string) (fresh module) (only string) (imports (list imported)) (index s32) (acc rebound)) rebound
   (if (i32.ge_s index (list-len imports)) acc
     (let (entry (list-get imports index))
-      (rebind-imports source-name fresh imports (i32.add index 1)
-        (if (i32.eq (string=? source-name (imported.source entry)) 0)
+      (rebind-imports source-name fresh only imports (i32.add index 1)
+        (if (i32.or (i32.eq (string=? source-name (imported.source entry)) 0)
+              (if (string-len only) (i32.eq (string=? only (imported.export entry)) 0) 0))
           (rebound (rebound.env acc) (rebound.macros acc) (list-push (rebound.imports acc) entry) (rebound.dropped acc))
           (let (n (imported.name entry))
             (let (env (if (imported.macro? entry) (rebound.env acc) (drop-binding (rebound.env acc) 0 n (list-new binding))))
@@ -843,12 +845,12 @@
           (rebound.dropped acc))))))
 
 ; Refresh every suspended module in the registry; returns the dropped names.
-(fn rebind-modules ((mods (list module)) (index s32) (source-name string) (fresh module) (out (list module)) (dropped (list string))) (list string)
+(fn rebind-modules ((mods (list module)) (index s32) (source-name string) (fresh module) (only string) (out (list module)) (dropped (list string))) (list string)
   (if (i32.ge_s index (list-len mods))
     (begin (global.set $modules out) dropped)
     (let (m (list-get mods index))
-      (let (r (rebind-imports source-name fresh (module.imports m) 0 (rebound (module.env m) (module.macros m) (list-new imported) dropped)))
-        (rebind-modules mods (i32.add index 1) source-name fresh
+      (let (r (rebind-imports source-name fresh only (module.imports m) 0 (rebound (module.env m) (module.macros m) (list-new imported) dropped)))
+        (rebind-modules mods (i32.add index 1) source-name fresh only
           (list-push out (module (module.name m) (rebound.env r) (module.exports m) (rebound.imports r) (module.source m) (rebound.macros r)))
           (rebound.dropped r))))))
 
@@ -857,9 +859,9 @@
     (name-symbols names (i32.add index 1) (list-push out (symbol (list-get names index))))))
 
 ; Refresh the suspended modules, then the current one (which lives in the globals).
-(fn rebind-importers ((name string) (fresh module)) value
-  (let (dropped (rebind-modules (global.get $modules) 0 name fresh (list-new module) (list-new string)))
-    (let (r (rebind-imports name fresh (global.get $current-imports) 0 (rebound (global.get $bindings) (global.get $session-macros) (list-new imported) dropped)))
+(fn rebind-importers ((name string) (fresh module) (only string)) value
+  (let (dropped (rebind-modules (global.get $modules) 0 name fresh only (list-new module) (list-new string)))
+    (let (r (rebind-imports name fresh only (global.get $current-imports) 0 (rebound (global.get $bindings) (global.get $session-macros) (list-new imported) dropped)))
       (begin
         (global.set $bindings (rebound.env r))
         (global.set $session-macros (rebound.macros r))
@@ -1109,3 +1111,41 @@
                   0))
               0)))
         (retire-declarations keys (i32.add index 1))))))
+
+; Experiment: (in-module NAME (define ...)) replaces one existing binding.
+; Only the session can request an edit, never a module being loaded.
+(fn eval-in-module ((items (list value)) (depth s32) (top s32)) value
+  (if (i32.eq (i32.and top (string=? (global.get $current-module) "main")) 0)
+    (failure "in-module is only supported at session top level")
+    (if (i32.ne (list-len items) 3) (failure "in-module expects a module and one define")
+      (let (name (symbol-name (list-get items 1)))
+        (if (i32.eq (module-loaded? name) 0) (failure (string-append "expected a loaded module: " name))
+          (if (list-len (compiled-module-exports name)) (failure "cannot edit a compiled module")
+            (edit-module name (list-get items 2) depth)))))))
+
+; Expand in the target's macro environment. Restore the session before
+; returning an error or refreshing copies of the edited export.
+(fn edit-module ((name string) (form value) (depth s32)) value
+  (begin
+    (switch-module name)
+    (let (expanded (expand-top-form form))
+      (let (result (if (failed? expanded) expanded (edit-definition expanded depth)))
+        (begin
+          (switch-module "main")
+          (if (failed? result) result
+            (let (index (find-module (global.get $modules) (i32.sub (list-len (global.get $modules)) 1) name))
+              (rebind-importers name (list-get (global.get $modules) index) (symbol-name result)))))))))
+
+(fn edit-definition ((form value) (depth s32)) value
+  (let (items (items-of form))
+    (if (i32.or (i32.lt_s (list-len items) 3) (i32.eq (string=? (form-head form) "define") 0))
+      (failure "expected one define")
+      (let (header (list-get items 1))
+        (let (key (if (sequence? header) (form-head header) (binding-key header)))
+          (if (i32.ge_s (current-import key) 0) (failure "edit the definition in its exporting module")
+            (let (old (lookup-local key (global.get $bindings) (i32.sub (list-len (global.get $bindings)) 1)))
+              (if (failed? old) (failure (string-append "no local definition: " key))
+                (if (value-case old ((map-value m) 1) ((vector-value v) 1) (else 0))
+                  (failure "replacing live maps and vectors needs an explicit reset")
+                  (let (v (eval-define items (list-new binding) depth 1))
+                    (if (failed? v) v (symbol key))))))))))))
