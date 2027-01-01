@@ -49,8 +49,26 @@ runnable root or compiling its reachable graph requires complete resolution.
 Keep source origins alongside nodes so two uses of identical code can still
 point to different lines.
 
+## Review findings and baseline
+
+The [review of the lexical experiment](https://github.com/colinrozzi/wisp/pull/277#pullrequestreview-6584861664)
+reports 250 tests passed and four ignored with the pinned dependencies.
+That run predates the review fixes. Check the new head separately, including
+lint and the daemon tests. Keep these regressions in the baseline.
+
+- A local definition shadowing an import survives provider edits and rollback.
+- Repeating the exact source keeps captured state. Changed closures with
+  captures, containers and possible handles require explicit reset.
+- Only a literal definition can be edited. A constructor is a declaration.
+- A macro's private top-level binder stays distinct from a caller's same-named
+  variable. Without a caller binding, both paths report an unbound name.
+- A field named `let` in a record retains its declared type.
+
 ## Landing sequence
 
+Keep the milestone letters from the original discussion. After D, build
+the compiler (F) first so the existing interpreter can check the graph.
+Review performance and equivalence before switching sessions (E).
 Each change below should be independently reviewable. Keep the current
 execution paths as test oracles during migration. Compare results on fresh
 instances with recorded host inputs so differential tests never repeat real
@@ -99,7 +117,9 @@ useful source diagnostics even when a dependency cannot load.
 
 Compute strongly connected components of resolved definition references.
 Encode references within a component as member indices and outgoing
-references as dependency IDs. Hash each group once. Identify a member by
+references to pure definitions as dependency IDs. A reference to an
+initialized binding also carries its logical address (module and binding
+name initially). Hash each group once. Identify a member by
 the group ID and index. Propose source order for member numbering initially.
 Reordering a recursive group can therefore change its ID.
 
@@ -109,31 +129,20 @@ comments, source paths, local display names and macro freshness counters.
 Keep compiled artifact keys separate so target and toolchain changes can
 invalidate a build without changing source identity.
 
+The root starts from public exports, requested entry points and handlers
+that Theater dispatches by name. Preserve every initializer in every loaded
+module in execution order, including unused values. A failed initializer
+prevents later effects. Normalize introduced names independently of the
+macro expansion counter.
+
 **Exit test.** Two fresh sessions with different macro histories produce
 the same root. Rename a local and move a comment without changing it.
 Change one member of a mutually recursive pair and verify both members and
 their callers change IDs while an unrelated definition keeps its ID.
+Two maps with identical initializers can share code. Functions differing
+only in which map they write must have different IDs. Dispatch a handler
+with no static callers and observe the effect of an unused initializer.
 Removing a required object must report its ID and referring definition.
-
-### E. Execute the graph in a session
-
-Evaluate nodes with the existing runtime, capabilities, step limits and
-tail-call machinery. Choose a code root on entry and keep it through the
-call. Saved callbacks follow the workspace on their next invocation unless
-explicitly pinned. Pinning retains code. Live state remains actor-local.
-
-Stage edits before switching roots. Follow the
-[live binding rules](LIVE-PROGRAMS.md#what-happens-to-live-state) for
-unchanged, directly edited and potentially stale values. Keep aliases
-shared and separately initialized maps separate. Reject destructive resets
-until explicitly requested. Document which external effects cannot be undone
-if an initializer fails. Release old graphs when no call or pin needs them.
-
-**Exit test.** Edit a helper during a call. The active call finishes on the
-old code, the next call sees the edit and a pinned callback keeps the old
-code. Test discard, reload, failed validation and repeated edits around a
-live map. Check bounded stack use under deep tail recursion and bounded
-retention after releasing pins.
 
 ### F. Compile a selected root
 
@@ -146,6 +155,31 @@ selected graph after the workspace moves on.
 log. Each must agree with its interpreted result. Compare initialization
 through a bundle require and a direct export call, including repeated calls
 after failure. Run the eventmodel differential corpus on both.
+
+### E. Execute the graph in a session
+
+Evaluate nodes with the existing runtime, capabilities, step limits and
+tail-call machinery. Keep the versioned target for hashing, builds and pins.
+For live execution, resolve the binding address against the current workspace.
+A saved callback keeps its own body and captures. On invocation it looks up
+current helpers. Report a missing helper at its use site if it was removed.
+A pin fixes helper versions and constants. Mutable cells remain actor-local
+and shared across versions.
+
+Stage edits before switching roots. Follow the
+[live binding rules](LIVE-PROGRAMS.md#what-happens-to-live-state) for
+unchanged, directly edited and potentially stale values. Keep aliases
+shared and separately initialized maps separate. Reject destructive resets
+until explicitly requested. Document which external effects cannot be undone
+if an initializer fails. Release old graphs when no call or pin needs them.
+
+**Exit test.** Submit an edit from another client during computation and
+during a waiting host call. Verify that both edits queue until the active
+call finishes. Keep serialized delivery unless concurrency is introduced.
+For the [saved callback example](LIVE-PROGRAMS.md#what-happens-during-a-live-edit),
+check fresh, saved and pinned results of 15, 8 and 5. Test discard, reload, failed validation and repeated edits around a
+live map. Check bounded stack use under deep tail recursion and bounded
+retention after releasing pins.
 
 ### G. Ship the workflow and remove duplicate paths
 
@@ -166,14 +200,16 @@ Repeat A's measurements with a leaf edit and a widely used helper edit.
 Report definitions revisited, latency, retained memory, build time and
 artifact size. Review regressions before removing the comparison paths.
 
-## Decisions for review
+## Proposed release criteria after review
 
-1. Is source order acceptable for recursive member numbering, given the
-   extra invalidation on reorder?
-2. Should replacement of a value containing a possible open handle be
-   blocked until reset, or can the actor reliably identify owned resources?
-3. Which workloads and regression limits should gate the backend switch?
-   Set these after the baseline and before migrating execution.
+- Accept source order for recursive members and document reorder invalidation.
+- Block replacement of possible open handles until an explicit reset.
+  The experiment refuses ambiguous replacements. The reset operation still
+  needs to show what state it will discard before the user opts in.
+- Start with a 10% execution regression budget on repeated, matched runs
+  of points and eventmodel. Report median and p95 edit latency separately
+  for a leaf and a widely used helper. Set the interactive budget from the
+  pinned baseline before switching execution.
 
 This project ends at local execution and compilation from in-memory roots.
 Distribution, a permanent storage format and immutable revision history
