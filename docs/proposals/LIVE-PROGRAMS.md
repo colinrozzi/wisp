@@ -45,12 +45,10 @@ context so the developer can change the private definition at its source.
 (require points "points.wisp")
 (score 3)                      ; 6
 
-(in-module points)             ; proposed editing command
-(define bonus 5)
-(diff)                         ; one definition changed, 2 → 5
-(in-module main)
+(in-module points (define bonus 5))
+(in-module points (diff))      ; one definition changed, 2 → 5
 (score 3)                      ; 15, through the existing import
-(save points)                  ; write the revised source
+(in-module points (save))      ; write the revised source
 ```
 
 After the session ends, loading the saved file and compiling it should both
@@ -180,8 +178,10 @@ Wisp state is usually a vector or map held by a `define`. Content alone
 cannot identify it: two definitions of `(hash-map)` have the same code and
 must still be two maps. Each actor therefore keeps a table of **live
 bindings**, identified by module and name. The graph says how to initialize
-a binding. The actor holds its current value. Binding identity stays out of
-the program ID, so the ID remains reproducible.
+a binding. The actor holds its current value. The program ID includes the logical
+address of each referenced state binding so writes to two distinct maps
+remain distinguishable. Actor-specific handles and mutable contents stay
+out of the ID.
 
 An edit treats each binding by what happened to it.
 
@@ -270,6 +270,8 @@ to execute.
 
 ## How we would decide whether to ship
 
+The [implementation plan](SHARED-WISP-IR-PLAN.md) refines this original
+sequence by compiling a selected root before moving sessions onto the graph.
 Work in stages behind the existing development interfaces. Each stage is
 tested on its own, and the first three are useful even if the work stops there.
 

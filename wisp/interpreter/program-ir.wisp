@@ -63,12 +63,19 @@
 (fn lower-form ((form value)) value
   (ir-top (expand-top-form form)))
 
+; Declaration headers contain field, parameter and type syntax. fn-shape
+; isolates executable bodies for typed functions and instance methods.
+(fn declaration-syntax? ((head string)) s32
+  (i32.or (i32.or (string=? head "record") (string=? head "variant"))
+    (i32.or (i32.or (string=? head "trait") (string=? head "instance"))
+      (i32.or (string=? head "fn") (i32.or (string=? head "export") (string=? head "derive"))))))
+
 (fn ir-top ((v value)) value
   (let (head (form-head v))
     (if (unexpanded? head) (if (string=? head "provide") (check-provide v (items-of v) 1) v)
       (if (string=? head "define") (ir-definition v)
         (if (string=? head "begin") (ir-top-items (items-of v) 0 (list-new value))
-          (ir-expr v (list-new binding)))))))
+          (if (declaration-syntax? head) v (ir-expr v (list-new binding))))))))
 
 (fn ir-top-items ((xs (list value)) (i s32) (out (list value))) value
   (if (i32.ge_s i (list-len xs)) (sequence out)

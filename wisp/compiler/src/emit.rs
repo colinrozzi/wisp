@@ -219,6 +219,7 @@ fn pure(e: &Form) -> bool {
         | Form::Float { .. }
         | Form::Str(..)
         | Form::Bytes(..)
+        | Form::Private { .. }
         | Form::Local { .. }
         | Form::Sym(..) => true,
         Form::List(v) => match v.first().and_then(sym) {
@@ -241,7 +242,7 @@ fn pure(e: &Form) -> bool {
 fn sym(e: &Form) -> Option<&str> {
     match e {
         Form::Sym(s) => Some(s),
-        Form::Local { key, .. } => Some(key),
+        Form::Local { key, .. } | Form::Private { key, .. } => Some(key),
         _ => None,
     }
 }
@@ -731,7 +732,7 @@ fn pattern_names(pattern: &Form, out: &mut Vec<String>) -> Result<(), String> {
 /// A form as source, for an error to name it.
 fn shown(e: &Form) -> String {
     match e {
-        Form::Sym(s) | Form::Local { name: s, .. } => s.clone(),
+        Form::Sym(s) | Form::Private { name: s, .. } | Form::Local { name: s, .. } => s.clone(),
         Form::Int { value, .. } => value.to_string(),
         Form::Float { value, .. } => format!("{value:?}"),
         Form::Str(s) => granite_string(s),
@@ -1006,7 +1007,9 @@ impl Emitter {
             return Ok(n);
         }
         Ok(match e {
-            Form::Local { name, .. } => format!("(symbol {})", granite_string(name)),
+            Form::Private { name, .. } | Form::Local { name, .. } => {
+                format!("(symbol {})", granite_string(name))
+            }
             Form::Sym(s) => match s.as_str() {
                 "true" | "#t" => "(boolean 1)".into(),
                 "false" | "#f" => "(boolean 0)".into(),
@@ -1036,7 +1039,7 @@ impl Emitter {
                 .find(|l| &l.name == key)
                 .map(|l| l.expr.clone())
                 .ok_or_else(|| format!("missing lexical slot for {name}")),
-            Form::Sym(s) => self.global_value(s),
+            Form::Sym(s) | Form::Private { key: s, .. } => self.global_value(s),
             Form::List(v) if v.is_empty() => Err("() can't be evaluated".into()),
             Form::List(v) => self.form(v, locals),
             other => Err(format!("{other:?} isn't in the compiled subset")),
@@ -1094,7 +1097,7 @@ impl Emitter {
             let form = v.iter().map(shown).collect::<Vec<_>>().join(" ");
             return Err(format!("({form}) isn't in the compiled subset"));
         }
-        if let Form::Sym(head) = &v[0] {
+        if let Form::Sym(head) | Form::Private { key: head, .. } = &v[0] {
             let h = head.as_str();
             if SPECIAL.contains(&h) {
                 return self.special(h, v, locals);

@@ -1102,8 +1102,7 @@ fn private_macros_expand_but_exports_require_module_linking() {
             &[root.join("..")],
             &root.join("../interpreter/runtime.wisp"),
         )
-        .err()
-        .expect("invalid module")
+        .expect_err("invalid module")
         .to_string();
         assert!(err.contains(expected), "{err}");
     }
@@ -1954,4 +1953,45 @@ fn unknown_names_are_refused_compiled() {
     }
     std::fs::remove_dir_all(&base).unwrap();
     assert!(different.is_empty(), "{}", different.join("\n"));
+}
+
+#[test]
+fn macro_introduced_definitions_are_private() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dir = std::env::temp_dir().join(format!("wisp_private_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("private.wisp");
+    let emit = |own: &str| {
+        std::fs::write(
+            &path,
+            format!(
+                "(module private (provide (contract-out (f (-> s32 s32))))
+          (define-syntax def7 (syntax-rules () ((_) (define hidden 7))))
+          (def7) {own} (define (f x) (+ x hidden)))"
+            ),
+        )
+        .unwrap();
+        wisp_compiler::emit_wisp_module(
+            &path,
+            &[root.join("..")],
+            &root.join("../interpreter/runtime.wisp"),
+        )
+    };
+    assert!(
+        emit("")
+            .expect_err("hidden must be unbound")
+            .to_string()
+            .contains("hidden")
+    );
+    let source = emit("(define hidden 100)").unwrap();
+    let mut pkg = Package::compile(&source, "private");
+    use pack::abi::Value;
+    match pkg.call(
+        "wisp:module/private.wisp-pkg--private--f",
+        Value::Tuple(vec![Value::S32(1_000_000), Value::S32(20)]),
+    ) {
+        Value::Result { value: Ok(x), .. } => assert_eq!(*x, Value::S32(120)),
+        other => panic!("{other:?}"),
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

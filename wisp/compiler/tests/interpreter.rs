@@ -3090,7 +3090,7 @@ fn live_module_edit_uses_target_macros_and_protects_live_bindings() {
     eval(&mut s, "(list (f 4) (scale 4))", "(12 8)");
     for bad in [
         "(in-module client (define f 0))",
-        "(in-module m (define cache (hash-map)))",
+        "(in-module m (define cache (vector 1)))",
         "(module another (in-module m (define f 0)))",
         "(in-module m (define (f x) (scale x x)))",
     ] {
@@ -3120,4 +3120,100 @@ fn lexical_resolution_preserves_data_and_late_bound_calls() {
         "(let (and (lambda (x y) (+ x y))) (and 20 22))",
         "42",
     );
+}
+
+#[test]
+fn live_edits_respect_binding_ownership() {
+    let mut s = session();
+    eval(
+        &mut s,
+        "(module points (provide score) (define (score n) n)) (require points) (define (score n) 999) (in-module points (define (score n) 1)) (score 3)",
+        "999",
+    );
+    eval(&mut s, "(in-module points (discard)) (score 3)", "999");
+}
+
+#[test]
+fn live_edits_cannot_replace_constructors() {
+    let mut s = session();
+    eval(
+        &mut s,
+        "(module r (provide pt mk) (record pt (x s32)) (define (mk) (pt 1)))",
+        "()",
+    );
+    assert!(
+        s.evaluate("(in-module r (define pt 3))")
+            .unwrap()
+            .starts_with("error:")
+    );
+    eval(&mut s, "(require r) (pt.x (mk))", "1");
+}
+
+#[test]
+fn live_edits_keep_captured_state() {
+    let mut s = session();
+    let hit = r#"(define hit (let (c (hash-map "n" 0)) (lambda () (begin (map-set! c "n" (+ 1 (match (map-get c "n") ((some v) v) ((none) 0)))) (match (map-get c "n") ((some v) v) ((none) 0))))))"#;
+    eval(
+        &mut s,
+        &format!(
+            "(module m (provide hit) {hit} (define nested (list (hash-map)))) (require m) (hit)"
+        ),
+        "1",
+    );
+    eval(&mut s, &format!("(in-module m {hit}) (hit)"), "2");
+    for edit in ["(define (hit) 0)", "(define nested 0)"] {
+        assert!(
+            s.evaluate(&format!("(in-module m {edit})"))
+                .unwrap()
+                .starts_with("error:")
+        );
+    }
+    eval(&mut s, "(hit)", "3");
+}
+
+#[test]
+fn record_fields_are_data() {
+    let mut s = session();
+    eval(&mut s, "(record node (let list<s32>) (b s32))", "()");
+}
+
+/// Compare the same edit with one caller and with many callers. Keep compilation
+/// and Wasmtime instantiation out of the samples. Run with --ignored --nocapture.
+#[test]
+#[ignore]
+fn measure_live_edit_latency() {
+    use std::time::Instant;
+    for callers in [1, 100] {
+        let mut s = session();
+        let mut source = String::from(
+            "(module points (provide score) (define bonus 2) (define (score n) (* n bonus))",
+        );
+        for i in 1..callers {
+            source.push_str(&format!(" (define (caller{i} n) (* n bonus))"));
+        }
+        source.push_str(") (require points)");
+        let start = Instant::now();
+        eval(&mut s, &source, "()");
+        let load = start.elapsed();
+        let mut samples = Vec::new();
+        for i in 0..101 {
+            let (edit, result) = if i % 2 == 0 {
+                ("(in-module points (define bonus 5))", "15")
+            } else {
+                ("(in-module points (define bonus 2))", "6")
+            };
+            let start = Instant::now();
+            eval(&mut s, edit, "()");
+            let elapsed = start.elapsed();
+            eval(&mut s, "(score 3)", result);
+            if i > 0 {
+                samples.push(elapsed);
+            }
+        }
+        samples.sort_unstable();
+        println!(
+            "callers={callers} load={load:?} median={:?} p95={:?}",
+            samples[49], samples[94]
+        );
+    }
 }

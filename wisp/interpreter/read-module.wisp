@@ -23,16 +23,39 @@
 (variant form
   (form-name string)
   (form-local string string)
+  (form-private string string)
   (form-text (list u8))
   (form-integer s64 string)
   (form-float f64 string)
   (form-list (list form)))
 (record unreadable (line s32) (column s32) (message string))
 
+; Only syntax keys actually bound at module scope denote private definitions.
+; Free template names still resolve in their home module. Number the private
+; binders in definition order so the expander's freshness counter stays local.
+(global $private-definitions (list binding) mut 0)
+(fn remember-private ((v value)) s32
+  (let (xs (items-of v))
+    (if (if (string=? (form-head v) "define") (i32.ge_s (list-len xs) 2) 0)
+      (value-case (list-get xs 1)
+        ((identifier name key home)
+          (begin
+            (global.set $private-definitions (upsert-binding (global.get $private-definitions) key (nil)))
+            1))
+        (else 0))
+      0)))
+
+(fn compiler-identifier ((name string) (key string) (home string)) form
+  (if (string=? home " lexical") (form-local name key)
+    (let (defs (global.get $private-definitions))
+      (let (i (binding-index defs (i32.sub (list-len defs) 1) key))
+        (if (i32.lt_s i 0) (form-name name)
+          (form-private name (string-append " private:" (show (integer i)))))))))
+
 (fn to-form ((v value)) form
   (value-case v
     ((identifier name key home)
-      (if (string=? home " lexical") (form-local name key) (form-name name)))
+      (compiler-identifier name key home))
     ((symbol name) (form-name name))
     ((text s) (form-text (text-bytes s 0 (list-new u8))))
     ((boolean b) (form-name (if b "true" "false")))
@@ -60,12 +83,18 @@
     (let (item (list-get body i))
      (let (expanded (if (macro-declaration? (form-head item)) item (lower-form item)))
       (if (failed? expanded) expanded
-        (compile-body body (i32.add i 1)
-          (list-push out expanded)))))))
+        (begin
+          (remember-private expanded)
+          (compile-body body (i32.add i 1) (list-push out expanded))))))))
 
 ; Granite runtime declarations are also read through this package. Only a
 ; Wisp module enters expansion and lexical resolution.
 (fn compile-source ((forms value)) value
+  (begin
+    (global.set $private-definitions (list-new binding))
+    (compile-module forms)))
+
+(fn compile-module ((forms value)) value
   (if (i32.ne (list-len (items-of forms)) 1) forms
     (let (v (list-get (items-of forms) 0))
       (let (xs (items-of v))
