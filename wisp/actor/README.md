@@ -770,8 +770,52 @@ $id '…'`), so you grow an environment as you go:
 (greet "theater")              ; => "hi theater"
 ```
 
-Note: use `(define name (lambda (args) body))` — the `(define (f args) …)`
-shorthand is not supported.
+### Edit a loaded module (experimental)
+
+Put this in `points.wisp` under the project root.
+
+```lisp
+(module points
+  (provide score)
+  ; Points earned per completed round.
+  (define bonus 2)
+  (define (score rounds) (* bonus rounds)))
+```
+
+Send the following forms with `theater-repl eval` or MCP `eval` in the same
+session. Each command selects its own target and returns to main.
+
+```lisp
+(require points "points.wisp")
+(score 3)                             ; 6
+(in-module points (source bonus))     ; "(define bonus 2)"
+(in-module points (define bonus 5))
+(score 3)                             ; 15
+(in-module points (changes))          ; (bonus)
+(in-module points (diff))             ; ((bonus "(define bonus 2)" "(define bonus 5)"))
+(in-module points (discard bonus))    ; omit bonus to discard every edit in points
+(score 3)                             ; 6
+(in-module points (define bonus 5))
+(in-module points (save))
+```
+
+A fresh session can now require the file and get 15. Save replaces the
+edited forms, including any comments inside them, and keeps the surrounding
+text. It checks the file against the last load or save and uses the filesystem
+handler's durable write. The check and write are separate operations, so avoid
+concurrent writers. On a conflict, copy out the diff before discarding and
+reloading. Reload refuses to overwrite pending edits.
+
+This experiment edits existing literal definitions in single-module files.
+Submit commands at session top level, separately from includes. Modules
+created in the session have no backing file. Their edits can be discarded
+but cannot be saved. Only local filesystem sources support saving.
+
+Editing updates direct imports. Other initializers do not run again, so
+computed values can be stale. Discard restores the previous binding and
+cannot undo effects. Direct map and vector replacement is blocked. Other
+resources such as socket IDs may look like ordinary values. Use pure edits
+and avoid a reload-on-save watcher if you need to retain the module's state.
 
 ### Reload on save
 

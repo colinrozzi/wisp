@@ -154,6 +154,7 @@
     (eval-named-declaration name items env depth top expected)))
 
 (fn eval-named-declaration ((name string) (items (list value)) (env (list binding)) (depth s32) (top s32) (expected string)) value
+  (if (string=? name "in-module") (placed (failure "in-module expects a direct session form") env)
   (if (string=? name "module") (placed (eval-module items depth top) env)
    (if (string=? name "provide") (placed (eval-provide items top) env)
    (if (string=? name "require") (placed (eval-require items top) env)
@@ -166,7 +167,7 @@
             (if (string=? name "variant") (placed (eval-variant items top) env)
               (if (string=? name "match") (eval-match items env depth expected)
                 (if (string=? name "export") (placed (eval-export items env depth top) env)
-                  (eval-call items env depth expected))))))))))))))
+                  (eval-call items env depth expected)))))))))))))))
 
 (fn eval-if ((items (list value)) (env (list binding)) (depth s32) (expected string)) value
   (if (i32.ne (list-len items) 4) (placed (failure "if expects condition, then, else") env)
@@ -427,6 +428,7 @@
       (global.set $bindings (list-new binding))
       (global.set $modules (list-new module))
       (global.set $current-module "main")
+      (global.set $document (clean-document ""))
       (global.set $current-exports (list-new string))
       (global.set $current-imports (list-new imported))
       (global.set $current-source "")
@@ -512,5 +514,5 @@
     (if (i32.gt_s (string-len source) (if (string-len base) 65536 4096)) (failure "source exceeds input limit")
       (let (forms (expand-source source base 0))
         (value-case forms
-          ((sequence items) (eval-program items 0 0))
+          ((sequence items) (eval-program items 0 0 (if (list-len (global.get $include-seen)) "" source)))
           (else forms))))))

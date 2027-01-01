@@ -244,6 +244,40 @@ fn imports(wasm: &[u8], calls: Arc<Mutex<Vec<String>>>, files: Files) -> HostImp
             host_fn(|_input| async move { Ok(Value::String("timer not exercised".into())) }),
         );
     }
+    {
+        let files = files.clone();
+        imports.define(
+            "theater:simple/filesystem",
+            "write-file-durable",
+            host_fn(move |input| {
+                let files = files.clone();
+                async move {
+                    let Value::Tuple(args) = input else {
+                        panic!("expected write arguments")
+                    };
+                    let [Value::String(path), content] = args.as_slice() else {
+                        panic!("write args: {args:?}")
+                    };
+                    let Value::List { items, .. } = content else {
+                        panic!("expected bytes: {content:?}")
+                    };
+                    let bytes = items
+                        .iter()
+                        .map(|v| match v {
+                            Value::U8(n) => *n,
+                            _ => panic!("expected u8"),
+                        })
+                        .collect();
+                    let mut files = files.lock().unwrap();
+                    if path == "denied.wisp" {
+                        return Ok(source_result(Err("denied".into())));
+                    }
+                    files.insert(path.clone(), String::from_utf8(bytes).unwrap());
+                    Ok(source_result(Ok(String::new())))
+                }
+            }),
+        );
+    }
     // read-file is the capability `require` loads module source through. Serve a
     // greet module for "lib/greet.wisp" as ok(list<u8>); log the reads so the test
     // can assert load-once. Everything else is an exist-only stub.
@@ -296,7 +330,6 @@ fn imports(wasm: &[u8], calls: Arc<Mutex<Vec<String>>>, files: Files) -> HostImp
         "sync-file",
         "sync-dir",
         "rename",
-        "write-file-durable",
     ] {
         imports.define(
             "theater:simple/filesystem",
@@ -623,6 +656,11 @@ async fn engine_session() {
             .contains("unbound")
     );
     assert_eq!(evaluate(&mut first, "(increment 41)").await, "42");
+    let mut fresh = engine
+        .instantiate(&module, imports(&wasm, calls.clone(), files.clone()))
+        .await
+        .unwrap();
+    edit_session(&mut first, &mut fresh, &files).await;
     reload_session(&mut first, &files, &calls).await;
     reload_declarations_session(&mut first, &files).await;
     contract_reload_session(&mut first, &files).await;
@@ -1539,4 +1577,120 @@ async fn differential_session() {
         }
     }
     println!("differential: {checked} texts, compiled == interpreted");
+}
+
+async fn edit_session(first: &mut WasmtimeInstance, fresh: &mut WasmtimeInstance, files: &Files) {
+    let path = "points.wisp";
+    let original = r#"; é (define bonus 123)
+(module points
+  (provide score entries cache)
+  (define note "not a ) (define bonus 42)")
+  (define cache (hash-map))
+  (define (entries) (map-count cache))
+  (define bonus 2) ; keep me
+  (define (score n) (* bonus n)))
+"#;
+    let set = |src: &str| {
+        files.lock().unwrap().insert(path.into(), src.into());
+    };
+    set(original);
+    for (form, want) in [
+        (
+            r#"(require points "points.wisp") (map-set! cache "a" 1) (score 3)"#,
+            "6",
+        ),
+        ("(in-module points (source bonus))", r#""(define bonus 2)""#),
+        (
+            "(in-module points (define cache (hash-map))) (entries)",
+            "1",
+        ),
+        ("(in-module points (changes))", "()"),
+        ("(in-module points (define bonus 55)) (score 3)", "165"),
+        ("(in-module points (define bonus 5))", "()"),
+        (
+            "(in-module points (diff))",
+            r#"((bonus "(define bonus 2)" "(define bonus 5)"))"#,
+        ),
+        ("(in-module points (define (score n) (+ n bonus)))", "()"),
+        ("(in-module points (changes))", "(bonus score)"),
+        ("(in-module points (discard bonus)) (score 3)", "5"),
+        ("(in-module points (discard)) (score 3)", "6"),
+        ("(in-module points (changes))", "()"),
+        ("(in-module points (define (score n) (+ bonus n)))", "()"),
+        ("(in-module points (define bonus 500)) (score 3)", "503"),
+        ("(entries)", "1"),
+    ] {
+        assert_eq!(evaluate(first, form).await, want, "{form}");
+    }
+    assert!(
+        evaluate(first, "(module points (define bonus 0))")
+            .await
+            .contains("discard")
+    );
+    assert!(
+        evaluate(first, "(in-module points (define bonus missing))")
+            .await
+            .starts_with("error:")
+    );
+    assert_eq!(evaluate(first, "(score 3)").await, "503");
+    set("; external edit");
+    assert!(
+        evaluate(first, "(in-module points (save))")
+            .await
+            .contains("file changed")
+    );
+    assert_eq!(files.lock().unwrap()[path], "; external edit");
+    assert!(evaluate(first, "(reload points)").await.contains("discard"));
+    assert_eq!(
+        evaluate(first, "(in-module points (changes))").await,
+        "(bonus score)"
+    );
+    set(original);
+    let saved = original
+        .replace("bonus 2)", "bonus 500)")
+        .replace("(* bonus n)", "(+ bonus n)");
+    assert_eq!(evaluate(first, "(in-module points (save))").await, "()");
+    assert_eq!(files.lock().unwrap()[path], saved);
+    assert_eq!(evaluate(first, "(in-module points (changes))").await, "()");
+    assert_eq!(evaluate(first, "(entries)").await, "1");
+    assert_eq!(
+        evaluate(
+            first,
+            "(in-module points (define bonus 7)) (in-module points (discard)) (score 3)"
+        )
+        .await,
+        "503"
+    );
+    assert_eq!(
+        evaluate(
+            fresh,
+            r#"(require points "points.wisp") (list (score 3) (entries))"#
+        )
+        .await,
+        "(503 0)"
+    );
+    set(&saved.replace("bonus 500", "bonus 4"));
+    assert_eq!(evaluate(first, "(reload points) (score 3)").await, "7");
+    assert_eq!(
+        evaluate(first, "(in-module points (source bonus))").await,
+        r#""(define bonus 4)""#
+    );
+    files
+        .lock()
+        .unwrap()
+        .insert("denied.wisp".into(), "(module denied (define x 1))".into());
+    assert_eq!(
+        evaluate(
+            first,
+            r#"(require denied "denied.wisp") (in-module denied (define x 2))"#
+        )
+        .await,
+        "()"
+    );
+    assert!(
+        evaluate(first, "(in-module denied (save))")
+            .await
+            .contains("could not save")
+    );
+    assert_eq!(evaluate(first, "(in-module denied (changes))").await, "(x)");
 }

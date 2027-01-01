@@ -3017,3 +3017,84 @@ fn test_interpreter_help_names_the_step_limit() {
         "{help}"
     );
 }
+
+#[test]
+fn live_module_edit_preserves_state_and_refreshes_direct_imports() {
+    let mut s = session();
+    eval(
+        &mut s,
+        r#"(module points
+        (provide score cache entries)
+        (define cache (hash-map))
+        (define (entries) (map-count cache))
+        (define bonus 2)
+        (define (score n) (if (<= n 0) 0 (+ bonus (score (- n 1))))))"#,
+        "()",
+    );
+    eval(&mut s, "(require points)", "()");
+    eval(
+        &mut s,
+        "(module game (require (prefix-in p/ points)) (provide run) (define (run n) (p/score n)))",
+        "()",
+    );
+    eval(&mut s, "(require game)", "()");
+    eval(&mut s, r#"(map-set! cache "round" 1) (run 3)"#, "6");
+    eval(&mut s, "(in-module points (define bonus 5))", "()");
+    eval(&mut s, "(run 3)", "15");
+    eval(
+        &mut s,
+        "(in-module points (define (score n) (+ bonus n)))",
+        "()",
+    );
+    eval(&mut s, "(list (score 3) (run 3) (entries))", "(8 8 1)");
+    eval(&mut s, "bonus", "error: unbound symbol: bonus");
+}
+
+#[test]
+fn live_module_edit_restores_context_after_failure() {
+    let mut s = session();
+    eval(
+        &mut s,
+        "(module m (provide x) (define x 3)) (require m)",
+        "()",
+    );
+    for bad in [
+        "(in-module missing (define x 4))",
+        "(in-module m (define x unknown))",
+        "(in-module m (define typo 1))",
+        "(in-module m (provide x))",
+    ] {
+        assert!(s.evaluate(bad).unwrap().starts_with("error:"), "{bad}");
+        eval(&mut s, "x", "3");
+    }
+}
+
+#[test]
+fn live_module_edit_uses_target_macros_and_protects_live_bindings() {
+    let mut s = session();
+    eval(
+        &mut s,
+        "(define-syntax scale (syntax-rules () ((_ x) (* 2 x))))",
+        "()",
+    );
+    eval(
+        &mut s,
+        "(module m (provide f cache)
+        (define-syntax scale (syntax-rules () ((_ x) (* 3 x))))
+        (define cache (hash-map))
+        (define (f x) x)) (require m)",
+        "()",
+    );
+    eval(&mut s, "(module client (require m))", "()");
+    eval(&mut s, "(in-module m (define (f x) (scale x)))", "()");
+    eval(&mut s, "(list (f 4) (scale 4))", "(12 8)");
+    for bad in [
+        "(in-module client (define f 0))",
+        "(in-module m (define cache (hash-map)))",
+        "(module another (in-module m (define f 0)))",
+        "(in-module m (define (f x) (scale x x)))",
+    ] {
+        assert!(s.evaluate(bad).unwrap().starts_with("error:"), "{bad}");
+        eval(&mut s, "(list (f 4) (scale 4))", "(12 8)");
+    }
+}
