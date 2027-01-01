@@ -3171,6 +3171,12 @@ fn live_edits_keep_captured_state() {
     eval(&mut s, "(hit)", "3");
 }
 
+#[test]
+fn record_fields_are_data() {
+    let mut s = session();
+    eval(&mut s, "(record node (let list<s32>) (b s32))", "()");
+}
+
 /// Compare the same edit with one caller and with many callers. Keep compilation
 /// and Wasmtime instantiation out of the samples. Run with --ignored --nocapture.
 #[test]

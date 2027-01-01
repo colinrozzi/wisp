@@ -20,6 +20,10 @@ pub(crate) enum Form {
         name: String,
         key: String,
     },
+    Private {
+        name: String,
+        key: String,
+    },
     Int {
         value: i64,
         ty: NumberType,
@@ -132,6 +136,9 @@ fn form(value: PackValue) -> Result<Form> {
     Ok(match (case_name.as_str(), parts.next(), parts.next()) {
         ("form-local", Some(PackValue::String(name)), Some(PackValue::String(key))) => {
             Form::Local { name, key }
+        }
+        ("form-private", Some(PackValue::String(name)), Some(PackValue::String(key))) => {
+            Form::Private { name, key }
         }
         ("form-name", Some(PackValue::String(name)), None) if !name.is_empty() => Form::Sym(name),
         ("form-text", Some(PackValue::List { items, .. }), None) => {

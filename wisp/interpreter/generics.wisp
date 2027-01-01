@@ -38,7 +38,7 @@
                 (sequence (list-push (list-push (list-push (list-push (list-push (list-new value)
                   (list-get items 1)) (list-get items 2)) (list-get items ri))
                   (if has-where (list-get items wi) (nil)))
-                  (if signature (nil) (list-get items (i32.sub (list-len items) 1)))))))))))))
+                  (if signature (nil) (ir-expr (list-get items (i32.sub (list-len items) 1)) (list-new binding)))))))))))))
 (fn normalize-generic-fields ((fields (list value)) (index s32) (vars (list value)) (out (list value))) value
   (if (i32.ge_s index (list-len fields)) (sequence out)
     (let (parts (items-of (list-get fields index)))
