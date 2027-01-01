@@ -77,7 +77,7 @@
               (if (failed? c) (failure (string-append "contract-out: " (string-append name (string-append ": " (failure-message c)))))
                 (let (items (items-of c))
                   (if (i32.or (i32.lt_s (list-len items) 2) (i32.eq (string=? (contract-head items) "->") 0))
-                    (failure (string-append "contract-out: " (string-append name ": a contract here is (-> argument ... result)")))
+                    (failure (string-append "contract-out: " (string-append name ": a contract here is (-> argument ... result), a value would cross the contract as a copy")))
                     (let (p (contracts-problem items 1 0))
                       (if (string-len p) (failure (string-append "contract-out: " (string-append name (string-append ": " p))))
                         (check-contract-entries entries (i32.add index 1))))))))))))))

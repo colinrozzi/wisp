@@ -2229,7 +2229,7 @@ fn test_interpreter_contract_out_refuses_bad_contracts() {
     eval(
         &mut s,
         "(module b1 (provide (contract-out (f string))) (define f 1))",
-        "error: in (provide ...): contract-out: f: a contract here is (-> argument ... result)",
+        "error: in (provide ...): contract-out: f: a contract here is (-> argument ... result), a value would cross the contract as a copy",
     );
     eval(
         &mut s,
@@ -3131,6 +3131,7 @@ fn live_edits_respect_binding_ownership() {
         "999",
     );
     eval(&mut s, "(in-module points (discard)) (score 3)", "999");
+    eval(&mut s, "(require points) (score 3)", "999");
 }
 
 #[test]
@@ -3216,4 +3217,32 @@ fn measure_live_edit_latency() {
             samples[49], samples[94]
         );
     }
+}
+
+#[test]
+fn live_edits_preflight_discard_and_allow_literal_data() {
+    let mut s = session();
+    eval(
+        &mut s,
+        r#"(module labels (provide get title) (define title "a")
+        (define k 0) (define (get) k)) (require labels)
+        (in-module labels (define title "b"))
+        (in-module labels (define title '(a b)))
+        (in-module labels (define title (list 1 "two")))
+        (in-module labels (define title (some "three")))
+        (in-module labels (define title "c"))
+        (in-module labels (define k (hash-map)))
+        (map-set! (get) "a" 1) title"#,
+        r#""c""#,
+    );
+    for cmd in ["(discard k)", "(discard)"] {
+        let result = s.evaluate(&format!("(in-module labels {cmd})")).unwrap();
+        assert!(result.contains("explicit reset"), "{result}");
+        eval(
+            &mut s,
+            r#"(list title (map-get (get) "a"))"#,
+            r#"("c" (some 1))"#,
+        );
+    }
+    eval(&mut s, "(in-module labels (discard title)) title", r#""a""#);
 }

@@ -25,7 +25,6 @@
 (global $document document mut 0)
 (record module (name string) (env (list binding)) (exports (list string)) (imports (list imported)) (source string) (macros (list binding)) (doc document))
 (global $modules (list module) mut 0)
-(global $current-module string mut 0)
 (global $current-exports (list string) mut 0)
 (global $current-imports (list imported) mut 0)
 (global $current-source string mut 0)
@@ -530,7 +529,7 @@
     (unname-types types (i32.add index 1) keep
       (list-push out
         (let (t (list-get types index))
-          (if (i32.lt_s index keep) t (named-type "" (named-type.id t) (named-type.variant? t) (named-type.schema t))))))))
+          (if (i32.lt_s index keep) t (named-type "" "" (named-type.id t) (named-type.variant? t) (named-type.schema t))))))))
 
 (fn list-prefix ((items (list T)) (n s32) (index s32) (out (list T))) (list T)
   (where T)
@@ -624,7 +623,12 @@
     (let (at (current-import name))
       (if (i32.lt_s at 0) 0
         (if (forget-macro-import name) (drop-macro name)
-          (begin (global.set $current-imports (drop-at (global.get $current-imports) at 0 (list-new imported))) 1)))) 0))
+          ; Keep the provider for idempotent require, but skip refresh.
+          (let (prior (list-get (global.get $current-imports) at))
+            (begin
+              (global.set $current-imports (replace-at (global.get $current-imports) at
+                (imported name (imported.source prior) (imported.export prior) 0 1) 0 (list-new imported)))
+              1))))) 0))
 (fn import-value ((i imported) (env (list binding))) value
   (contract-wrap (imported.source i) (imported.export i) (lookup-local (imported.export i) env (i32.sub (list-len env) 1))))
 
@@ -709,7 +713,7 @@
                             (let (result (if (failed? problem) problem (install-reloaded name old (text-of loaded))))
                               (if (failed? result)
                                 (begin (restore-declarations saved) (global.set $contracts saved-contracts) (restore-module name old result))
-                                (begin (end-redeclaring) (retire-declarations retired 0) result)))))))))))))))))))
+                                (begin (retire-declarations retired 0) (end-redeclaring) result)))))))))))))))))))
 
 ; The new source evaluated cleanly; check it defined NAME with every provided name
 ; bound, then commit: keep the old source path and refresh the importers.
@@ -756,7 +760,7 @@
   (if (i32.ge_s index (list-len imports)) acc
     (let (entry (list-get imports index))
       (rebind-imports source-name fresh only imports (i32.add index 1)
-        (if (i32.or (i32.eq (string=? source-name (imported.source entry)) 0)
+        (if (i32.or (i32.or (imported.shadowed entry) (i32.eq (string=? source-name (imported.source entry)) 0))
               (if (string-len only) (i32.eq (string=? only (imported.export entry)) 0) 0))
           (rebound (rebound.env acc) (rebound.macros acc) (list-push (rebound.imports acc) entry) (rebound.dropped acc))
           (let (n (imported.name entry))
@@ -775,7 +779,7 @@
         (rebound
           (if macro? (rebound.env acc) (list-push (rebound.env acc) (binding n (import-value entry (module.env fresh)))))
           (if macro? (list-push (rebound.macros acc) (binding n definition)) (rebound.macros acc))
-          (list-push (rebound.imports acc) (imported n (imported.source entry) (imported.export entry) macro?))
+          (list-push (rebound.imports acc) (imported n (imported.source entry) (imported.export entry) macro? 0))
           (rebound.dropped acc))))))
 
 ; Refresh every suspended module in the registry; returns the dropped names.
@@ -815,7 +819,7 @@
 (global $reloading string mut 0)
 (global $redeclarable (list string) mut 0)
 
-(fn type-key ((name string)) string (string-append "type " name))
+(fn type-key ((name string)) string (string-append "type " (string-append (global.get $current-module) (string-append " " name))))
 (fn global-key ((name string)) string (string-append "global " name))
 (fn trait-key ((name string)) string (string-append "trait " name))
 (fn instance-key ((trait string) (types (list value))) string
@@ -867,12 +871,16 @@
           (if same old
             (let (id (list-len (global.get $types)))
               (begin
-                (global.set $types (list-push (global.get $types) (named-type name id variant schema)))
+                (global.set $types (list-push (global.get $types) (named-type name (global.get $current-module) id variant schema)))
                 id))))))))
 
 ; Whether NAME is taken for a new type declaration.
 (fn type-name-taken? ((name string)) s32
-  (if (redeclarable? (type-key name)) 0 (known-type? (symbol name) "")))
+  (if (redeclarable? (type-key name)) 0
+    (let (last (i32.sub (list-len (global.get $types)) 1))
+      (i32.or (primitive-type-name? name)
+        (i32.or (i32.ge_s (owned-type-index name "" last) 0)
+          (i32.ge_s (owned-type-index name (global.get $current-module) last) 0))))))
 
 ; Declare a global. Replacing M's own mutable global of the same type keeps its
 ; current value, so a reload does not reset the module's state; any other
@@ -995,7 +1003,7 @@
 (fn restore-types ((saved (list named-type)) (now (list named-type)) (index s32)) (list named-type)
   (if (i32.ge_s index (list-len now)) saved
     (let (t (list-get now index))
-      (restore-types (list-push saved (named-type "" (named-type.id t) (named-type.variant? t) (named-type.schema t))) now (i32.add index 1)))))
+      (restore-types (list-push saved (named-type "" "" (named-type.id t) (named-type.variant? t) (named-type.schema t))) now (i32.add index 1)))))
 
 ; Why the declarations left in $redeclarable cannot be retired, or nil: a trait
 ; that another module has an instance of.
@@ -1019,12 +1027,13 @@
       (begin
         (global.set $declared-by (drop-binding (global.get $declared-by) 0 key (list-new binding)))
         (if (string-prefix? key "type ")
-          (let (at (type-index (substring key 5 (string-len key))))
+          (let (at (owned-type-index (substring key (i32.add 6 (string-len (global.get $reloading))) (string-len key))
+                     (global.get $reloading) (i32.sub (list-len (global.get $types)) 1)))
             (if (i32.ge_s at 0)
               (let (t (list-get (global.get $types) at))
                 (begin
                   (global.set $types (replace-at (global.get $types) at
-                    (named-type "" (named-type.id t) (named-type.variant? t) (named-type.schema t)) 0 (list-new named-type)))
+                    (named-type "" "" (named-type.id t) (named-type.variant? t) (named-type.schema t)) 0 (list-new named-type)))
                   0))
               0))
           (if (string-prefix? key "global ")

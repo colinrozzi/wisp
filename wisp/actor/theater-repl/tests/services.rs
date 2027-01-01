@@ -1541,7 +1541,7 @@ fn a_bundle_runs_one_copy_of_a_modules_state() {
     for (module, needle) in [
         (
             "stv",
-            "stv/N: a contracted provide must be a (define N (lambda ...))",
+            "contract-out: N: a contract here is (-> argument ... result), a value would cross the contract as a copy",
         ),
         ("stu", "uget has none"),
     ] {

@@ -1,18 +1,48 @@
 ; Declarations and runtime type checks for the initial compiled-source subset.
 (global $types (list named-type) mut 0)
 
-(fn find-type-index ((name string) (index s32)) s32
+(global $bindings (list binding) mut 0)
+(global $current-module string mut 0)
+
+; Prefer the declaring module's own nominal id. A unique foreign type
+; remains available for contract schemas and compiled package interfaces.
+(fn owned-type-index ((name string) (owner string) (index s32)) s32
   (if (i32.lt_s index 0) -1
-    (if (string=? name (named-type.name (list-get (global.get $types) index))) index
-      (find-type-index name (i32.sub index 1)))))
+    (let (t (list-get (global.get $types) index))
+      (if (if (string=? name (named-type.name t)) (string=? owner (named-type.owner t)) 0)
+        index (owned-type-index name owner (i32.sub index 1))))))
+
+(fn foreign-type-index ((name string) (index s32) (found s32)) s32
+  (if (i32.lt_s index 0) found
+    (let (t (list-get (global.get $types) index))
+      (if (string=? name (named-type.name t))
+        (if (i32.lt_s found 0) (foreign-type-index name (i32.sub index 1) index)
+          (if (string=? (named-type.owner t) (named-type.owner (list-get (global.get $types) found)))
+            (foreign-type-index name (i32.sub index 1) found) -1))
+        (foreign-type-index name (i32.sub index 1) found)))))
+
+; An imported constructor disambiguates records with the same spelling.
+(fn imported-type-index ((name string) (last s32)) s32
+  (let (env (global.get $bindings))
+    (value-case (lookup-local name env (i32.sub (list-len env) 1))
+      ((constructor record-name id tag fields)
+        (if (string=? tag record-name) id (foreign-type-index name last -1)))
+      (else (foreign-type-index name last -1)))))
 
 (fn type-index ((name string)) s32
-  (find-type-index name (i32.sub (list-len (global.get $types)) 1)))
+  (let (last (i32.sub (list-len (global.get $types)) 1))
+    (let (own (owned-type-index name (global.get $current-module) last))
+      (if (i32.ge_s own 0) own
+        (if (string-len (global.get $current-module)) (imported-type-index name last)
+          (foreign-type-index name last -1))))))
+
+(fn primitive-type-name? ((name string)) s32
+  (i32.or (cast-type? name) (i32.or (string=? name "string") (i32.or (string=? name "bool") (string=? name "unit")))))
 
 (fn known-type? ((ty value) (self string)) s32
   (if (symbol? ty)
     (let (name (symbol-name ty))
-      (i32.or (i32.or (cast-type? name) (i32.or (string=? name "string") (i32.or (string=? name "bool") (string=? name "unit"))))
+      (i32.or (primitive-type-name? name)
         (i32.or (string=? name self) (i32.ge_s (type-index name) 0))))
     (value-case ty ((sequence parts) (known-compound-type? parts self)) (else 0))))
 

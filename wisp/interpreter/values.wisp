@@ -46,7 +46,7 @@
 ; A hash map's state (containers.wisp). Its lists change in place.
 (record hash-table (keys (list value)) (vals (list value)) (hashes (list s32)) (slots (list s32)) (counts (list s32)))
 (record read-result (item value) (next s32))
-(record named-type (name string) (id s32) (variant? s32) (schema (list value)))
+(record named-type (name string) (owner string) (id s32) (variant? s32) (schema (list value)))
 
 ; Keep exhaustive fallback cases in one place. Earlier matching cases win;
 ; syntax-rules keeps fallback bindings from capturing names in the caller.

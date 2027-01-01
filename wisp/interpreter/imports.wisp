@@ -1,6 +1,6 @@
 ; Pure import selection for sessions and compiled modules. The caller supplies
 ; the provider interface and installs the result only after validation.
-(record imported (name string) (source string) (export string) (macro? s32))
+(record imported (name string) (source string) (export string) (macro? s32) (shadowed s32))
 (fn import-index ((imports (list imported)) (index s32) (name string)) s32
   (if (i32.lt_s index 0) -1
     (if (string=? name (imported.name (list-get imports index))) index
@@ -55,7 +55,7 @@
   (if (i32.ge_s index (list-len exports)) out
     (plain-imports exports (i32.add index 1) source macros
       (list-push out (imported (list-get exports index) source (list-get exports index)
-        (i32.eq (unbound-in? (list-get exports index) macros) 0))))))
+        (i32.eq (unbound-in? (list-get exports index) macros) 0) 0)))))
 (fn only-imports ((names (list imported)) (items (list value)) (index s32) (out (list imported))) import-set
   (if (i32.ge_s index (list-len items)) (import-set out "")
     (let (n (symbol-name (list-get items index)))
@@ -66,7 +66,7 @@
   (if (i32.ge_s index (list-len names)) out
     (let (i (list-get names index))
       (prefix-imports prefix names (i32.add index 1)
-        (list-push out (imported (string-append prefix (imported.name i)) (imported.source i) (imported.export i) (imported.macro? i)))))))
+        (list-push out (imported (string-append prefix (imported.name i)) (imported.source i) (imported.export i) (imported.macro? i) 0))))))
 
 (fn same-import? ((a imported) (b imported)) s32
   (i32.and (string=? (imported.source a) (imported.source b)) (string=? (imported.export a) (imported.export b))))

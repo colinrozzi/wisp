@@ -1226,7 +1226,7 @@
   (if (i32.ge_s (type-index "mount-spec") 0) (nil)
     (begin
       (global.set $types (list-push (global.get $types)
-        (named-type "mount-spec" (list-len (global.get $types)) 0
+        (named-type "mount-spec" "" (list-len (global.get $types)) 0
           (list-push (list-push (list-push (list-new value)
             (mount-field "source" "string")) (mount-field "target" "string")) (mount-field "read-only" "bool")))))
       (nil))))

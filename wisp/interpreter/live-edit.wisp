@@ -67,12 +67,12 @@
             (if (string=? op "save") (save-document doc)
               (if (string=? op "diff") (edit-summary doc 0 1 (list-new value))
                 (if (string=? op "changes") (edit-summary doc 0 0 (list-new value))
-                  (if (string=? op "discard") (discard-all (document.changes doc) 0 (list-new value))
+                  (if (string=? op "discard") (checked-discard doc "" 0)
                     (failure "unknown edit command")))))
             (if (if (i32.eq (list-len args) 2) (symbol? (list-get args 1)) 0)
               (let (key (symbol-name (list-get args 1)))
                 (if (string=? op "source") (definition-source doc key)
-                  (if (string=? op "discard") (discard-one doc key) (failure "unknown edit command"))))
+                  (if (string=? op "discard") (checked-discard doc key 0) (failure "unknown edit command"))))
               (failure "expected define, source, changes, diff, discard or save"))))))))
 
 ; Skip complete forms with the existing reader. An include can change the
@@ -170,6 +170,48 @@
     ((boolean b) 0) ((sequence xs) (list-len xs))
     (else 1)))
 
+; A literal text is data, while text returned by a call may be a handle.
+; Match both syntax and value recursively so a computed list containing
+; mutable state cannot pass as a literal, even if a constructor was shadowed.
+(fn literal-items? ((vs (list value)) (xs (list value)) (i s32)) s32
+  (if (i32.ne (list-len xs) (i32.add 1 (list-len vs))) 0
+    (if (i32.ge_s i (list-len vs)) 1
+      (if (literal-data? (list-get vs i) (list-get xs (i32.add 1 i)))
+        (literal-items? vs xs (i32.add i 1)) 0))))
+
+(fn literal-data? ((v value) (rhs value)) s32
+  (let (head (form-head rhs))
+    (if (string=? head "quote")
+      (if (i32.eq (list-len (items-of rhs)) 2)
+        (i32.eq (values-equal v (quote-value (list-get (items-of rhs) 1)) 0) 1) 0)
+      (value-case v
+        ((text s) (value-case rhs ((text t) (string=? s t)) (else 0)))
+        ((sequence vs) (if (string=? head "list") (literal-items? vs (items-of rhs) 0) 0))
+        ((compound ty tag vs)
+          (if (i32.and (string=? head tag) (i32.or (string=? tag "some") (string=? tag "none")))
+            (literal-items? vs (items-of rhs) 0) 0))
+        (else (i32.eq (needs-reset? v) 0))))))
+
+(fn replacement-risk? ((old value) (src string)) s32
+  (if (needs-reset? old)
+    (let (xs (items-of (read-result.item (read-one src (skip-space src 0) 0))))
+      (if (i32.ne (list-len xs) 3) 1
+        (i32.eq (literal-data? old (list-get xs 2)) 0)))
+    0))
+
+; Preflight all selected bindings before restoring even one of them.
+(fn checked-discard ((doc document) (key string) (i s32)) value
+  (let (xs (document.changes doc))
+    (if (i32.ge_s i (list-len xs))
+      (if (string-len key) (discard-one doc key) (discard-all xs 0 (list-new value)))
+      (let (c (list-get xs i))
+        (if (if (string-len key) (string=? key (change.key c)) 1)
+          (let (old (lookup-local (change.key c) (global.get $bindings) (i32.sub (list-len (global.get $bindings)) 1)))
+            (if (replacement-risk? old (change.replacement c))
+              (failure (string-append "discard needs an explicit reset for " (change.key c)))
+              (checked-discard doc key (i32.add i 1))))
+          (checked-discard doc key (i32.add i 1)))))))
+
 (fn prepare-edit ((key string) (form value) (depth s32) (src string) (old value) (doc document)) value
   (let (xs (document.changes doc))
     (let (i (change-at xs key 0))
@@ -180,7 +222,7 @@
             (let (original (substring (document.baseline doc) (edit-range.start r) (edit-range.end r)))
               (let (current (if (i32.lt_s i 0) original (change.replacement (list-get xs i))))
                 (if (string=? src current) (nil)
-                  (if (needs-reset? old)
+                  (if (replacement-risk? old current)
                     (failure "replacing potentially stateful bindings needs an explicit reset")
                     (if (string=? src original) (discard-one doc key)
                       (install-edit form depth

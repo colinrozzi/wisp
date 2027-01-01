@@ -1716,7 +1716,7 @@ pub(crate) fn emit_wisp_shared(
                 ));
             }
             out.push_str(&format!(
-                "; record {rname}: its id in $types, entered on first use\n(global ${id} s32 mut -1)\n(fn {id} () s32\n  (if (i32.ge_s (global.get ${id}) 0) (global.get ${id})\n    (let (id (list-len (global.get $types)))\n      (begin\n        (global.set $types (list-push (global.get $types) (named-type {n} id 0 {schema})))\n        (global.set ${id} id)\n        id))))\n\n",
+                "; record {rname}: its id in $types, entered on first use\n(global ${id} s32 mut -1)\n(fn {id} () s32\n  (if (i32.ge_s (global.get ${id}) 0) (global.get ${id})\n    (let (id (list-len (global.get $types)))\n      (begin\n        (global.set $types (list-push (global.get $types) (named-type {n} \"\" id 0 {schema})))\n        (global.set ${id} id)\n        id))))\n\n",
                 n = granite_string(rname),
                 schema = Emitter::list_of(&schema)
             ));
@@ -1922,7 +1922,7 @@ pub(crate) fn emit_wisp_shared(
             ));
         }
         out.push_str(&format!(
-            "\n; host record {rname} ({file}): the id marshal registered for it by name, or entered here\n(global ${id} s32 mut -1)\n(fn {id} () s32\n  (if (i32.ge_s (global.get ${id}) 0) (global.get ${id})\n    (let (found (type-index {n}))\n      (let (id (if (i32.ge_s found 0) found (list-len (global.get $types))))\n        (begin\n          (if (i32.lt_s found 0)\n            (begin (global.set $types (list-push (global.get $types) (named-type {n} id 0 {schema}))) 0)\n            0)\n          (global.set ${id} id)\n          id)))))\n",
+            "\n; host record {rname} ({file}): the id marshal registered for it by name, or entered here\n(global ${id} s32 mut -1)\n(fn {id} () s32\n  (if (i32.ge_s (global.get ${id}) 0) (global.get ${id})\n    (let (found (type-index {n}))\n      (let (id (if (i32.ge_s found 0) found (list-len (global.get $types))))\n        (begin\n          (if (i32.lt_s found 0)\n            (begin (global.set $types (list-push (global.get $types) (named-type {n} \"\" id 0 {schema}))) 0)\n            0)\n          (global.set ${id} id)\n          id)))))\n",
             n = granite_string(&rname),
             schema = Emitter::list_of(&schema)
         ));

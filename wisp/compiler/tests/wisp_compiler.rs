@@ -1141,6 +1141,37 @@ fn private_and_imported_macros_expand_in_their_definition_modules() {
         .to_string();
         assert!(err.contains(expected), "{err}");
     }
+    let provider = r#"(module provider (provide make-f)
+        (record pt (x s32))
+        (define-syntax make-f (syntax-rules ()
+          ((_ g) (begin (define hidden 7)
+                   (begin (define (g n) (+ hidden (pt.x (pt n))))))))))"#;
+    let client = r#"(module client (provide (contract-out (f (-> s32 s32))))
+        (require provider "./provider.wisp")
+        (record pt (y s32)) (make-f f) (define hidden 999))"#;
+    write("provider.wisp", provider);
+    write("client.wisp", client);
+    let mut differential = image.session().unwrap();
+    assert_eq!(
+        differential
+            .evaluate(&format!("{provider} {client} (require client) (f 20)"))
+            .unwrap(),
+        "27"
+    );
+    let generated = wisp_compiler::emit_wisp_module(
+        &dir.join("client.wisp"),
+        &[root.join("..")],
+        &root.join("../interpreter/runtime.wisp"),
+    )
+    .unwrap();
+    let mut client_pkg = Package::compile(&generated, "client");
+    match client_pkg.call(
+        "wisp:module/client.wisp-pkg--client--f",
+        Value::Tuple(vec![Value::S32(1_000_000), Value::S32(20)]),
+    ) {
+        Value::Result { value: Ok(x), .. } => assert_eq!(*x, Value::S32(27)),
+        other => panic!("{other:?}"),
+    }
     let interpreted = session
         .evaluate(&format!("{check} {bridge} {app} (require app) (f 40)"))
         .unwrap();

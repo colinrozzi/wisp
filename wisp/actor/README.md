@@ -811,7 +811,14 @@ Submit commands at session top level, separately from includes. Modules
 created in the session have no backing file. Their edits can be discarded
 but cannot be saved. Only local filesystem sources support saving.
 
-Editing updates direct imports. Other initializers do not run again, so
+Editing updates direct imports. A session definition that shadows a value
+import survives edits, reloads and repeated requires of the same import.
+Literal strings, quoted data and lists or options of literal data can be
+edited. Computed strings may be resource handles. Both edit and discard
+refuse to replace potentially stateful values, including captured state.
+Discard checks every selected definition before restoring any of them.
+
+Other initializers do not run again, so
 computed values can be stale. Discard restores the previous binding and
 cannot undo effects. Direct map and vector replacement is blocked. Other
 resources such as socket IDs may look like ordinary values. Use pure edits
