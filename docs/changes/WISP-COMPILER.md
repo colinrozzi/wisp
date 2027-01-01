@@ -33,16 +33,50 @@ Usage is in [wisp/actor/README.md](../../wisp/actor/README.md#bundled-packages).
 - **An unsuffixed number literal** takes a constructor field's type, `(ticket "c0ffee" 2)`
   for a `u32`, only as the argument itself. Interpreted, it also does inside an `if`, `let` or
   `begin`, and in `list-push`. Compiled, write the suffix there: `2u32`.
-- **A module is read by the session's own reader** (`read.rs` runs `reader.wisp`, compiled),
-  so it means the same compiled and is refused with the same errors (t-d6e518).
-- **Forms the emitter compiles** are listed at the top of `emit.rs`. Any other form
-  is refused by name.
-- **Not built:** macros. A module that declares one, or requires one from a module that
-  does, is refused by name. The plan is to run the interpreter's own expander over the
-  module before emitting it ([WISP-MACRO-EXPORTS.md](../proposals/WISP-MACRO-EXPORTS.md),
-  brick D).
+- **The shared frontend** reads and expands a module, checks contract shapes and
+  resolves lexical bindings. The emitter accepts the forms listed in `emit.rs`.
+- **Private macros** can use `defmacro`, `syntax-rules` and `syntax-case` when
+  the expansion is in the compiled subset. Compiled modules reject macro exports.
+  Importing a transformer would require its definition environment and a link to
+  the module that owns its free identifiers.
+
 - **Not built:** importing a package that isn't compiled Wisp
   (`(require x (package "path/to/m.wasm"))`).
+
+## Shared lexical IR
+
+The REPL, module loader, live edits and compiler call `lower-form` in
+[`program-ir.wisp`](../../wisp/interpreter/program-ir.wisp). The compiler runs
+this code through [the Wasm frontend](../../wisp/interpreter/read-module.wisp)
+before Rust sees a module. Expansion runs with the module's own macro table.
+It never runs a module initializer. Both execution paths retain source order
+and perform initialization in their respective runtimes.
+
+For example, consider `(define (f x) (let (x (+ x 1)) (lambda () x)))`.
+The frontend lowers the header to a lambda. Its parameter gets slot 0.
+The initializer reads slot 0. The let binds slot 1, and the returned closure
+captures slot 1. Renaming either binder leaves these references unchanged.
+
+[`lexical.wisp`](../../wisp/interpreter/lexical.wisp) resolves hygiene keys
+before assigning slots. Each slot has a display name and a separate key.
+The evaluator uses the key in its lexical environment. The compiled wire
+format distinguishes `form-local` from `form-name`. A missing local is an
+error. A nested scope allocates above all enclosing slots, so the emitter
+can collect captures by intersecting referenced slots with the surrounding
+environment. Sibling scopes can reuse slots. Pattern constructors, wildcards
+and quoted data introduce no references.
+
+The source checker uses the same resolver on unexpanded function bodies.
+It preserves the original let spelling to keep warning offsets accurate,
+and skips uses of file-local macros because generated nodes lack source spans.
+
+[`contract-syntax.wisp`](../../wisp/interpreter/contract-syntax.wisp) checks
+contract structure before publication. Type lookup, module linking, and the
+choice of runtime checks or Pack conversion still belong to each backend.
+Module references stay symbolic for recursion and live replacement. A slot
+identifies a binder within a scope. It has no meaning across program versions.
+The content-addressed root and recursive definition groups in
+[Live Wisp programs](../proposals/LIVE-PROGRAMS.md) remain proposals.
 
 ## The plan (2026-12-06)
 

@@ -15,12 +15,27 @@
 ; requires looks like a function to it.
 (include "reader.wisp")
 (include "runtime.wisp")
+(include "lexical.wisp")
+
+; Preserve the spelling of a single binding for part-starts. Both spellings
+; use the same lexical scopes as execution.
+(fn ir-let-group ((original value) (pairs (list value))) value
+  (if (let-list? (items-of original)) (sequence pairs) (list-get pairs 0)))
+
+; Resolve each body once, before comparing it with potential recursive partners.
+(fn resolved-body ((items (list value)) (first s32) (params (list value)) (skip s32)) (list value)
+  (items-of (ir-exprs items first (ir-scope params skip (list-new binding) 0)
+    (body-prefix items 0 first (list-new value)))))
+(fn body-prefix ((items (list value)) (i s32) (end s32) (out (list value))) (list value)
+  (if (i32.ge_s i end) out
+    (body-prefix items (i32.add i 1) end (list-push out (list-get items i)))))
+
 
 ; What one walk looks for: calls of `name` that nest. `typed?`: name is an `fn`, so a
 ; tail call nests too. `caller` is the function whose body is walked.
 (record hunt (src string) (macros (list string)) (caller string) (name string) (typed? s32))
 ; A function the file defines: `items` from index `body` on are its body forms, at `starts`.
-(record definition (name string) (typed? s32) (shadowed? s32) (items (list value)) (starts (list s32)) (body s32))
+(record definition (name string) (typed? s32) (items (list value)) (starts (list s32)) (body s32))
 
 ; ---- positions ----
 ; The reader's values carry no positions, so find a form's parts by reading it again:
@@ -63,12 +78,11 @@
 (fn named-in? ((names (list string)) (index s32) (name string)) s32
   (if (i32.ge_s index (list-len names)) 0
     (if (string=? name (list-get names index)) 1 (named-in? names (i32.add index 1) name))))
-; Is `name` among these binders, each a symbol or a (name ...) list?
-(fn binds? ((binders (list value)) (index s32) (name string)) s32
-  (if (i32.ge_s index (list-len binders)) 0
-    (let (binder (list-get binders index))
-      (if (string=? name (if (sequence? binder) (head-of binder) (symbol-name binder))) 1
-        (binds? binders (i32.add index 1) name)))))
+(fn typed-names ((params (list value)) (i s32) (out (list value))) (list value)
+  (if (i32.ge_s i (list-len params)) out
+    (let (param (list-get params i))
+      (typed-names params (i32.add i 1)
+        (list-push out (if (list-len (items-of param)) (list-get (items-of param) 0) param))))))
 (fn head-of ((v value)) string
   (let (items (items-of v)) (if (list-len items) (symbol-name (list-get items 0)) "")))
 ; Does `name` appear anywhere in v? Cheap, so it decides which pairs are worth a walk.
@@ -83,7 +97,7 @@
 (fn walk ((h hunt) (v value) (pos s32) (tail s32) (out (list string))) (list string)
   (let (items (items-of v))
     (if (i32.eq (list-len items) 0) out
-      (walk-form h (symbol-name (list-get items 0)) items (part-starts (hunt.src h) pos items) pos tail out))))
+      (walk-form h (binding-key (list-get items 0)) items (part-starts (hunt.src h) pos items) pos tail out))))
 
 (fn walk-form ((h hunt) (head string) (items (list value)) (starts (list s32)) (pos s32) (tail s32) (out (list string))) (list string)
   (if (if (i32.eq (list-len items) 3) (string=? (symbol-name (list-get items 1)) ":") 0)
@@ -98,7 +112,7 @@
   (if (i32.and (string=? head "let") (i32.ge_s (list-len items) 2)) (walk-let h items starts tail out)
   (if (i32.and (string=? head "lambda") (i32.ge_s (list-len items) 2))
     ; its body starts a tail context of its own
-    (if (binds? (items-of (list-get items 1)) 0 (hunt.name h)) out (walk-body h items starts 2 1 out))
+    (walk-body h items starts 2 1 out)
     (walk-each h items starts 0 0
       (if (if (string=? head (hunt.name h)) (i32.or (i32.eq tail 0) (hunt.typed? h)) 0)
         (list-push out (nesting-call h pos tail)) out))))))))))))
@@ -130,16 +144,14 @@
     (walk-arms h items starts (i32.add index 1) tail
       (let (arm (items-of (list-get items index)))
         (if (i32.eq (list-len arm) 0) out
-          (if (binds? (pattern-names (list-get arm 0)) 0 (hunt.name h)) out
-            (walk-body h arm (part-starts (hunt.src h) (list-get starts index) arm) 1 tail out)))))))
+          (walk-body h arm (part-starts (hunt.src h) (list-get starts index) arm) 1 tail out))))))
 ; (let (name value) body ...) or (let ((name value) ...) body ...)
 (fn walk-let ((h hunt) (items (list value)) (starts (list s32)) (tail s32) (out (list string))) (list string)
   (let (pair (items-of (list-get items 1)))
     (let (parts (part-starts (hunt.src h) (list-get starts 1) pair))
       (let (several (if (list-len pair) (sequence? (list-get pair 0)) 1))
         (let (valued (if several (walk-bindings h pair parts 0 out) (walk-each h pair parts 1 0 out)))
-          (if (if several (binds? pair 0 (hunt.name h)) (string=? (symbol-name (list-get pair 0)) (hunt.name h))) valued
-            (walk-body h items starts 2 tail valued)))))))
+          (walk-body h items starts 2 tail valued))))))
 (fn walk-bindings ((h hunt) (pairs (list value)) (starts (list s32)) (index s32) (out (list string))) (list string)
   (if (i32.ge_s index (list-len pairs)) out
     (walk-bindings h pairs starts (i32.add index 1)
@@ -184,7 +196,9 @@
           (if (string=? head "define") (add-define src items (part-starts src pos items) out)
             (if (string=? head "fn")
               (let (name (symbol-name (list-get items 1)))
-                (list-push out (definition name 1 (binds? (items-of (list-get items 2)) 0 name) items (part-starts src pos items) 3)))
+                (list-push out (definition name 1
+                  (resolved-body items 3 (typed-names (items-of (list-get items 2)) 0 (list-new value)) 0)
+                  (part-starts src pos items) 3)))
               out)))))))
 (fn definitions-from ((src string) (items (list value)) (starts (list s32)) (index s32) (out (list definition))) (list definition)
   (if (i32.ge_s index (list-len items)) out
@@ -194,12 +208,12 @@
 (fn add-define ((src string) (items (list value)) (starts (list s32)) (out (list definition))) (list definition)
   (let (header (list-get items 1))
     (if (sequence? header)
-      (list-push out (definition (head-of header) 0 (binds? (items-of header) 1 (head-of header)) items starts 2))
+      (list-push out (definition (head-of header) 0 (resolved-body items 2 (items-of header) 1) starts 2))
       (let (lambda-items (items-of (list-get items 2)))
         (if (i32.or (i32.eq (string=? (head-of (list-get items 2)) "lambda") 0) (i32.lt_s (list-len lambda-items) 3)) out
           (let (name (symbol-name header))
-            (list-push out (definition name 0 (binds? (items-of (list-get lambda-items 1)) 0 name)
-              lambda-items (part-starts src (list-get starts 2) lambda-items) 2))))))))
+            (list-push out (definition name 0
+              (resolved-body lambda-items 2 (items-of (list-get lambda-items 1)) 0) (part-starts src (list-get starts 2) lambda-items) 2))))))))
 
 ; The macros the file defines, at its top level or in its modules, whose forms are put at
 ; the end of the list to walk.
@@ -213,7 +227,7 @@
 ; ---- the checks ----
 ; The calls of `name` in d's body: those that nest, or with `every`, all of them.
 (fn calls-of ((src string) (macros (list string)) (d definition) (name string) (every s32) (out (list string))) (list string)
-  (if (if (i32.eq (string-len name) 0) 1 (if (definition.shadowed? d) (string=? name (definition.name d)) 0)) out
+  (if (i32.eq (string-len name) 0) out
     (walk-body (hunt src macros (definition.name d) name every)
       (definition.items d) (definition.starts d) (definition.body d) 1 out)))
 

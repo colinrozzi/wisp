@@ -9,7 +9,7 @@
 (fn eval-program-form ((form value) (depth s32) (input string) (index s32)) value
   (if (if (string-len input) (string=? (form-head form) "in-module") 0)
     (eval-in-module (items-of form) depth input index)
-    (let (expanded (expand-top-form form))
+    (let (expanded (lower-form form))
       (if (failed? expanded) expanded (eval expanded (list-new binding) depth 1)))))
 
 (fn eval-in-module ((items (list value)) (depth s32) (input string) (index s32)) value
@@ -159,7 +159,7 @@
                     (install-edit form depth c doc)))))))))))
 
 (fn install-edit ((form value) (depth s32) (c change) (doc document)) value
-  (let (expanded (expand-top-form form))
+  (let (expanded (lower-form form))
     (if (failed? expanded) expanded
       (if (i32.eq (i32.and (string=? (form-head expanded) "define")
                         (string=? (edit-key expanded) (change.key c))) 0) (failure "expansion changed the definition name")
