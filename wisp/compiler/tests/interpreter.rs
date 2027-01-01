@@ -3098,3 +3098,26 @@ fn live_module_edit_uses_target_macros_and_protects_live_bindings() {
         eval(&mut s, "(list (f 4) (scale 4))", "(12 8)");
     }
 }
+
+#[test]
+fn lexical_resolution_preserves_data_and_late_bound_calls() {
+    let mut s = session();
+    eval(
+        &mut s,
+        "(define (make x) (lambda (y) (combine x y)))",
+        "#<closure>",
+    );
+    eval(&mut s, "(define use (make 10))", "#<closure>");
+    eval(&mut s, "(define (combine x y) (+ x y)) (use 3)", "13");
+    eval(&mut s, "(define (combine x y) (- x y)) (use 3)", "7");
+    eval(
+        &mut s,
+        "(let (x 9) `((let (x 1) x) ,x ,(let (x 2) x)))",
+        "((let (x 1) x) 9 2)",
+    );
+    eval(
+        &mut s,
+        "(let (and (lambda (x y) (+ x y))) (and 20 22))",
+        "42",
+    );
+}

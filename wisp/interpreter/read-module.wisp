@@ -6,11 +6,23 @@
 (include "runtime.wisp")
 (include "host-names.wisp")
 (include "hints.wisp")
+(include "program-ir.wisp")
+(include "macros.wisp")
+(include "syntax-rules.wisp")
+(include "syntax-case.wisp")
+
+; The package runs one source at a time, with no actor or host effects.
+(global $current-module string mut 0)
+(fn module-macros ((name string)) (list binding) (global.get $session-macros))
+(fn macro-import ((name string)) s32 -1)
+(fn forget-macro-import ((name string)) s32 0)
+(fn failure-in ((form value) (v value)) value v)
 
 ; A form as the compiler takes it. A number has its type's name, "" for an integer literal
 ; with no suffix; a string is its bytes, which needn't be UTF-8.
 (variant form
   (form-name string)
+  (form-local string string)
   (form-text (list u8))
   (form-integer s64 string)
   (form-float f64 string)
@@ -19,9 +31,12 @@
 
 (fn to-form ((v value)) form
   (value-case v
+    ((identifier name key home)
+      (if (string=? home " lexical") (form-local name key) (form-name name)))
     ((symbol name) (form-name name))
     ((text s) (form-text (text-bytes s 0 (list-new u8))))
     ((boolean b) (form-name (if b "true" "false")))
+    ((integer n) (form-integer (i64.extend_i32_s n) ""))
     ((integer-literal n) (form-integer n ""))
     ((wide-integer n) (form-integer n "s64"))
     ((u64-value n) (form-integer n "u64"))
@@ -31,7 +46,7 @@
     ((single n) (form-float (f64.promote_f32 n) "f32"))
     ((double n) (form-float n "f64"))
     ((sequence items) (form-list (to-forms items 0 (list-new form))))
-    ; The reader gives nothing else; the compiler refuses this name.
+    ; Reject any runtime-only value at the wire boundary.
     (else (form-name ""))))
 (fn to-forms ((items (list value)) (index s32) (out (list form))) (list form)
   (if (i32.ge_s index (list-len items)) out
@@ -40,8 +55,31 @@
   (if (i32.ge_s index (string-len s)) out
     (text-bytes s (i32.add index 1) (list-push out (u8 (string-ref s index))))))
 
+(fn compile-body ((body (list value)) (i s32) (out (list value))) value
+  (if (i32.ge_s i (list-len body)) (sequence out)
+    (let (item (list-get body i))
+     (let (expanded (if (macro-declaration? (form-head item)) item (lower-form item)))
+      (if (failed? expanded) expanded
+        (compile-body body (i32.add i 1)
+          (list-push out expanded)))))))
+
+; Granite runtime declarations are also read through this package. Only a
+; Wisp module enters expansion and lexical resolution.
+(fn compile-source ((forms value)) value
+  (if (i32.ne (list-len (items-of forms)) 1) forms
+    (let (v (list-get (items-of forms) 0))
+      (let (xs (items-of v))
+        (if (i32.or (i32.lt_s (list-len xs) 2) (i32.eq (string=? (form-head v) "module") 0)) forms
+          (begin
+            (global.set $current-module (symbol-name (list-get xs 1)))
+            (global.set $session-macros (list-new binding))
+            (let (declared (declare-macros xs 0))
+              (if (failed? declared) declared
+                (let (result (compile-body xs 2 (ir-prefix (list-get xs 0) (list-get xs 1))))
+                  (if (failed? result) result (sequence (list-push (list-new value) result))))))))))))
+
 (export (fn read-source ((source string)) (result (list form) unreadable)
-  (let (forms (read-forms source 0 (list-new value)))
+  (let (forms (compile-source (read-forms source 0 (list-new value))))
     (value-case forms
       ((failure message) (err (list form) unreadable (unreadable (global.get $failure-line) (global.get $failure-column) message)))
       (else (ok (list form) unreadable (to-forms (items-of forms) 0 (list-new form))))))))
@@ -54,3 +92,8 @@
       (value-case (unbound-symbol name)
         ((failure why) why)
         (else ""))))))
+
+; The macro expander uses substitution mode for defmacro. Runtime quasiquote
+; has no evaluator here and must never execute a module's initialization.
+(fn eval ((expr value) (env (list binding)) (depth s32) (top s32)) value
+  (failure "runtime evaluation is unavailable during compilation"))

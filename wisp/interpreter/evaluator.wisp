@@ -2,6 +2,7 @@
 ; call evaluate for each input. No code generation happens during evaluation.
 (include "reader.wisp")
 (include "runtime.wisp")
+(include "program-ir.wisp")
 (include "matching.wisp")
 (include "forms.wisp")
 (include "hints.wisp")
@@ -58,31 +59,6 @@
           (host-accessor name (i32.sub (list-len (global.get $host-records)) 1))))
       found)))
 
-; Concatenate environments (syntax-rules merges match bindings with it). Lexical
-; environments need no defensive copy: list-push leaves its argument unchanged
-; (reference counting, MEMORY.md §3.4), so extending one cannot change another.
-(fn copy-env ((env (list binding)) (index s32) (out (list binding))) (list binding)
-  (if (i32.ge_s index (list-len env)) out
-    (copy-env env (i32.add index 1) (list-push out (list-get env index)))))
-
-; The index of the newest binding of NAME at or below INDEX, or -1.
-(fn binding-index ((env (list binding)) (index s32) (name string)) s32
-  (if (i32.lt_s index 0) -1
-    (if (string=? name (binding.name (list-get env index))) index
-      (binding-index env (i32.sub index 1) name))))
-
-(fn replace-binding ((env (list binding)) (index s32) (at s32) (entry binding) (out (list binding))) (list binding)
-  (if (i32.ge_s index (list-len env)) out
-    (replace-binding env (i32.add index 1) at entry
-      (list-push out (if (i32.eq index at) entry (list-get env index))))))
-
-; Bind NAME to V: replace its newest binding, or append when NAME is new. Callers
-; store the returned list; replacing copies, so no other holder's list changes.
-(fn upsert-binding ((env (list binding)) (name string) (v value)) (list binding)
-  (let (at (binding-index env (i32.sub (list-len env) 1) name))
-    (if (i32.lt_s at 0) (list-push env (binding name v))
-      (replace-binding env 0 at (binding name v) (list-new binding)))))
-
 ; Whether the steps so far, with what the builtins since the last one copied, reach the limit.
 (fn out-of-steps () s32
   (begin
@@ -112,7 +88,9 @@
         (value-case expr
           ((integer-literal n) (placed (resolve-integer n expected) env))
           ((symbol name) (placed (lookup name env) env))
-          ((identifier name key home) (placed (lookup-identifier name key home env) env))
+          ((identifier name key home) (placed
+            (if (string=? home " lexical") (lookup-local key env (i32.sub (list-len env) 1))
+              (lookup-identifier name key home env)) env))
           ((sequence items)
             (if (i32.eq (list-len items) 0) expr
               (eval-form items env depth top expected)))
@@ -190,9 +168,6 @@
             (unbound-in? name (module-bindings home))))
         (else (i32.and (unbound-in? name env) (unbound-in? name (global.get $bindings)))))
       0)))
-(fn unbound-in? ((name string) (env (list binding))) s32
-  (failed? (lookup-local name env (i32.sub (list-len env) 1))))
-
 (fn eval-logic-form ((name string) (items (list value)) (env (list binding)) (depth s32) (expected string)) value
   (if (string=? name "cond") (eval-cond items 1 env depth expected)
     (if (i32.eq (list-len items) 1) (boolean (string=? name "and"))
@@ -232,32 +207,13 @@
     (let (header (if (i32.lt_s (list-len items) 2) (nil) (list-get items 1)))
       (if (if (sequence? header) (i32.gt_s (list-len (items-of header)) 0) 0)
         (if (i32.eq (symbol? (list-get (items-of header) 0)) 0) (failure "define expects (define (name param ...) body ...)")
-          (if (i32.lt_s (list-len items) 3) (failure "define expects a body after (name param ...)")
-            (publish-define (list-get (items-of header) 0)
-              (eval-lambda (define-lambda (items-of header) items) env))))
+          (failure "define expects a body after (name param ...)"))
         (if (i32.ne (list-len items) 3) (failure "define expects name and expression")
           (if (symbol? header)
             (publish-define header (eval (list-get items 2) env (i32.add depth 1) 0))
             (failure "define expects a symbol")))))))
 (fn publish-define ((name value) (v value)) value
   (if (failed? v) v (publish (binding-key name) (name-closure (symbol-name name) v))))
-; (lambda (param ...) body ...) from a define's (name param ...) and its items
-(fn define-lambda ((header (list value)) (items (list value))) (list value)
-  (copy-list items 2
-    (list-push (list-push (list-new value) (symbol "lambda"))
-      (sequence (copy-list header 1 (list-new value))))))
-
-(fn has-name? ((params (list value)) (end s32) (name string)) s32
-  (if (i32.lt_s end 0) 0
-    (if (string=? name (binding-key (list-get params end))) 1
-      (has-name? params (i32.sub end 1) name))))
-(fn check-params ((params (list value)) (index s32)) value
-  (if (i32.ge_s index (list-len params)) (nil)
-    (if (symbol? (list-get params index))
-      (if (has-name? params (i32.sub index 1) (binding-key (list-get params index))) (failure "duplicate parameter")
-        (check-params params (i32.add index 1)))
-      (failure "lambda parameters must be symbols"))))
-
 ; A body of several forms runs them in order, as if wrapped in begin. Only a
 ; multi-form body builds that begin, once, when the closure is made.
 (fn body-form ((items (list value)) (start s32)) value
@@ -284,10 +240,6 @@
         (if (let-list? pair) (eval-let-list pair 0 items env env depth expected)
           (eval-let-binding pair items env depth expected)))
       (else (placed (failure "let expects (name value) or ((name value) ...); there is no named let, so define a function that calls itself") env)))))
-
-; Are a let's parentheses a list of bindings, rather than one binding?
-(fn let-list? ((pair (list value))) s32
-  (if (i32.eq (list-len pair) 0) 1 (sequence? (list-get pair 0))))
 
 (fn eval-let-binding ((pair (list value)) (items (list value)) (env (list binding)) (depth s32) (expected string)) value
   (let (v (placed (let-value pair env depth) env))

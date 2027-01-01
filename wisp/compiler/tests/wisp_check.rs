@@ -261,3 +261,9 @@ fn check_places_calls_after_type_parameters() {
         assert_eq!(found, check(lists), "{angles}");
     }
 }
+
+#[test]
+fn a_parameter_call_is_not_a_recursive_edge_to_another_definition() {
+    assert!(check("(define (f g) (+ 1 (g 0))) (define (g n) (f n))").is_empty());
+    assert!(check("(fn f ((g s32)) s32 (g 0)) (define (g n) (f n))").is_empty());
+}

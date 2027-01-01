@@ -215,9 +215,12 @@ const PURE_BUILTINS: &[&str] = &[
 /// A define's value made only of literals, names and pure builtins and forms over those.
 fn pure(e: &Form) -> bool {
     match e {
-        Form::Int { .. } | Form::Float { .. } | Form::Str(..) | Form::Bytes(..) | Form::Sym(..) => {
-            true
-        }
+        Form::Int { .. }
+        | Form::Float { .. }
+        | Form::Str(..)
+        | Form::Bytes(..)
+        | Form::Local { .. }
+        | Form::Sym(..) => true,
         Form::List(v) => match v.first().and_then(sym) {
             Some("quote") => true,
             Some("if" | "begin" | "and" | "or" | "cond") => v[1..].iter().all(|x| match x {
@@ -238,6 +241,7 @@ fn pure(e: &Form) -> bool {
 fn sym(e: &Form) -> Option<&str> {
     match e {
         Form::Sym(s) => Some(s),
+        Form::Local { key, .. } => Some(key),
         _ => None,
     }
 }
@@ -249,16 +253,28 @@ fn items(e: &Form) -> Option<&[Form]> {
     }
 }
 
-/// A let's bindings, each a list like `(name value)`: one, as `(let (name value) ...)`,
-/// or several, as `(let ((name value) ...) ...)` (the interpreter's let-list?). None if
-/// they aren't lists.
-fn let_bindings(e: &Form) -> Option<Vec<&[Form]>> {
-    let pair = items(e)?;
-    match pair.first() {
-        Some(Form::List(..)) => pair.iter().map(items).collect(),
-        Some(_) => Some(vec![pair]),
-        None => Some(vec![]),
+/// Require a resolved binder for every parameter, including lifted lambdas.
+fn parameter_slots(lambda: &[Form]) -> Result<Vec<String>, String> {
+    let params = lambda
+        .get(1)
+        .and_then(items)
+        .ok_or("lambda expects a parameter list")?;
+    let mut slots = Vec::with_capacity(params.len());
+    for param in params {
+        let Form::Local { key, .. } = param else {
+            return Err("lambda parameters are symbols".into());
+        };
+        if slots.contains(key) {
+            return Err("duplicate parameter".into());
+        }
+        slots.push(key.clone());
     }
+    Ok(slots)
+}
+
+/// The frontend normalizes both spellings of let to a list of bindings.
+fn let_bindings(e: &Form) -> Option<Vec<&[Form]>> {
+    items(e)?.iter().map(items).collect()
 }
 
 /// Parse a module file: exactly one `(module NAME form ...)`. `runtime` is runtime.wisp,
@@ -269,6 +285,7 @@ pub(crate) fn read_module(
     runtime: &Path,
 ) -> Result<WispModule, String> {
     let forms = read_forms(path, runtime)?;
+    let mut macros = Vec::new();
     let [module] = forms.as_slice() else {
         return Err(format!(
             "{}: a compiled file holds one (module ...)",
@@ -343,11 +360,7 @@ pub(crate) fn read_module(
                     if f.len() < 3 {
                         return Err(format!("{}: define {n} needs a body", m.name));
                     }
-                    let mut lambda =
-                        vec![Form::Sym("lambda".into()), Form::List(header[1..].to_vec())];
-                    lambda.extend_from_slice(&f[2..]);
-                    m.defines.push((n.to_string(), Form::List(lambda)));
-                    continue;
+                    return Err("invalid definition header".into());
                 }
                 let n = f.get(1).and_then(sym).ok_or("define needs a name")?;
                 let v = f.get(2).ok_or("define needs a value")?;
@@ -375,13 +388,8 @@ pub(crate) fn read_module(
                 }
                 m.records.push((n.to_string(), fields));
             }
-            // docs/proposals/WISP-MACRO-EXPORTS.md, brick D
-            Some(head @ ("defmacro" | "define-syntax")) => {
-                return Err(format!(
-                    "{}: macros aren't in the compiled subset yet: ({head} {} ...)",
-                    m.name,
-                    f.get(1).and_then(sym).unwrap_or("")
-                ));
+            Some("defmacro" | "define-syntax") => {
+                macros.push(f.get(1).and_then(sym).ok_or("macro needs a name")?);
             }
             other => {
                 return Err(format!(
@@ -389,6 +397,14 @@ pub(crate) fn read_module(
                     m.name
                 ));
             }
+        }
+    }
+    for name in macros {
+        if m.provides.iter().any(|p| p == name) {
+            return Err(format!(
+                "{}: compiled modules cannot export macro {name}",
+                m.name
+            ));
         }
     }
     Ok(m)
@@ -715,7 +731,7 @@ fn pattern_names(pattern: &Form, out: &mut Vec<String>) -> Result<(), String> {
 /// A form as source, for an error to name it.
 fn shown(e: &Form) -> String {
     match e {
-        Form::Sym(s) => s.clone(),
+        Form::Sym(s) | Form::Local { name: s, .. } => s.clone(),
         Form::Int { value, .. } => value.to_string(),
         Form::Float { value, .. } => format!("{value:?}"),
         Form::Str(s) => granite_string(s),
@@ -990,6 +1006,7 @@ impl Emitter {
             return Ok(n);
         }
         Ok(match e {
+            Form::Local { name, .. } => format!("(symbol {})", granite_string(name)),
             Form::Sym(s) => match s.as_str() {
                 "true" | "#t" => "(boolean 1)".into(),
                 "false" | "#f" => "(boolean 0)".into(),
@@ -1013,7 +1030,13 @@ impl Emitter {
         match e {
             Form::Str(s) => Ok(format!("(text {})", granite_string(s))),
             Form::Bytes(b) => Ok(format!("(text {})", granite_bytes(b))),
-            Form::Sym(s) => self.var(s, locals),
+            Form::Local { name, key } => locals
+                .iter()
+                .rev()
+                .find(|l| &l.name == key)
+                .map(|l| l.expr.clone())
+                .ok_or_else(|| format!("missing lexical slot for {name}")),
+            Form::Sym(s) => self.global_value(s),
             Form::List(v) if v.is_empty() => Err("() can't be evaluated".into()),
             Form::List(v) => self.form(v, locals),
             other => Err(format!("{other:?} isn't in the compiled subset")),
@@ -1029,10 +1052,7 @@ impl Emitter {
         check_builtin(name, &self.runtime)
     }
 
-    fn var(&mut self, s: &str, locals: &[Local]) -> Result<String, String> {
-        if let Some(l) = locals.iter().rev().find(|l| l.name == s) {
-            return Ok(l.expr.clone());
-        }
+    fn global_value(&mut self, s: &str) -> Result<String, String> {
         match s {
             "true" | "#t" => return Ok("(boolean 1)".into()),
             "false" | "#f" => return Ok("(boolean 0)".into()),
@@ -1074,9 +1094,8 @@ impl Emitter {
             let form = v.iter().map(shown).collect::<Vec<_>>().join(" ");
             return Err(format!("({form}) isn't in the compiled subset"));
         }
-        let head = sym(&v[0]);
-        let shadowed = head.is_some_and(|h| locals.iter().any(|l| l.name == h));
-        if let (Some(h), false) = (head, shadowed) {
+        if let Form::Sym(head) = &v[0] {
+            let h = head.as_str();
             if SPECIAL.contains(&h) {
                 return self.special(h, v, locals);
             }
@@ -1197,9 +1216,10 @@ impl Emitter {
                     let [name, value] = pair else {
                         return Err("let in the compiled subset takes (name value)".into());
                     };
+                    let display = shown(name);
                     let name = sym(name).ok_or("let binds a symbol")?;
                     if inner[locals.len()..].iter().any(|l| l.name == name) {
-                        return Err(format!("let binds {name} twice"));
+                        return Err(format!("let binds {display} twice"));
                     }
                     let n = self.fresh(name);
                     values.push((n.clone(), self.expr(value, locals)?));
@@ -1364,68 +1384,16 @@ impl Emitter {
         ))
     }
 
-    /// The names a form refers to that `bound` doesn't cover (its free variables), in
-    /// first-use order, for what a lambda captures.
-    fn free(e: &Form, bound: &mut Vec<String>, out: &mut Vec<String>) {
+    /// Inner binders always have higher slots than the enclosing scope.
+    /// Select captures in first-use order without reconstructing scopes.
+    fn captures(e: &Form, locals: &[Local], out: &mut Vec<Local>) {
         match e {
-            Form::Sym(s) => {
-                if !bound.contains(s) && !out.contains(s) {
-                    out.push(s.clone());
+            Form::Local { key, .. } if !out.iter().any(|l| &l.name == key) => {
+                if let Some(local) = locals.iter().find(|l| &l.name == key) {
+                    out.push(local.clone());
                 }
             }
-            Form::List(v) => match v.first().and_then(sym) {
-                Some("quote") => {}
-                Some("lambda") => {
-                    let params: Vec<String> = v
-                        .get(1)
-                        .and_then(items)
-                        .map(|p| p.iter().filter_map(sym).map(String::from).collect())
-                        .unwrap_or_default();
-                    let mark = bound.len();
-                    bound.extend(params);
-                    for f in &v[2..] {
-                        Self::free(f, bound, out);
-                    }
-                    bound.truncate(mark);
-                }
-                Some("match") => {
-                    if let Some(e) = v.get(1) {
-                        Self::free(e, bound, out);
-                    }
-                    for arm in v.iter().skip(2) {
-                        if let Some([pattern, body]) = items(arm) {
-                            let mark = bound.len();
-                            // a pattern that isn't one is `matching`'s error
-                            let _ = pattern_names(pattern, bound);
-                            Self::free(body, bound, out);
-                            bound.truncate(mark);
-                        }
-                    }
-                }
-                Some("let") => {
-                    if let Some(bindings) = v.get(1).and_then(let_bindings) {
-                        for value in bindings.iter().filter_map(|b| b.get(1)) {
-                            Self::free(value, bound, out);
-                        }
-                        let mark = bound.len();
-                        bound.extend(
-                            bindings
-                                .iter()
-                                .filter_map(|b| b.first().and_then(sym))
-                                .map(String::from),
-                        );
-                        for f in &v[2..] {
-                            Self::free(f, bound, out);
-                        }
-                        bound.truncate(mark);
-                    }
-                }
-                _ => {
-                    for f in v {
-                        Self::free(f, bound, out);
-                    }
-                }
-            },
+            Form::List(xs) => xs.iter().for_each(|x| Self::captures(x, locals, out)),
             _ => {}
         }
     }
@@ -1433,26 +1401,11 @@ impl Emitter {
     /// A lambda as a value: lift its body into `(fn wisp-lambda-ID ((cap) (args)) value)`,
     /// capturing the locals it uses.
     fn lambda(&mut self, v: &[Form], locals: &[Local]) -> Result<String, String> {
-        let params: Vec<String> = v
-            .get(1)
-            .and_then(items)
-            .ok_or("lambda expects a parameter list")?
-            .iter()
-            .map(|p| {
-                sym(p)
-                    .map(String::from)
-                    .ok_or("lambda parameters are symbols")
-            })
-            .collect::<Result<_, _>>()?;
-        let mut free = Vec::new();
-        let mut bound = params.clone();
+        let params = parameter_slots(v)?;
+        let mut captured = Vec::new();
         for f in &v[2..] {
-            Self::free(f, &mut bound, &mut free);
+            Self::captures(f, locals, &mut captured);
         }
-        let captured: Vec<Local> = free
-            .iter()
-            .filter_map(|n| locals.iter().rev().find(|l| &l.name == n).cloned())
-            .collect();
         let id = self.lift(&params, &captured, &v[2..])?;
         let caps: Vec<String> = captured.iter().map(|l| l.expr.clone()).collect();
         Ok(format!(
@@ -1732,15 +1685,7 @@ pub(crate) fn emit_wisp_shared(
             match g {
                 Global::Fn { granite, .. } => {
                     let v = items(value).unwrap();
-                    let params: Vec<String> = items(&v[1])
-                        .unwrap()
-                        .iter()
-                        .map(|p| {
-                            sym(p)
-                                .map(String::from)
-                                .ok_or("lambda parameters are symbols")
-                        })
-                        .collect::<Result<_, _>>()?;
+                    let params = parameter_slots(v)?;
                     let locals: Vec<Local> = params
                         .iter()
                         .map(|p| Local {

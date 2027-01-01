@@ -155,8 +155,6 @@
           (if (if (name-member? (global.get $current-exports) 0 name) (defmacro? (binding.item (list-get macros index))) 0)
             (provide-defmacro-problem name)
             (module-macros-problem module-name macros (i32.add index 1))))))))
-(fn macro-contract-problem ((name string)) value
-  (failure (string-append "contract-out: " (string-append name " is a macro, which can't have a contract; provide it by name"))))
 ; A defmacro's template is only names, so in another module they would be the importer's.
 (fn provide-defmacro-problem ((name string)) value
   (failure (string-append "can't provide " (string-append name ": a defmacro's names are looked up where it is used, so write it with define-syntax and syntax-rules"))))
@@ -502,9 +500,6 @@
           (if (string-len missing)
             (failure (string-append "module " (string-append name (string-append " provides undefined name " missing))))
             (nil)))))))
-
-(fn failure-message ((v value)) string
-  (value-case v ((failure message) message) (else (show v))))
 
 ; A failed load leaves nothing behind, so a later require reads the file again
 ; and can declare the same names. The mark is taken before the load: the modules

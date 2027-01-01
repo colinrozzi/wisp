@@ -1041,10 +1041,9 @@ fn bad_import_sets_are_refused_compiled() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Macros aren't in the compiled subset yet (docs/proposals/WISP-MACRO-EXPORTS.md, brick D):
-/// a module that declares one, or requires one from a module that does, is refused by name.
 #[test]
-fn macros_are_refused_compiled() {
+fn private_macros_expand_but_exports_require_module_linking() {
+    use pack::abi::Value;
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let dir = std::env::temp_dir().join(format!("wisp_macros_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -1057,24 +1056,59 @@ fn macros_are_refused_compiled() {
         "app.wisp",
         "(module app (provide f) (require check \"./check.wisp\") (define f (lambda (x) (check x))))",
     );
-    write(
-        "old.wisp",
-        "(module old (provide f) (defmacro inc (x) `(+ ,x 1)) (define f (lambda (x) (inc x))))",
-    );
-    for (file, error) in [
+    let local = r#"(module local
+        (provide (contract-out (answer (-> s32 s32))))
+        (defmacro inc (x) `(+ ,x 1))
+        (define-syntax add-two (syntax-rules ()
+          ((_ e) (let (tmp 2) (+ tmp e)))))
+        (define (answer tmp)
+          (let ((tmp (inc tmp)) (original tmp))
+            ((lambda (f) (f)) (lambda () (add-two (+ tmp original)))))))"#;
+    write("local.wisp", local);
+    let image = wisp_compiler::interpreter::InterpreterImage::load(compile_big(
+        &root.join("../interpreter/evaluator.wisp"),
+        &dir.join("session"),
+    ))
+    .unwrap();
+    let mut session = image.session().unwrap();
+    let result = session
+        .evaluate(&format!("{local} (require local) (answer 20)"))
+        .unwrap();
+    assert_eq!(result, "43");
+    let source = wisp_compiler::emit_wisp_module(
+        &dir.join("local.wisp"),
+        &[root.join("..")],
+        &root.join("../interpreter/runtime.wisp"),
+    )
+    .expect("emit");
+    let mut pkg = Package::compile(&source, "local");
+    match pkg.call(
+        "wisp:module/local.wisp-pkg--local--answer",
+        Value::Tuple(vec![Value::S32(1_000_000), Value::S32(20)]),
+    ) {
+        Value::Result { value: Ok(x), .. } => assert_eq!(*x, Value::S32(43)),
+        other => panic!("{other:?}"),
+    }
+    for (source, expected) in [
+        ("(module bad (define (f x x) x))", "duplicate parameter"),
         (
-            "check.wisp",
-            "check: macros aren't in the compiled subset yet: (define-syntax check ...)",
-        ),
-        (
-            "app.wisp",
-            "check: macros aren't in the compiled subset yet: (define-syntax check ...)",
-        ),
-        (
-            "old.wisp",
-            "old: macros aren't in the compiled subset yet: (defmacro inc ...)",
+            "(module bad (provide (contract-out (f (-> s32) extra))) (define (f) 1))",
+            "contract-out expects (name contract) entries",
         ),
     ] {
+        write("bad.wisp", source);
+        let err = wisp_compiler::emit_wisp_module(
+            &dir.join("bad.wisp"),
+            &[root.join("..")],
+            &root.join("../interpreter/runtime.wisp"),
+        )
+        .err()
+        .expect("invalid module")
+        .to_string();
+        assert!(err.contains(expected), "{err}");
+    }
+    for file in ["check.wisp", "app.wisp"] {
+        let error = "check: compiled modules cannot export macro check";
         let got = wisp_compiler::emit_wisp_module(
             &dir.join(file),
             &[root.join("..")],

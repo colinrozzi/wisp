@@ -15,12 +15,6 @@
 ; The home of the macro being expanded.
 (global $macro-home string mut 0)
 
-(fn prefixed ((name string) (v value)) value
-  (if (failed? v) v
-    (sequence (list-push (list-push (list-new value) (symbol name)) v))))
-(fn quotation-prefix? ((name string)) s32
-  (i32.or (string=? name "quasiquote")
-    (i32.or (string=? name "unquote") (string=? name "unquote-splice"))))
 (fn macro-reserved-core? ((name string)) s32
   (i32.or (quotation-prefix? name)
     (i32.or (string=? name "quote")

@@ -11,10 +11,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// A form as Wisp's reader gives it.
+/// A frontend node. Module bodies carry resolved slots. Granite runtime
+/// declarations and quoted data keep their source names.
 #[derive(Debug, Clone)]
 pub(crate) enum Form {
     Sym(String),
+    Local {
+        name: String,
+        key: String,
+    },
     Int {
         value: i64,
         ty: NumberType,
@@ -125,6 +130,9 @@ fn form(value: PackValue) -> Result<Form> {
     };
     let mut parts = payload.into_iter();
     Ok(match (case_name.as_str(), parts.next(), parts.next()) {
+        ("form-local", Some(PackValue::String(name)), Some(PackValue::String(key))) => {
+            Form::Local { name, key }
+        }
         ("form-name", Some(PackValue::String(name)), None) if !name.is_empty() => Form::Sym(name),
         ("form-text", Some(PackValue::List { items, .. }), None) => {
             let bytes = items
