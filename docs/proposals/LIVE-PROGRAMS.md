@@ -167,18 +167,56 @@ would perform a lookup. Both should agree on results, observable effects,
 errors, and their order for supported programs. Unsupported compiled forms
 must produce a diagnostic.
 
-There is a useful test case in today's implementation. The interpreter
-evaluates top-level values at load time. The compiler documents evaluation
-on first use. An unused initializer that fails can therefore change whether a
-module loads. We propose specifying ordered initialization in the IR and
-testing both paths against the same examples before migrating the full language.
+Initialization is a useful test case. The interpreter evaluates top-level
+values in order when a module loads. A compiled module has a start that does
+the same, and keeps the first failure. In a bundle the start runs when the
+module is required. A direct call to an export runs it first if nothing has.
+We propose specifying this order in the IR and testing both paths against the
+same examples, including when effects happen and how often.
+
+## What happens to live state?
+
+Wisp state is usually a vector or map held by a `define`. Content alone
+cannot identify it: two definitions of `(hash-map)` have the same code and
+must still be two maps. Each actor therefore keeps a table of **live
+bindings**, identified by module and name. The graph says how to initialize
+a binding. The actor holds its current value. Binding identity stays out of
+the program ID, so the ID remains reproducible.
+
+An edit treats each binding by what happened to it.
+
+| What happened | What the edit does |
+| --- | --- |
+| Its own definition was edited | Run the new initializer. If that would discard a live map or an open resource, stop and require confirmation |
+| Only something it depends on changed | Keep the value, flag it as possibly stale, and offer a reset or migration |
+| Neither changed | Keep the value and do not run the initializer |
+
+Changing `bonus` from 2 to 5 is the first case, so `score` gives 15. A value
+defined as `(* 10 bonus)` is the second. An untouched cache is the third.
+
+- `(define b a)` shares a's map. Definitions with equal code never share one
+  because their code is equal.
+- An explicit rename carries the binding forward. Deleting and adding again
+  makes a new one.
+- Entering an unchanged definition again keeps its value. Starting over is
+  an explicit reset.
+- All versions of the code running in one actor share its live bindings.
+  Isolation means starting a separate instance.
+
+The third row changes what reload does today. Reloading an unchanged module
+currently gives each map held by a `define` a fresh, empty value.
+
+One part is open. Open resources are held as plain ID strings, so a value
+does not show that it refers to one. The session's own list of open handles
+may be enough to warn from.
 
 ## What happens during a live edit?
 
 1. Resolve the edit in the selected module against the current root. Keep
    module selection local to the client or explicit in each tool request.
 2. Build a candidate graph. Re-expand affected macro uses, update dependent
-   references, and validate the result. Show what would need reinitializing.
+   references, and validate the result. Show which values would be
+   reinitialized and which would become stale.
 3. Publish the new root at an evaluation boundary. A running call finishes
    with its original version. The next top-level evaluation or callback
    resolves imports against the new root.
@@ -186,14 +224,31 @@ testing both paths against the same examples before migrating the full language.
    before replacing a file. If the file changed, keep the live edits and
    present a conflict. Discard restores the saved selection.
 
-We propose that an explicitly copied function value keeps its original
-code and lexical captures. A fresh lookup through an import follows the
-workspace. This distinction needs a test with a long-lived callback.
+A candidate can contain **unresolved references**, as when `even?` is entered
+before `odd?`. Each keeps the module and macro scope it was written in, so a
+definition elsewhere cannot complete it by accident. Reaching one while
+running is an error, as it is today. Compiling a root, or publishing it as
+runnable, is refused if its exports or required initializers can reach one.
+The error gives the dependency path and source location. Unfinished work
+elsewhere in the workspace does not block the build, and an incomplete draft
+can still be shared for review.
+
+A saved function value behaves as it does today. It keeps its own body and
+lexical captures, and the top-level names in that body follow the workspace.
+**Pinning** is explicit, and also fixes the helpers and constants the function
+uses. It does not copy state. A pinned callback uses the actor's live
+bindings, and sees the new map after a reset.
+
+For example, take `(define (f x) (+ x bonus))` with `bonus` 2, and save a
+copy of f. Then change `bonus` to 5 and make f multiply. For input 3, a fresh
+lookup of f gives 15, the saved copy gives 8, and a copy pinned before the
+edit gives 5.
 
 A failed structural edit must leave the old root usable. Changing the root
-cannot undo a sent message or an opened resource. Preserve compatible mutable
-globals and require explicit action for edits that need effectful initialization.
-If an edit requires restarting the actor, explain why before applying it.
+cannot undo a sent message or an opened resource. A changed helper never
+causes a resource to be reopened. If a migration would break an active
+callback, the caller drains it or starts a separate instance first. If an edit
+requires restarting the actor, explain why before applying it.
 
 ## Where events and ntwk fit
 
@@ -215,10 +270,23 @@ to execute.
 
 ## How we would decide whether to ship
 
-Build one end-to-end experiment behind the existing development interfaces.
-Use the points module above and a second module that imports score. Compare
-the current evaluator with an evaluator over the new IR before choosing how
-much of the interpreter to replace.
+Work in stages behind the existing development interfaces. Each stage is
+tested on its own, and the first three are useful even if the work stops there.
+
+1. **Editing.** Add `in-module`, `diff`, `discard` and `save` to today's
+   evaluator, with the live-binding rules above. Test with a live map from the
+   start, so that discard cannot restore the text and silently lose the map.
+2. **Shared macro expansion.** Use the interpreter's expander in the compiler,
+   as planned in [WISP-MACRO-EXPORTS.md](WISP-MACRO-EXPORTS.md). This is the
+   first measure of what a shared frontend costs.
+3. **Resolver.** Compute program IDs for diffs and build caching. Nothing runs
+   from them yet.
+4. **Running from a root,** with pinning and retained versions.
+5. **An evaluator over the IR,** only if the earlier stages show a need.
+   Compare it with the current evaluator before replacing anything.
+
+The release criterion is still the whole workflow, using the points module
+above and a second module that imports score.
 
 | Experiment | Required evidence |
 | --- | --- |
@@ -227,22 +295,34 @@ much of the interpreter to replace.
 | Change a mutually recursive pair | Both members resolve correctly. A separate deep tail-recursion test stays within bounded stack space. |
 | Change a macro, a private helper, and a renamed import | Affected users update. Unrelated definitions retain their IDs. |
 | Fail validation or edit the file externally | The last working version remains usable. No external edits are overwritten. |
-| Compare initialization and callbacks | Both backends agree on initial effects. Active calls finish consistently across an edit. |
+| Compare initialization | Effects appear at the same point and once, whether a module is interpreted, required from a bundle, or started by its first export call. After a failing initializer, later ones never run. |
+| Edit around a live map | An unchanged definition keeps its map through edit, discard, save and reload. A stale value is flagged. Aliases stay shared and separate maps stay separate. |
+| Change a saved function and its helper | Fresh, saved and pinned copies give 15, 8 and 5. Active calls finish consistently across an edit. |
+| Build one module in two fresh sessions | The root IDs are identical, even after different unrelated macro expansions. |
 
-Measure edit latency, retained memory over repeated edits, compile time,
+Edit a widely used helper and measure the time taken and the definitions
+revisited. Measure edit latency, retained memory over repeated edits, compile time,
 and artifact size against the current implementation. Ship the complete
 workflow through both CLI and MCP once the checks pass. Network distribution
 can be tested separately without making it a prerequisite for local work.
 
-## Questions for reviewers
+## Decisions and open questions
+
+Settled in review on
+[PR #275](https://github.com/colinrozzi/wisp/pull/275):
+
+- **State.** Live bindings are kept per actor and follow the three rules above.
+- **Live references.** A saved callback follows the workspace. Pinning is
+  explicit and does not copy state.
+- **Unfinished programs.** Unresolved references are allowed in a draft and
+  refused in anything compiled or published as runnable.
+
+Still open:
 
 1. **Identity.** Would you accept different IDs for reordered recursive
    groups if that keeps the first encoding simple and deterministic?
-2. **Live references.** If you register a callback and then redefine its
-   function, should it keep the old closure or follow the new definition?
-3. **State.** Which changes should require an explicit restart? Consider
-   a cached value computed from bonus and a socket opened at module load.
-4. **Architecture.** What would make a shared resolved IR too expensive
+2. **Resources.** How do we tell that an edit would discard an open resource?
+3. **Architecture.** What would make a shared resolved IR too expensive
    for interactive use? Which workloads should we measure first?
 
 ## Implementation landmarks
