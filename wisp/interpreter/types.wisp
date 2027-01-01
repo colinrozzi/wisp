@@ -39,11 +39,13 @@
 (fn primitive-type-name? ((name string)) s32
   (i32.or (cast-type? name) (i32.or (string=? name "string") (i32.or (string=? name "bool") (string=? name "unit")))))
 
+(include "resolved-types.wisp")
+
 (fn known-type? ((ty value) (self string)) s32
   (if (symbol? ty)
     (let (name (symbol-name ty))
       (i32.or (primitive-type-name? name)
-        (i32.or (string=? name self) (i32.ge_s (type-index name) 0))))
+        (i32.or (string=? name self) (i32.ge_s (reference-index ty) 0))))
     (value-case ty ((sequence parts) (known-compound-type? parts self)) (else 0))))
 
 (fn value-has-type? ((v value) (ty value)) s32
@@ -65,7 +67,7 @@
         ((compound actual case-name fields) (same-type? actual ty))
         ((text s) (string=? name "string"))
         ((aggregate type-name id case-name fields)
-          (let (index (type-index name))
+          (let (index (reference-index ty))
             (if (i32.lt_s index 0) 0
               (i32.eq id (named-type.id (list-get (global.get $types) index))))))
         (else 0)))))
@@ -114,7 +116,7 @@
       (let (name (list-get parts 0))
         (let (ty (list-get parts (i32.sub (list-len parts) 1)))
           (if (i32.eq (symbol? name) 0) (failure (string-append "expected a name in " (show (quote-value field))))
-            (if (known-type? ty self) (sequence (list-push (list-push (list-new value) name) ty))
+            (if (known-type? ty self) (sequence (list-push (list-push (list-new value) name) (resolve-type ty self)))
               (failure (string-append (symbol-name name) (string-append ": unsupported type " (show-type (quote-value ty)))))))))
       (failure "expected (name type) or (name : type)"))))
 

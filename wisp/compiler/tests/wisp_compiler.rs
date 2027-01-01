@@ -2080,3 +2080,118 @@ fn macro_introduced_definitions_are_private() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn resolved_records_across_frontends() {
+    use pack::abi::Value;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dir = root.join(format!("target/resolved-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = r#"(module a (provide box mk read build pts)
+        (record pt (x s32)) (record box (p pt))
+        (define (mk n) (pt n))
+        (define (read b) (pt.x (box.p b)))
+        (define-syntax pts (syntax-rules () ((_) (list-new pt))))
+        (define-syntax build (syntax-rules ()
+          ((_ g) (begin (record generated (x s32))
+                        (define (g v) (generated.x (generated v))))))))"#;
+    let m = r#"(module m (provide (contract-out (good (-> s32 s32)) (bad (-> s32 s32))
+        (generated-f (-> s32 s32)) (make-box (-> s32 b/box)) (count (-> s32 s32))))
+        (require (prefix-in b/ a) "./a.wisp")
+        (record pt (z s32)) (record holder (p b/box))
+        (b/build generated-f)
+        (define (make-box n) (b/box (b/mk n)))
+        (define (good n) (b/read (holder.p (holder (make-box n)))))
+        (define (bad n) (b/read (b/box (pt n))))
+        (define (count n) (list-len (list-push (b/pts) (b/mk n)))))"#;
+    std::fs::write(dir.join("a.wisp"), a).unwrap();
+    std::fs::write(dir.join("m.wisp"), m).unwrap();
+    let mut session = wisp_compiler::interpreter::Interpreter::load(compile_big(
+        &root.join("../interpreter/evaluator.wisp"),
+        &dir.join("session"),
+    ))
+    .unwrap();
+    let result = session.evaluate(&format!("{a} {m} (require m)")).unwrap();
+    assert_eq!(result, "()");
+    let package = wisp_compiler::wisp_package(
+        &dir.join("m.wisp"),
+        &[root.join("..")],
+        &root.join("../interpreter/runtime.wisp"),
+        &[],
+    )
+    .unwrap();
+    let mut pkg = Package::compile(&package.source, "m");
+    match pkg.call(
+        "wisp:module/m.wisp-pkg--m--make-box",
+        Value::Tuple(vec![Value::S32(1_000_000), Value::S32(20)]),
+    ) {
+        Value::Result { value: Ok(v), .. } => {
+            assert!(matches!(*v, Value::Record { ref type_name, .. } if type_name == "wr--a--box"))
+        }
+        other => panic!("{other:?}"),
+    }
+    // Exercise actor registration with both load orders. The local test host
+    // cannot start a Theater package, so stub just that call.
+    let actor = dir.join("actor");
+    std::fs::create_dir_all(&actor).unwrap();
+    for file in std::fs::read_dir(root.join("../interpreter")).unwrap() {
+        let file = file.unwrap();
+        if file.path().extension().is_some_and(|ext| ext == "wisp") {
+            std::fs::copy(file.path(), actor.join(file.file_name())).unwrap();
+        }
+    }
+    std::fs::write(
+        actor.join("compiled.wisp"),
+        wisp_compiler::compiled_wisp_file(&[package]).replace("(wisp-start--m)", "(nil)"),
+    )
+    .unwrap();
+    let image = wisp_compiler::interpreter::InterpreterImage::load(compile_big(
+        &actor.join("evaluator.wisp"),
+        &dir.join("bundled"),
+    ))
+    .unwrap();
+    for setup in [format!("(require m) {a}"), format!("{a} (require m)")] {
+        let mut actor_session = image.session().unwrap();
+        let actual = actor_session
+            .evaluate(&format!(
+                "(record pt (local s32)) {setup} (require a) (read (box (mk 13)))"
+            ))
+            .unwrap();
+        assert_eq!(actual, "13");
+        assert!(
+            actor_session
+                .evaluate("(box (pt 1))")
+                .unwrap()
+                .contains("expected pt")
+        );
+    }
+    let mut call = |name: &str| {
+        pkg.call(
+            &format!("wisp:module/m.wisp-pkg--m--{name}"),
+            Value::Tuple(vec![Value::S32(1_000_000), Value::S32(20)]),
+        )
+    };
+    for (name, expected) in [("good", 20), ("generated-f", 20), ("count", 1)] {
+        assert_eq!(
+            session.evaluate(&format!("({name} 20)")).unwrap(),
+            expected.to_string()
+        );
+        match call(name) {
+            Value::Result { value: Ok(v), .. } => assert_eq!(*v, Value::S32(expected)),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+    assert!(
+        session
+            .evaluate("(bad 20)")
+            .unwrap()
+            .contains("expected pt")
+    );
+    match call("bad") {
+        Value::Result { value: Err(v), .. } => {
+            assert!(format!("{v:?}").contains("expected pt"), "{v:?}")
+        }
+        other => panic!("{other:?}"),
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

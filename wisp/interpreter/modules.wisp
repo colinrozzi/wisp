@@ -417,9 +417,9 @@
     (global.set $modules
       (list-push (global.get $modules)
         (module name (compiled-binds name fns 0 (list-new binding)) fns (list-new imported) path (list-new binding) (clean-document ""))))
-    (let (declared (compiled-records name (compiled-module-records name) 1))
+    (let (declared (compiled-records name (compiled-module-types name) 0))
       (if (failed? declared) declared
-        (compiled-records name (compiled-module-types name) 0)))))
+        (compiled-records name (compiled-module-records name) 1)))))
 
 ; A compiled module's records (compiled.wisp), declared in its env as its source declares
 ; them, and (PROVIDED 1) provided with their accessors: a record its package answers is then
@@ -446,19 +446,35 @@
                   (nil))
                 (nil))
               (declare-compiled-records forms (i32.add i 1) provided))))))))
-; A required module's record a compiled module's contracts name (PROVIDED 0): declared,
-; unless a record of that name is already declared with the same fields (a module that
-; required it interpreted, say), which its values then share. Different fields are refused:
-; the package's values would be misread.
+; Install dependencies without publishing their constructors in the client.
+; If their provider is later loaded, eval-record adopts the same nominal id.
 (fn declare-required-record ((items (list value))) value
-  (let (name (symbol-name (list-get items 1)))
-    (let (index (type-index name))
-      (if (i32.lt_s index 0) (eval-record items 1)
-        (let (checked (normalize-fields (declaration-tail items) 0 (list-new value) name 0))
-          (if (failed? checked) checked
-            (if (string=? (show (sequence (named-type.schema (list-get (global.get $types) index)))) (show checked))
-              (nil)
-              (failure (string-append "a compiled module's record " (string-append name " differs from the one declared here"))))))))))
+  (value-case (list-get items 1)
+    ((identifier name key owner)
+      (let (schema (declaration-tail items))
+        (let (id (owned-type-index name owner (i32.sub (list-len (global.get $types)) 1)))
+          (if (i32.lt_s id 0)
+            (begin
+              (global.set $types (list-push (global.get $types)
+                (named-type name owner (list-len (global.get $types)) 0 schema)))
+              (nil))
+            (check-package-schema id name schema)))))
+    (else (failure "compiled record is missing its owner"))))
+
+(fn check-package-schema ((id s32) (name string) (fields (list value))) value
+  (let (t (list-get (global.get $types) id))
+    (if (if (named-type.variant? t) 0 (same-schema? (named-type.schema t) fields 0))
+      (nil)
+      (failure (string-append "a compiled module's record " (string-append name " differs from the one declared here"))))))
+
+(fn same-schema? ((left (list value)) (right (list value)) (i s32)) s32
+  (if (i32.ne (list-len left) (list-len right)) 0
+    (if (i32.ge_s i (list-len left)) 1
+      (let (a (list-get left i))
+        (let (b (list-get right i))
+          (if (i32.and (string=? (field-name a) (field-name b)) (same-type? (field-type a) (field-type b)))
+            (same-schema? left right (i32.add i 1)) 0))))))
+
 (fn record-export-names ((rname string) (items (list value)) (i s32) (out (list string))) (list string)
   (if (i32.ge_s i (list-len items)) out
     (record-export-names rname items (i32.add i 1)
@@ -864,7 +880,8 @@
       (let (same (if (i32.and (redeclarable? key) (i32.ge_s old 0))
                    (let (t (list-get (global.get $types) old))
                      (i32.and (i32.eq (named-type.variant? t) variant)
-                       (string=? (show (sequence (named-type.schema t))) (show (sequence schema)))))
+                       (if variant (string=? (show (sequence (named-type.schema t))) (show (sequence schema)))
+                         (same-schema? (named-type.schema t) schema 0))))
                    0))
         (begin
           (if (redeclarable? key) (redeclared! key) (declared! key))

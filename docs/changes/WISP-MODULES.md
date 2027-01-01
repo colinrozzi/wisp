@@ -71,6 +71,26 @@ The REPL session, and any plain top-level file, is itself a module (the implicit
 - They nest, `(prefix-in s/ (only-in str split))`, and the source stays the require's
   second argument: `(require (prefix-in s/ str) "std/str.wisp")`.
 
+**Record types and aliases**
+
+A record type is identified by its declaring module and name. For example,
+if `geometry` declares `(record box (p pt))`, the field keeps the meaning of
+`pt` in `geometry`. Declaring another `pt` at the REPL cannot change what
+`box` accepts. A prefixed import such as `(require (prefix-in g/ geometry))`
+lets you write `g/box` in a field, a contract, or a typed list. Re-exporting
+the constructor preserves its original identity. Use the qualified spelling
+when several providers have records with the same name.
+
+The interpreter resolves contract types at the end of the module body so
+`provide` can precede a type declaration. The compiler links schemas in
+dependency order. Both construct the same runtime nominal reference.
+A package includes the schemas of private records reachable from its public
+interface without exporting their constructors.
+
+A session definition can shadow an imported value. Requiring the same
+import again keeps the session definition. A different provider trying
+to bind that name gets a conflict naming the session definition.
+
 **Layered later (designed-for; pure desugaring over the core resolver — no rebuild):**
 - `(require (rename-in m (old new)))` — import with renaming.
 - `(require (except-in m x))` — everything except `x`.
@@ -133,6 +153,26 @@ now means the back-end compiles a module straight to a package.
 current-module in `eval`; private-by-default resolution with conflict detection;
 load-once + cycle detection; REPL-and-top-level-file as a module; the prelude as a base
 module.
+
+**Record types and aliases**
+
+A record type is identified by its declaring module and name. For example,
+if `geometry` declares `(record box (p pt))`, the field keeps the meaning of
+`pt` in `geometry`. Declaring another `pt` at the REPL cannot change what
+`box` accepts. A prefixed import such as `(require (prefix-in g/ geometry))`
+lets you write `g/box` in a field, a contract, or a typed list. Re-exporting
+the constructor preserves its original identity. Use the qualified spelling
+when several providers have records with the same name.
+
+The interpreter resolves contract types at the end of the module body so
+`provide` can precede a type declaration. The compiler links schemas in
+dependency order. Both construct the same runtime nominal reference.
+A package includes the schemas of private records reachable from its public
+interface without exporting their constructors.
+
+A session definition can shadow an imported value. Requiring the same
+import again keeps the session definition. A different provider trying
+to bind that name gets a conflict naming the session definition.
 
 **Layered later (hang off the v1 core without rebuilding it):** the `only-in` /
 `prefix-in` (both done) / `rename-in` / `except-in` algebra; `provide` of macros (done,

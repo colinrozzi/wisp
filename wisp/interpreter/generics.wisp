@@ -49,7 +49,7 @@
           (let (ty (list-get parts (i32.sub (list-len parts) 1)))
             (if (i32.eq (i32.and (symbol? name) (generic-type? ty vars)) 0) (failure "invalid parameter name or type")
               (if (field-present? out (binding-key name) 0 1) (failure "duplicate parameter")
-                (normalize-generic-fields fields (i32.add index 1) vars (list-push out (sr-pair name ty)))))))))))
+                (normalize-generic-fields fields (i32.add index 1) vars (list-push out (sr-pair name (resolve-type ty ""))))))))))))
 (fn where-vars ((entries (list value)) (index s32) (out (list value))) value
   (if (i32.ge_s index (list-len entries)) (sequence out)
     (let (entry (list-get entries index))
@@ -89,9 +89,9 @@
                       (if (i32.eq (generic-type? (list-get parts 2) (items-of vars)) 0) (failure "unsupported return type")
                         (publish (binding-key (list-get parts 0))
                           (if (list-len (items-of where))
-                            (generic-function (items-of params) (list-get parts 2) (list-get parts 4) (items-of vars)
+                            (generic-function (items-of params) (resolve-type (list-get parts 2) "") (list-get parts 4) (items-of vars)
                               (copy-list (items-of where) 1 (list-new value)) (function-place parts))
-                            (typed-function (items-of params) (list-get parts 2) (list-get parts 4) (function-place parts))))))))))))))))
+                            (typed-function (items-of params) (resolve-type (list-get parts 2) "") (list-get parts 4) (function-place parts))))))))))))))))
 (fn specialize-fields ((fields (list value)) (index s32) (bindings (list binding)) (out (list value))) (list value)
   (if (i32.ge_s index (list-len fields)) out
     (specialize-fields fields (i32.add index 1) bindings

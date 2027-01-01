@@ -4,9 +4,9 @@
   (value-case v
     ((typed-function params result body at) (function-type (schema-types params 0 (list-new value)) result))
     ((checked-function target params result) (function-type params result))
-    ((constructor name id case-name types) (function-type types (symbol name)))
+    ((constructor name id case-name types) (function-type types (nominal-at id)))
     ((field-reader name id index)
-      (function-type (list-push (list-new value) (symbol name))
+      (function-type (list-push (list-new value) (nominal-at id))
         (field-type (list-get (named-type.schema (list-get (global.get $types) id)) index))))
     (else (nil))))
 (fn callable? ((v value)) s32

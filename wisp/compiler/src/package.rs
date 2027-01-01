@@ -1,4 +1,4 @@
-use crate::{contract, emit};
+use crate::{contract, emit, read::Form};
 use std::path::{Path, PathBuf};
 
 /// Compiled Wisp (docs/changes/WISP-COMPILER.md, M2): the Granite source for a Wisp module
@@ -154,15 +154,22 @@ fn packaged(
     for (rname, fields) in m.records.iter().filter(|(n, _)| m.provides.contains(n)) {
         let mut form = vec![sym("record"), sym(rname)];
         for (f, t) in fields {
-            form.push(seq(vec![sym(f), emit::quote_value(t)?]));
+            form.push(seq(vec![sym(f), emit::schema_value(t)?]));
         }
         records.push(seq(form));
     }
     let mut types = Vec::new();
-    for (_, rname, fields) in visible.iter().filter(|(owner, _, _)| *owner != m.name) {
-        let mut form = vec![sym("record"), sym(rname)];
+    for (owner, rname, fields) in &visible {
+        if owner == &m.name && m.provides.contains(rname) {
+            continue;
+        }
+        let reference = Form::Home {
+            name: rname.clone(),
+            module: owner.clone(),
+        };
+        let mut form = vec![sym("record"), emit::schema_value(&reference)?];
         for (f, t) in fields {
-            form.push(seq(vec![sym(f), emit::quote_value(t)?]));
+            form.push(seq(vec![sym(f), emit::schema_value(t)?]));
         }
         types.push(seq(form));
     }

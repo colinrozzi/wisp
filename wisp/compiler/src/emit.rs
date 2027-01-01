@@ -36,6 +36,7 @@ pub(crate) struct WispModule {
     macros: BTreeSet<String>,
     /// Public constructor spelling to declaring module and record index.
     exported_records: BTreeMap<String, (usize, usize)>,
+    type_scope: TypeScope,
     pub contracts: Vec<(String, Form)>,
     pub requires: Vec<Require>,
     pub defines: Vec<(String, Form)>,
@@ -92,6 +93,58 @@ impl WispModule {
             if !self.provides.contains(&field) {
                 self.provides.push(field);
             }
+        }
+
+        // Preserve the historical bare spelling only when it has one owner.
+        let mut bare = BTreeMap::new();
+        for r in &self.requires {
+            for &(owner, index) in earlier[r.module].exported_records.values() {
+                let provider = &earlier[owner];
+                let name = &provider.records[index].0;
+                let target = (provider.name.clone(), name.clone());
+                let slot = bare
+                    .entry(name.clone())
+                    .or_insert_with(|| Some(target.clone()));
+                if slot.as_ref() != Some(&target) {
+                    *slot = None;
+                }
+            }
+        }
+        self.type_scope
+            .extend(bare.into_iter().filter_map(|(n, t)| Some((n, t?))));
+        // Keep aliases separate from declaration identity, including re-exports.
+        for r in &self.requires {
+            for (alias, public) in &r.names {
+                if let Some(&(owner, index)) = earlier[r.module].exported_records.get(public) {
+                    let provider = &earlier[owner];
+                    self.type_scope.insert(
+                        alias.clone(),
+                        (provider.name.clone(), provider.records[index].0.clone()),
+                    );
+                }
+            }
+        }
+        for (name, _) in &self.records {
+            self.type_scope
+                .insert(name.clone(), (self.name.clone(), name.clone()));
+        }
+        let scope = |home: &str| {
+            if home == self.name {
+                Some(&self.type_scope)
+            } else {
+                earlier
+                    .iter()
+                    .find(|m| m.name == home)
+                    .map(|m| &m.type_scope)
+            }
+        };
+        for (_, fields) in &mut self.records {
+            for (_, ty) in fields {
+                *ty = resolve_type(ty, &self.name, &scope);
+            }
+        }
+        for (_, contract) in &mut self.contracts {
+            *contract = resolve_type(contract, &self.name, &scope);
         }
     }
 
@@ -284,6 +337,7 @@ fn read_module(path: &Path, forms: Vec<Form>, deps: Vec<usize>) -> Result<WispMo
         provides: vec![],
         macros: BTreeSet::new(),
         exported_records: BTreeMap::new(),
+        type_scope: BTreeMap::new(),
         contracts: vec![],
         requires: vec![],
         defines: vec![],
@@ -412,19 +466,48 @@ pub(crate) type VisibleRecord = (String, String, Fields);
 /// The records `entry`'s contracts may name: its own, and each record a module it
 /// requires provides, with the module that declares it (contract::Records).
 pub(crate) fn visible_records(entry: &WispModule, modules: &[WispModule]) -> Vec<VisibleRecord> {
-    let mut out: Vec<VisibleRecord> = entry
-        .records
-        .iter()
-        .map(|(n, f)| (entry.name.clone(), n.clone(), f.clone()))
-        .collect();
-    for r in &entry.requires {
-        let dep = &modules[r.module];
-        for &(owner, index) in dep.exported_records.values() {
-            let (n, f) = &modules[owner].records[index];
-            if !out.iter().any(|(_, m, _)| m == n) {
-                out.push((modules[owner].name.clone(), n.clone(), f.clone()));
+    // Follow field dependencies too. A public record can contain a private
+    // record. Register its schema before its parent without exporting it.
+    fn visit(
+        t: &Form,
+        modules: &[WispModule],
+        seen: &mut BTreeSet<(String, String)>,
+        out: &mut Vec<VisibleRecord>,
+    ) {
+        match t {
+            Form::Home { name, module } if seen.insert((module.clone(), name.clone())) => {
+                let owner = modules.iter().find(|m| &m.name == module).unwrap();
+                let (_, fields) = owner.records.iter().find(|(n, _)| n == name).unwrap();
+                for (_, field) in fields {
+                    visit(field, modules, seen, out);
+                }
+                out.push((module.clone(), name.clone(), fields.clone()));
             }
+            Form::List(parts) => {
+                for part in parts.iter().skip(1) {
+                    visit(part, modules, seen, out);
+                }
+            }
+            _ => {}
         }
+    }
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for (name, _) in &entry.records {
+        if entry.provides.contains(name) {
+            visit(
+                &Form::Home {
+                    name: name.clone(),
+                    module: entry.name.clone(),
+                },
+                modules,
+                &mut seen,
+                &mut out,
+            );
+        }
+    }
+    for (_, contract) in &entry.contracts {
+        visit(contract, modules, &mut seen, &mut out);
     }
     out
 }
@@ -540,9 +623,9 @@ fn mangle(name: &str) -> String {
     s
 }
 
-/// A form as the runtime value the reader gives for it (what `quote` emits).
-pub(crate) fn quote_value(e: &Form) -> Result<String, String> {
-    Emitter::quote(e)
+/// A linked schema on the actor side carries the same owner as in the package.
+pub(crate) fn schema_value(e: &Form) -> Result<String, String> {
+    type_value(e, &mut Vec::new())
 }
 
 /// The Granite fn giving a module's record its type id in the package's `$types`.
@@ -890,34 +973,77 @@ const TEMPLATES: &[&str] = &[
     "unsyntax-splice",
 ];
 
-/// The types a record field or `(list-new T)` may name: the interpreter's known-type?,
-/// with `records` the record names in scope.
-/// The names a type is made of: `(list (option page))` -> page.
-fn type_symbols(t: &Form, out: &mut Vec<String>) {
+type TypeScope = BTreeMap<String, (String, String)>;
+
+/// In a type position Home is the canonical declaration after linking.
+/// The head of a compound type is syntax, never a record reference.
+fn resolve_type<'a>(
+    t: &Form,
+    current: &str,
+    scope: &impl Fn(&str) -> Option<&'a TypeScope>,
+) -> Form {
+    if let Form::List(parts) = t {
+        let mut parts = parts.clone();
+        for part in parts.iter_mut().skip(1) {
+            *part = resolve_type(part, current, scope);
+        }
+        return Form::List(parts);
+    }
+    let home = match t {
+        Form::Home { module, .. } => module.as_str(),
+        _ => current,
+    };
+    if let Some((module, name)) = sym(t).and_then(|n| scope(home)?.get(n)) {
+        return Form::Home {
+            name: name.clone(),
+            module: module.clone(),
+        };
+    }
     match t {
-        Form::Sym(s) | Form::Home { name: s, .. } => out.push(s.clone()),
-        Form::List(v) => v.iter().skip(1).for_each(|x| type_symbols(x, out)),
-        _ => {}
+        Form::Home { name, .. } => Form::Sym(name.clone()),
+        _ => t.clone(),
     }
 }
 
-fn check_type(t: &Form, records: &BTreeSet<String>) -> Result<(), String> {
+fn type_value(t: &Form, ids: &mut Vec<String>) -> Result<String, String> {
     match t {
-        Form::Sym(s) | Form::Home { name: s, .. } => {
+        Form::Home { name, module } => {
+            ids.push(record_id_fn(module, name));
+            Ok(format!(
+                "(nominal-reference {} {})",
+                granite_string(name),
+                granite_string(module)
+            ))
+        }
+        Form::List(parts) => {
+            let values = parts
+                .iter()
+                .map(|p| type_value(p, ids))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(format!("(sequence {})", Emitter::list_of(&values)))
+        }
+        _ => Emitter::quote(t),
+    }
+}
+
+fn check_type(t: &Form) -> Result<(), String> {
+    match t {
+        Form::Home { .. } => Ok(()),
+        Form::Sym(s) => {
             let base = [
                 "s32", "s64", "f32", "f64", "u8", "u16", "u32", "u64", "bool", "string", "unit",
             ];
-            if base.contains(&s.as_str()) || records.contains(s) {
+            if base.contains(&s.as_str()) {
                 Ok(())
             } else {
                 Err(format!("type {s} isn't in the compiled subset"))
             }
         }
         Form::List(v) => match (v.first().and_then(sym), v.len()) {
-            (Some("list" | "option"), 2) => check_type(&v[1], records),
+            (Some("list" | "option"), 2) => check_type(&v[1]),
             (Some("result"), 3) => {
-                check_type(&v[1], records)?;
-                check_type(&v[2], records)
+                check_type(&v[1])?;
+                check_type(&v[2])
             }
             _ => Err(format!("type {t:?} isn't in the compiled subset")),
         },
@@ -932,9 +1058,7 @@ struct Emitter {
     imports: BTreeMap<String, BTreeMap<String, Global>>,
     /// lifted lambdas and adapters: (id, Granite fn source)
     lifted: Vec<String>,
-    /// per module name: the record names it can use as types (its own and its requires'
-    /// provided), each with its type-id fn
-    records: BTreeMap<String, BTreeMap<String, String>>,
+    records: BTreeMap<String, TypeScope>,
     /// the builtin names the program uses as values, which `wisp-builtin` calls
     builtin_values: BTreeSet<String>,
     /// the runtime (runtime.wisp), whose reader knows the builtins (check_builtin)
@@ -1322,9 +1446,10 @@ impl Emitter {
                 if v.len() != 2 {
                     return Ok("(failure \"wrong number of constructor arguments\")".into());
                 }
-                let records = self.records.get(&self.module).cloned().unwrap_or_default();
-                check_type(&v[1], &records.keys().cloned().collect())?;
-                let t = Self::quote(&v[1])?;
+                let resolved = resolve_type(&v[1], &self.module, &|m| self.records.get(m));
+                check_type(&resolved)?;
+                let mut ids = Vec::new();
+                let t = type_value(&resolved, &mut ids)?;
                 let mut out = format!(
                     "(if (i32.eq (known-type? {t} \"\") 0) (failure \"unsupported element or payload type\") (typed-list {t} (list-new value)))"
                 );
@@ -1332,13 +1457,8 @@ impl Emitter {
                 // known-type? looks there: so enter each record the type names first, or a
                 // (list-new seen-entry) before any seen-entry is made fails (the interpreter
                 // declares a module's records as it loads it)
-                let mut names = Vec::new();
-                type_symbols(&v[1], &mut names);
-                for name in names.iter().rev() {
-                    if let Some(id) = records.get(name) {
-                        out =
-                            format!("(if (i32.lt_s ({id}) 0) (failure \"no record type\") {out})");
-                    }
+                for id in ids.iter().rev() {
+                    out = format!("(if (i32.lt_s ({id}) 0) (failure \"no record type\") {out})");
                 }
                 Ok(out)
             }
@@ -1567,8 +1687,10 @@ pub(crate) fn emit_wisp_shared(
         }
         for (rname, fields) in &m.records {
             let id = record_id_fn(&m.name, rname);
-            let types: Result<Vec<String>, String> =
-                fields.iter().map(|(_, t)| Emitter::quote(t)).collect();
+            let types: Result<Vec<String>, String> = fields
+                .iter()
+                .map(|(_, t)| type_value(t, &mut Vec::new()))
+                .collect();
             g.insert(
                 rname.clone(),
                 Global::Ctor {
@@ -1596,15 +1718,11 @@ pub(crate) fn emit_wisp_shared(
     }
     // what each module sees from the modules it requires: the provides its import sets take,
     // by the names they take them as. Two provides under one name is the interpreter's error.
-    // A record's name as a type is session-wide in the interpreter, not an import, so every
-    // record a required module provides is in scope by its own name, whatever the import set.
-    let mut type_scope: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     // what each module provides: a name of its own or one it requires, and with a record's
     // constructor its accessors (the interpreter's provide-accessors)
     let mut provided: BTreeMap<String, BTreeMap<String, Global>> = BTreeMap::new();
     for m in modules {
         let mut seen: BTreeMap<String, Global> = BTreeMap::new();
-        let types = type_scope.entry(m.name.clone()).or_default();
         for r in &m.requires {
             let dep = &modules[r.module];
             let provides = provided
@@ -1616,11 +1734,6 @@ pub(crate) fn emit_wisp_shared(
                         format!("module {} provides undefined name {p}", dep.name)
                     })?;
                     seen.insert(local.clone(), value.clone());
-                }
-            }
-            for x in provides.values() {
-                if let Global::Ctor { name, id, .. } = x {
-                    types.insert(name.clone(), id.clone());
                 }
             }
         }
@@ -1637,20 +1750,13 @@ pub(crate) fn emit_wisp_shared(
         em.imports.insert(m.name.clone(), seen);
     }
     for m in modules {
-        let own = m
-            .records
-            .iter()
-            .map(|(n, _)| (n.clone(), record_id_fn(&m.name, n)));
-        let types = type_scope.entry(m.name.clone()).or_default();
-        types.extend(own);
-        let scope: BTreeSet<String> = types.keys().cloned().collect();
         for (rname, fields) in &m.records {
             for (fname, t) in fields {
-                check_type(t, &scope)
+                check_type(t)
                     .map_err(|e| format!("{}: record {rname}, field {fname}: {e}", m.name))?;
             }
         }
-        em.records.insert(m.name.clone(), types.clone());
+        em.records.insert(m.name.clone(), m.type_scope.clone());
     }
     // an adapter per top-level function, so it can be passed as a value
     let mut adapters = vec![];
@@ -1712,12 +1818,13 @@ pub(crate) fn emit_wisp_shared(
                 schema.push(format!(
                     "(sequence (list-push (list-push (list-new value) (symbol {})) {}))",
                     granite_string(fname),
-                    Emitter::quote(t)?
+                    type_value(t, &mut Vec::new())?
                 ));
             }
             out.push_str(&format!(
-                "; record {rname}: its id in $types, entered on first use\n(global ${id} s32 mut -1)\n(fn {id} () s32\n  (if (i32.ge_s (global.get ${id}) 0) (global.get ${id})\n    (let (id (list-len (global.get $types)))\n      (begin\n        (global.set $types (list-push (global.get $types) (named-type {n} \"\" id 0 {schema})))\n        (global.set ${id} id)\n        id))))\n\n",
+                "; record {rname}: its id in $types, entered on first use\n(global ${id} s32 mut -1)\n(fn {id} () s32\n  (if (i32.ge_s (global.get ${id}) 0) (global.get ${id})\n    (let (id (list-len (global.get $types)))\n      (begin\n        (global.set $types (list-push (global.get $types) (named-type {n} {owner} id 0 {schema})))\n        (global.set ${id} id)\n        id))))\n\n",
                 n = granite_string(rname),
+                owner = granite_string(&m.name),
                 schema = Emitter::list_of(&schema)
             ));
         }
