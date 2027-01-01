@@ -6676,12 +6676,6 @@ pub(crate) fn generate_cgrf_decode_recursive(out: &mut String, ty: &Type) {
             out.push_str("    local.set $dec_result\n");
         }
         Type::Result(ok_ty, err_ty) => {
-            let ok_tag_size = type_tag_size(ok_ty);
-            let err_tag_size = type_tag_size(err_ty);
-            let tag_offset = 8 + ok_tag_size + err_tag_size; // after header + ok_type + err_type
-            let has_payload_offset = tag_offset + 4;
-            let child_idx_offset = has_payload_offset + 1;
-
             // Allocate result struct: [tag:i32, payload:max(T,E)]
             let ok_size = type_size(ok_ty);
             let err_size = type_size(err_ty);
@@ -6696,15 +6690,25 @@ pub(crate) fn generate_cgrf_decode_recursive(out: &mut String, ty: &Type) {
             out.push_str("    local.get $dec_result\n");
             out.push_str("    local.set $dec_opt_ptr\n"); // reuse for result ptr save
 
-            // Save node offset
+            // Where the node ends in [tag:u32, has_payload:u8, child_index:u32]. Counted from
+            // the end: the ok and err types before it are as the sender wrote them, and a host
+            // may write anything for the branch it doesn't use (Theater writes unit).
+            // The tag is at node + 8 (header) + payload length - 9.
             out.push_str("    local.get $dec_node_offset\n");
-            out.push_str("    local.set $dec_opt_node_offset\n"); // reuse for result node offset save
-
-            // Read tag (0=ok, 1=err)
             out.push_str("    local.get $in_ptr\n");
             out.push_str("    local.get $dec_node_offset\n");
             out.push_str("    i32.add\n");
-            out.push_str(&format!("    i32.const {}\n", tag_offset));
+            out.push_str("    i32.const 4\n");
+            out.push_str("    i32.add\n");
+            out.push_str("    i32.load\n"); // payload length
+            out.push_str("    i32.add\n");
+            out.push_str("    i32.const 1\n");
+            out.push_str("    i32.sub\n");
+            out.push_str("    local.set $dec_opt_node_offset\n"); // reuse for the tag's offset
+
+            // Read tag (0=ok, 1=err)
+            out.push_str("    local.get $in_ptr\n");
+            out.push_str("    local.get $dec_opt_node_offset\n");
             out.push_str("    i32.add\n");
             out.push_str("    i32.load\n");
             out.push_str("    local.set $dec_tmp\n"); // tag
@@ -6718,7 +6722,7 @@ pub(crate) fn generate_cgrf_decode_recursive(out: &mut String, ty: &Type) {
             out.push_str("    local.get $in_ptr\n");
             out.push_str("    local.get $dec_opt_node_offset\n");
             out.push_str("    i32.add\n");
-            out.push_str(&format!("    i32.const {}\n", has_payload_offset));
+            out.push_str("    i32.const 4\n");
             out.push_str("    i32.add\n");
             out.push_str("    i32.load8_u\n");
 
@@ -6729,7 +6733,7 @@ pub(crate) fn generate_cgrf_decode_recursive(out: &mut String, ty: &Type) {
             out.push_str("        local.get $in_ptr\n");
             out.push_str("        local.get $dec_opt_node_offset\n");
             out.push_str("        i32.add\n");
-            out.push_str(&format!("        i32.const {}\n", child_idx_offset));
+            out.push_str("        i32.const 5\n");
             out.push_str("        i32.add\n");
             out.push_str("        i32.load\n");
             out.push_str("        local.set $dec_child_idx\n");

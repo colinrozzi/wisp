@@ -8,13 +8,24 @@
 ;   - label: The label being set
 ;   - content_hash: The content hash it points to
 ;   - parents: List of parent event hashes
-;   - author: Public key of creator
+;   - author: Who created it (its store's id, not yet a public key)
+;
+; Contents and events are kept in the host's content-addressed store, which names each by
+; its hash. There is no gossip yet: the actor is the only participant, so an event is final
+; as soon as it is made.
+;
+; Another actor, or a Wisp session, calls the functions it exports:
+;   (call id "example:label-store/labels.set-label" "greeting" "hello")
+;   (call id "example:label-store/labels.get-label" "greeting")
+;
+; docs/TYPED-ACTOR.md explains how an actor is written, built and spawned, and
+; wisp/actor/theater-repl/tests/typed_actor.rs runs this one.
 
 ; ============================================================
 ; Imports
 ; ============================================================
 
-(import theater:simple/runtime log ((msg string)) s32)
+(import theater:simple/self log ((msg string)) unit)
 (import theater:simple/store new () result<string string>)
 (import theater:simple/store store
   ((store-id string) (content list<u8>))
@@ -22,12 +33,6 @@
 (import theater:simple/store get
   ((store-id string) (content-ref string))
   result<list<u8> string>)
-(import theater:simple/store label
-  ((store-id string) (lbl string) (content-ref string))
-  result<s32 string>)
-(import theater:simple/store get-by-label
-  ((store-id string) (lbl string))
-  result<option<string> string>)
 
 ; ============================================================
 ; Data Types
@@ -268,7 +273,8 @@
           (if (member (actor-state.finalized state) hash)
             (check-finality-acc state rest)
             (if (is-strongly-seen state hash)
-              (let (_ (log (string-append "Event finalized: " (substring hash 0 16))))
+              (begin
+                (log (string-append "label store: final " hash))
                 (check-finality-acc
                   (actor-state
                     (actor-state.store-id state)
@@ -321,76 +327,82 @@
       (list-skip to-remove 1))))
 
 ; ============================================================
-; Hash Computation (placeholder - needs SHA-256)
+; Event Hashes
 ; ============================================================
 
-; TODO: Implement SHA-256 or import from host
-; For now, we use a simple concatenation as pseudo-hash
-(fn compute-event-hash ((evt event)) string
-  (string-append "evt-"
-    (string-append (event.lbl evt)
-      (string-append "-" (event.content-hash evt)))))
+; An event is stored as text: its content hash, author and parents, a line each, then an
+; empty line and the label, which may be any text. The store's reference to that, a
+; SHA-256, is the event's hash.
+(fn event->string ((evt event)) string
+  (string-append
+    (parents->string (event.parents evt)
+      (string-append (event.content-hash evt) (string-append "\n" (event.author evt))))
+    (string-append "\n\n" (event.lbl evt))))
+
+(fn parents->string ((parents list<string>) (out string)) string
+  (if (i32.eq (list-len parents) 0)
+    out
+    (parents->string (list-skip parents 1)
+      (string-append out (string-append "\n" (list-get parents 0))))))
 
 ; ============================================================
 ; Actor Handlers
 ; ============================================================
 
-; Initialize the actor
-(fn init ((state option<list<u8>>))
-    result<tuple<option<list<u8>>> string>
-  (let (_ (log "Label store (gossip) starting..."))
-    (match state
-      ((some bytes)
-        (ok tuple<option<list<u8>>> string (tuple (some list<u8> bytes))))
-      ((none)
-        (match (new)
-          ((ok store-id)
-            (let (author (string-append "node-" (substring store-id 0 8)))
-              (let (_ (log (string-append "Created store: " store-id)))
-                (let (initial-state (actor-state
-                        store-id
-                        author
-                        (list-new event-entry)
-                        (list-new string)
-                        (list-new label-entry)
-                        (list-push (list-new string) author)
-                        (list-new string)))
-                  (ok tuple<option<list<u8>>> string (tuple (some list<u8> (list-new u8))))))))
-          ((err e) (err tuple<option<list<u8>>> string e)))))))
+; The actor's state, which init sets: a global starts as an integer constant.
+(global $state actor-state mut 0)
 
-; Set a label - creates a new event in the DAG
-; For now, simplified to just take state bytes and return event hash
-(fn set-label ((state-bytes list<u8>) (label-name string) (content-hash string))
-    result<tuple<list<u8> string> string>
-  (let (_ (log (string-append "Setting label: " label-name)))
-    ; TODO: deserialize state, create event, serialize state
-    ; For now, return placeholder
-    (ok tuple<list<u8> string> string (tuple state-bytes "placeholder-hash"))))
+(export "theater:simple/actor.init"
+  (fn init ((config any)) result<unit string>
+    (match (new)
+      ((err why) (err unit string why))
+      ((ok store-id)
+        (let (author (string-append "node-" (substring store-id 0 8)))
+          (begin
+            (global.set $state
+              (actor-state
+                store-id
+                author
+                (list-new event-entry)
+                (list-new string)
+                (list-new label-entry)
+                (list-push (list-new string) author)
+                (list-new string)))
+            (log (string-append "label store: started as " author))
+            (ok unit string (tuple))))))))
 
-; Get the content hash for a label
-(fn get-label ((state-bytes list<u8>) (label-name string))
-    result<tuple<list<u8> option<string>> string>
-  ; TODO: deserialize state and lookup
-  (ok tuple<list<u8> option<string>> string (tuple state-bytes (none string))))
+; Point a label at some content: a new event in the DAG. Returns the event's hash.
+(export "example:label-store/labels.set-label"
+  (fn set-label ((name string) (content string)) result<string string>
+    (let (state (global.get $state))
+    (let (store-id (actor-state.store-id state))
+      (match (store store-id (string-to-bytes content))
+        ((err why) (err string string why))
+        ((ok content-hash)
+          (let (evt (create-event state name content-hash))
+            (match (store store-id (string-to-bytes (event->string evt)))
+              ((err why) (err string string why))
+              ((ok evt-hash)
+                (begin
+                  (global.set $state (add-event-to-state state evt evt-hash))
+                  (ok string string evt-hash)))))))))))
 
-; Get count of events in DAG
-(fn events-count ((state-bytes list<u8>))
-    result<tuple<list<u8> s32> string>
-  ; TODO: deserialize state
-  (ok tuple<list<u8> s32> string (tuple state-bytes 0)))
+; The content a label points at, if it has been set
+(export "example:label-store/labels.get-label"
+  (fn get-label ((name string)) result<option<string> string>
+    (let (state (global.get $state))
+      (match (label-lookup (actor-state.labels state) name)
+        ((none) (ok option<string> string (none string)))
+        ((some content-hash)
+          (match (get (actor-state.store-id state) content-hash)
+            ((err why) (err option<string> string why))
+            ((ok content)
+              (ok option<string> string (some string (string-from-bytes content))))))))))
 
-; Get count of finalized events
-(fn finalized-count ((state-bytes list<u8>))
-    result<tuple<list<u8> s32> string>
-  ; TODO: deserialize state
-  (ok tuple<list<u8> s32> string (tuple state-bytes 0)))
+(export "example:label-store/labels.events-count"
+  (fn events-count () s32
+    (list-len (actor-state.events (global.get $state)))))
 
-; ============================================================
-; Exports
-; ============================================================
-
-(export init)
-(export set-label)
-(export get-label)
-(export events-count)
-(export finalized-count)
+(export "example:label-store/labels.finalized-count"
+  (fn finalized-count () s32
+    (list-len (actor-state.finalized (global.get $state)))))
