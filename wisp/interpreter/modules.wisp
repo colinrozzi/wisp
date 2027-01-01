@@ -17,7 +17,13 @@
 ; `source` is the explicit path/URL the module was loaded from, or "" for a module
 ; defined in-session; reload re-reads it.
 (record imported (name string) (source string) (export string) (macro? s32))
-(record module (name string) (env (list binding)) (exports (list string)) (imports (list imported)) (source string) (macros (list binding)))
+; Keep the original file and its edits on the module so rollback of failed
+; loads and reloads also restores the exact editing baseline.
+(record change (key string) (start s32) (end s32) (replacement string) (original value))
+(record document (baseline string) (changes (list change)))
+(fn clean-document ((src string)) document (document src (list-new change)))
+(global $document document mut 0)
+(record module (name string) (env (list binding)) (exports (list string)) (imports (list imported)) (source string) (macros (list binding)) (doc document))
 (global $modules (list module) mut 0)
 (global $current-module string mut 0)
 (global $current-exports (list string) mut 0)
@@ -63,7 +69,7 @@
   (begin
     (global.set $modules
       (list-push (drop-module (global.get $modules) 0 (global.get $current-module) (list-new module))
-        (module (global.get $current-module) (global.get $bindings) (global.get $current-exports) (global.get $current-imports) (global.get $current-source) (global.get $session-macros))))
+        (module (global.get $current-module) (global.get $bindings) (global.get $current-exports) (global.get $current-imports) (global.get $current-source) (global.get $session-macros) (global.get $document))))
     (let (index (find-module (global.get $modules) (i32.sub (list-len (global.get $modules)) 1) name))
       (if (i32.lt_s index 0)
         (begin
@@ -71,6 +77,7 @@
           (global.set $current-exports (list-new string))
           (global.set $current-imports (list-new imported))
           (global.set $current-source "")
+          (global.set $document (clean-document ""))
           (global.set $session-macros (list-new binding))
           (global.set $current-module name)
           (nil))
@@ -80,6 +87,7 @@
             (global.set $current-exports (module.exports target))
             (global.set $current-imports (module.imports target))
             (global.set $current-source (module.source target))
+            (global.set $document (module.doc target))
             (global.set $session-macros (module.macros target))
             (global.set $current-module name)
             (global.set $modules (drop-module (global.get $modules) 0 name (list-new module)))
@@ -101,16 +109,18 @@
   (if (i32.eq top 0) (failure "module is only supported at top level")
     (if (i32.lt_s (list-len items) 2) (failure "module expects a name")
       (if (symbol? (list-get items 1))
+        (if (edit-pending? (symbol-name (list-get items 1)))
+          (failure "save or discard live edits before reopening the module")
         (let (previous (global.get $current-module))
           (begin
             (switch-module (symbol-name (list-get items 1)))
             (forget-contracts (symbol-name (list-get items 1)))
-            (let (body (eval-program (declaration-tail items) (i32.add depth 1) 1))
+            (let (body (eval-program (declaration-tail items) (i32.add depth 1) 1 ""))
               (let (result (if (failed? body) body
                              (begin (provide-accessors (global.get $current-exports) 0) (module-problem (symbol-name (list-get items 1))))))
                 (begin
                   (switch-module previous)
-                  (if (failed? result) result (nil)))))))
+                  (if (failed? result) result (nil))))))))
         (failure "module expects a symbol name")))))
 
 ; Evaluate the top-level forms of an input, a file or a module body in order, giving the
@@ -118,18 +128,17 @@
 ; declared after it, and a bad one is refused before anything runs. Then each form is
 ; expanded just before it is evaluated, so a require brings its macros to the forms after
 ; it. In a module (NAMED 1) a failure names the form it came from.
-(fn eval-program ((forms (list value)) (depth s32) (named s32)) value
+(fn eval-program ((forms (list value)) (depth s32) (named s32) (input string)) value
   (let (declared (declare-macros forms named))
-    (if (failed? declared) declared (eval-forms forms 0 depth named (nil)))))
-(fn eval-forms ((forms (list value)) (index s32) (depth s32) (named s32) (last value)) value
+    (if (failed? declared) declared (eval-forms forms 0 depth named input (nil)))))
+(fn eval-forms ((forms (list value)) (index s32) (depth s32) (named s32) (input string) (last value)) value
   (if (i32.ge_s index (list-len forms)) last
     (let (form (list-get forms index))
       (if (macro-declaration? (form-head form))
-        (begin (redeclare-macro form) (eval-forms forms (i32.add index 1) depth named last))
-        (let (expanded (expand-top-form form))
-          (let (v (if (failed? expanded) expanded (eval expanded (list-new binding) depth 1)))
+        (begin (redeclare-macro form) (eval-forms forms (i32.add index 1) depth named input last))
+        (let (v (eval-program-form form depth input index))
             (if (failed? v) (begin (global.set $failure-form index) (if named (failure-in form v) v))
-              (eval-forms forms (i32.add index 1) depth named v))))))))
+              (eval-forms forms (i32.add index 1) depth named input v)))))))
 (fn failure-in ((form value) (v value)) value
   (failure (string-append "in " (string-append (form-summary form) (string-append ": " (failure-message v))))))
 
@@ -390,7 +399,9 @@
       ((text text-source)
         (let (forms (expand-source text-source path 0))
           (value-case forms
-            ((sequence items) (source-failure (eval-program items 0 0) path))
+            ((sequence items)
+              (let (result (source-failure (eval-program items 0 0 "") path))
+                (if (failed? result) result source)))
             (else forms))))
       (else source))))
 
@@ -408,7 +419,7 @@
   (begin
     (global.set $modules
       (list-push (global.get $modules)
-        (module name (compiled-binds name fns 0 (list-new binding)) fns (list-new imported) path (list-new binding))))
+        (module name (compiled-binds name fns 0 (list-new binding)) fns (list-new imported) path (list-new binding) (clean-document ""))))
     (let (declared (compiled-records name (compiled-module-records name) 1))
       (if (failed? declared) declared
         (compiled-records name (compiled-module-types name) 0)))))
@@ -480,7 +491,7 @@
                   (let (problem (if (failed? loaded) loaded (loaded-module-problem name)))
                     (if (failed? problem)
                       (roll-back-load mark (failure (string-append "cannot load module " (string-append name (string-append ": " (failure-message problem))))))
-                      (set-module-source name path))))))))))))))
+                      (set-module-source name path (text-of loaded)))))))))))))))
 
 ; Why a load that evaluated cleanly still did not give a usable NAME, or nil.
 (fn loaded-module-problem ((name string)) value
@@ -546,14 +557,14 @@
     error))
 
 ; Remember where a just-loaded (suspended) module came from, for (reload NAME).
-(fn set-module-source ((name string) (path string)) value
+(fn set-module-source ((name string) (path string) (src string)) value
   (let (index (find-module (global.get $modules) (i32.sub (list-len (global.get $modules)) 1) name))
     (if (i32.lt_s index 0) (nil)
       (let (m (list-get (global.get $modules) index))
         (begin
           (global.set $modules
             (list-push (drop-module (global.get $modules) 0 name (list-new module))
-              (module name (module.env m) (module.exports m) (module.imports m) path (module.macros m))))
+              (module name (module.env m) (module.exports m) (module.imports m) path (module.macros m) (clean-document src))))
           (nil))))))
 
 ; The index of the import bound as NAME, or -1.
@@ -758,6 +769,7 @@
       (let (index (find-module (global.get $modules) (i32.sub (list-len (global.get $modules)) 1) name))
         (if (i32.lt_s index 0) (failure (string-append "module is not loaded: " name))
           (let (old (list-get (global.get $modules) index))
+            (if (list-len (document.changes (module.doc old))) (failure "save or discard live edits before reload")
             (if (i32.eq (string-len (module.source old)) 0)
               (failure (string-append "module has no source to reload (it was defined in-session): " name))
               (begin
@@ -772,14 +784,14 @@
                         (global.set $loading (drop-name (global.get $loading) 0 name (list-new string)))
                         (let (retired (global.get $redeclarable))
                           (let (problem (if (failed? loaded) loaded (retire-problem retired 0)))
-                            (let (result (if (failed? problem) problem (install-reloaded name old)))
+                            (let (result (if (failed? problem) problem (install-reloaded name old (text-of loaded))))
                               (if (failed? result)
                                 (begin (restore-declarations saved) (global.set $contracts saved-contracts) (restore-module name old result))
-                                (begin (end-redeclaring) (retire-declarations retired 0) result))))))))))))))))))
+                                (begin (end-redeclaring) (retire-declarations retired 0) result)))))))))))))))))))
 
 ; The new source evaluated cleanly; check it defined NAME with every provided name
 ; bound, then commit: keep the old source path and refresh the importers.
-(fn install-reloaded ((name string) (old module)) value
+(fn install-reloaded ((name string) (old module) (src string)) value
   (let (found (find-module (global.get $modules) (i32.sub (list-len (global.get $modules)) 1) name))
     (if (i32.lt_s found 0) (restore-module name old (failure (string-append "source did not define module " name)))
       (let (fresh (list-get (global.get $modules) found))
@@ -788,7 +800,7 @@
             (restore-module name old
               (failure (string-append "module " (string-append name (string-append " provides undefined name " missing)))))
             (begin
-              (set-module-source name (module.source old))
+              (set-module-source name (module.source old) src)
               (rebind-importers name fresh ""))))))))
 
 ; Put the old module back, discarding whatever the failed reload registered.
@@ -851,7 +863,7 @@
     (let (m (list-get mods index))
       (let (r (rebind-imports source-name fresh only (module.imports m) 0 (rebound (module.env m) (module.macros m) (list-new imported) dropped)))
         (rebind-modules mods (i32.add index 1) source-name fresh only
-          (list-push out (module (module.name m) (rebound.env r) (module.exports m) (rebound.imports r) (module.source m) (rebound.macros r)))
+          (list-push out (module (module.name m) (rebound.env r) (module.exports m) (rebound.imports r) (module.source m) (rebound.macros r) (module.doc m)))
           (rebound.dropped r))))))
 
 (fn name-symbols ((names (list string)) (index s32) (out (list value))) value
@@ -1112,40 +1124,4 @@
               0)))
         (retire-declarations keys (i32.add index 1))))))
 
-; Experiment: (in-module NAME (define ...)) replaces one existing binding.
-; Only the session can request an edit, never a module being loaded.
-(fn eval-in-module ((items (list value)) (depth s32) (top s32)) value
-  (if (i32.eq (i32.and top (string=? (global.get $current-module) "main")) 0)
-    (failure "in-module is only supported at session top level")
-    (if (i32.ne (list-len items) 3) (failure "in-module expects a module and one define")
-      (let (name (symbol-name (list-get items 1)))
-        (if (i32.eq (module-loaded? name) 0) (failure (string-append "expected a loaded module: " name))
-          (if (list-len (compiled-module-exports name)) (failure "cannot edit a compiled module")
-            (edit-module name (list-get items 2) depth)))))))
-
-; Expand in the target's macro environment. Restore the session before
-; returning an error or refreshing copies of the edited export.
-(fn edit-module ((name string) (form value) (depth s32)) value
-  (begin
-    (switch-module name)
-    (let (expanded (expand-top-form form))
-      (let (result (if (failed? expanded) expanded (edit-definition expanded depth)))
-        (begin
-          (switch-module "main")
-          (if (failed? result) result
-            (let (index (find-module (global.get $modules) (i32.sub (list-len (global.get $modules)) 1) name))
-              (rebind-importers name (list-get (global.get $modules) index) (symbol-name result)))))))))
-
-(fn edit-definition ((form value) (depth s32)) value
-  (let (items (items-of form))
-    (if (i32.or (i32.lt_s (list-len items) 3) (i32.eq (string=? (form-head form) "define") 0))
-      (failure "expected one define")
-      (let (header (list-get items 1))
-        (let (key (if (sequence? header) (form-head header) (binding-key header)))
-          (if (i32.ge_s (current-import key) 0) (failure "edit the definition in its exporting module")
-            (let (old (lookup-local key (global.get $bindings) (i32.sub (list-len (global.get $bindings)) 1)))
-              (if (failed? old) (failure (string-append "no local definition: " key))
-                (if (value-case old ((map-value m) 1) ((vector-value v) 1) (else 0))
-                  (failure "replacing live maps and vectors needs an explicit reset")
-                  (let (v (eval-define items (list-new binding) depth 1))
-                    (if (failed? v) v (symbol key))))))))))))
+(include "live-edit.wisp")
