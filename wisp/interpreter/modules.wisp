@@ -572,20 +572,12 @@
 (fn imports-problem ((names (list imported)) (index s32) (env (list binding)) (macros (list binding))) value
   (if (i32.ge_s index (list-len names)) (nil)
     (let (i (list-get names index))
-      (let (at (current-import (imported.name i)))
-        (if (if (i32.lt_s at 0) 0 (i32.eq (same-import? (list-get (global.get $current-imports) at) i) 0))
-          (import-conflict (list-get (global.get $current-imports) at) i)
+      (let (problem (import-problem (global.get $current-imports) i))
+        (if (failed? problem) problem
           (if (if (imported.macro? i) 0 (unbound-in? (imported.export i) env))
             (failure (string-append "module " (string-append (imported.source i) (string-append " provides undefined name " (imported.export i)))))
             (if (if (imported.macro? i) (defmacro? (macro-named (imported.export i) macros)) 0) (provide-defmacro-problem (imported.export i))
               (imports-problem names (i32.add index 1) env macros))))))))
-(fn import-conflict ((prior imported) (new imported)) value
-  (let (source (imported.source new))
-    (failure (string-append "conflicting import: " (string-append (imported.name new)
-      (string-append " from " (string-append (imported.source prior)
-        (string-append " and " (string-append source
-          (string-append "; rename one side, like (require (prefix-in " (string-append source
-            (string-append "/ " (string-append source ")), or take only some names with only-in")))))))))))))
 
 ; Bind checked imports into the current module, each wrapped if contracted. One already
 ; bound from the same provide is left as it is.
@@ -855,12 +847,6 @@
   (if (i32.ge_s index (list-len items)) out
     (replace-at items target v (i32.add index 1)
       (list-push out (if (i32.eq index target) v (list-get items index))))))
-
-(fn drop-at ((items (list T)) (target s32) (index s32) (out (list T))) (list T)
-  (where T)
-  (if (i32.ge_s index (list-len items)) out
-    (drop-at items target (i32.add index 1)
-      (if (i32.eq index target) out (list-push out (list-get items index))))))
 
 ; Declare a record or variant: a new entry, unless this replaces M's own
 ; declaration and is identical to it (same kind, and the same field or case

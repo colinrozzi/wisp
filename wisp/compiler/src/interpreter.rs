@@ -405,14 +405,33 @@ impl SourcePackage {
     }
 
     fn call_value(&self, export: &str, input: &Value) -> Result<Value> {
+        self.session()?.call(export, input)
+    }
+
+    fn session(&self) -> Result<FrontendSession> {
         let mut store = Store::new(self.module.engine(), ());
         let instance = Linker::new(self.module.engine()).instantiate(&mut store, &self.module)?;
-        let memory = instance
-            .get_memory(&mut store, "memory")
+        Ok(FrontendSession { store, instance })
+    }
+}
+
+/// One module graph gets a fresh expander and retains definition environments
+/// only until the graph has been lowered.
+pub(crate) struct FrontendSession {
+    store: Store<()>,
+    instance: wasmtime::Instance,
+}
+
+impl FrontendSession {
+    pub(crate) fn call(&mut self, export: &str, input: &Value) -> Result<Value> {
+        let store = &mut self.store;
+        let memory = self
+            .instance
+            .get_memory(&mut *store, "memory")
             .context("package has no memory")?;
-        let alloc = instance.get_typed_func(&mut store, "__pack_alloc")?;
-        let export = instance.get_typed_func(&mut store, export)?;
-        call_for_value(&mut store, memory, &alloc, &export, input)
+        let alloc = self.instance.get_typed_func(&mut *store, "__pack_alloc")?;
+        let export = self.instance.get_typed_func(&mut *store, export)?;
+        call_for_value(store, memory, &alloc, &export, input)
     }
 }
 
@@ -441,6 +460,10 @@ impl Checker {
 pub(crate) struct SourceReader(SourcePackage);
 
 impl SourceReader {
+    pub(crate) fn session(&self) -> Result<FrontendSession> {
+        self.0.session()
+    }
+
     pub(crate) fn from_wasm(wasm: &[u8]) -> Result<Self> {
         SourcePackage::from_wasm(wasm).map(Self)
     }
@@ -448,25 +471,6 @@ impl SourceReader {
     /// `read-source`'s answer: the text's forms, or why it can't be read.
     pub(crate) fn read(&self, source: &str) -> Result<Value> {
         self.0.call("read-source", source)
-    }
-
-    pub(crate) fn resolve_imports(
-        &self,
-        spec: &str,
-        provider: &str,
-        exports: &[String],
-    ) -> Result<Value> {
-        self.0.call_value(
-            "resolve-imports",
-            &Value::Tuple(vec![
-                Value::String(spec.into()),
-                Value::String(provider.into()),
-                Value::List {
-                    elem_type: ValueType::String,
-                    items: exports.iter().cloned().map(Value::String).collect(),
-                },
-            ]),
-        )
     }
 
     /// `unknown-name`'s answer: why compiled code can't use `name`, or "" if it can.

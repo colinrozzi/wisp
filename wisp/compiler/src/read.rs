@@ -3,7 +3,7 @@
 //! definition of Wisp's syntax, and a module reads the same compiled as interpreted.
 //! Granite's tokenizer reads Granite only.
 
-use crate::interpreter::SourceReader;
+use crate::interpreter::{FrontendSession, SourceReader};
 use anyhow::{Result, anyhow, bail};
 use pack::abi::Value as PackValue;
 use std::collections::BTreeMap;
@@ -19,6 +19,10 @@ pub(crate) enum Form {
     Local {
         name: String,
         key: String,
+    },
+    Home {
+        name: String,
+        module: String,
     },
     Private {
         name: String,
@@ -77,56 +81,69 @@ pub(crate) fn read_forms(path: &Path, runtime: &Path) -> std::result::Result<Vec
     let answer = reader(&runtime.with_file_name("read-module.wisp"))
         .and_then(|reader| reader.read(&text))
         .map_err(failed)?;
+    decode_forms(path, &text, answer)
+}
+
+fn decode_forms(
+    path: &Path,
+    text: &str,
+    answer: PackValue,
+) -> std::result::Result<Vec<Form>, String> {
+    let name = path.display().to_string();
+    let failed = |e: anyhow::Error| format!("{name}: the Wisp reader failed: {e:#}");
     match answer {
         PackValue::Result { value: Ok(v), .. } => forms(*v).map_err(failed),
         PackValue::Result { value: Err(e), .. } => {
-            Err(read_error(*e, &text, &name).map_err(failed)?)
+            Err(read_error(*e, text, &name).map_err(failed)?)
         }
         other => Err(failed(unexpected(&other))),
     }
 }
 
-/// Project the shared frontend's imported records to the two names the
-/// emitter needs. Session-only macro imports cannot cross this boundary yet.
-pub(crate) fn resolve_imports(
-    runtime: &Path,
-    spec: &str,
-    provider: &str,
-    exports: &[String],
-) -> Result<Vec<(String, String)>> {
-    use PackValue::{List, Record, String as Text};
-    let reader = reader(&runtime.with_file_name("read-module.wisp"))?;
-    let answer = reader.resolve_imports(spec, provider, exports)?;
-    let PackValue::Result { value, .. } = answer else {
-        return Err(unexpected(&answer));
-    };
-    let items = match value {
-        Ok(list) => match *list {
-            List { items, .. } => items,
-            other => return Err(unexpected(&other)),
-        },
-        Err(error) => match *error {
-            Text(message) => bail!("{message}"),
-            other => return Err(unexpected(&other)),
-        },
-    };
-    items
-        .into_iter()
-        .map(|item| {
-            if let Record { fields, .. } = &item
-                && let [
-                    (_, Text(local)),
-                    (_, Text(source)),
-                    (_, Text(export)),
-                    (_, PackValue::S32(0)),
-                ] = fields.as_slice()
-                && source == provider
-            {
-                return Ok((local.clone(), export.clone()));
-            }
-            Err(unexpected(&item))
-        })
-        .collect()
+pub(crate) fn frontend(runtime: &Path) -> std::result::Result<FrontendSession, String> {
+    reader(&runtime.with_file_name("read-module.wisp"))
+        .and_then(|r| r.session())
+        .map_err(|e| e.to_string())
+}
+
+impl FrontendSession {
+    pub(crate) fn dependencies(
+        &mut self,
+        path: &Path,
+        text: &str,
+    ) -> std::result::Result<Vec<Form>, String> {
+        let value = self
+            .call("read-requires", &PackValue::String(text.into()))
+            .map_err(|e| e.to_string())?;
+        decode_forms(path, text, value)
+    }
+
+    pub(crate) fn expand(
+        &mut self,
+        path: &Path,
+        text: &str,
+        providers: Vec<Vec<String>>,
+    ) -> std::result::Result<Vec<Form>, String> {
+        use pack::abi::ValueType;
+        let rows = providers
+            .into_iter()
+            .map(|row| PackValue::List {
+                elem_type: ValueType::String,
+                items: row.into_iter().map(PackValue::String).collect(),
+            })
+            .collect();
+        let input = PackValue::Tuple(vec![
+            PackValue::String(text.into()),
+            PackValue::List {
+                elem_type: ValueType::List(Box::new(ValueType::String)),
+                items: rows,
+            },
+        ]);
+        let value = self
+            .call("read-linked", &input)
+            .map_err(|e| e.to_string())?;
+        decode_forms(path, text, value)
+    }
 }
 
 /// Refuse `name`, which no module defines, unless it is one of the runtime's own functions:
@@ -179,6 +196,9 @@ fn form(value: PackValue) -> Result<Form> {
     Ok(match (case_name.as_str(), parts.next(), parts.next()) {
         ("form-local", Some(PackValue::String(name)), Some(PackValue::String(key))) => {
             Form::Local { name, key }
+        }
+        ("form-home", Some(PackValue::String(name)), Some(PackValue::String(module))) => {
+            Form::Home { name, module }
         }
         ("form-private", Some(PackValue::String(name)), Some(PackValue::String(key))) => {
             Form::Private { name, key }

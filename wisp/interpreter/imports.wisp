@@ -72,3 +72,23 @@
   (i32.and (string=? (imported.source a) (imported.source b)) (string=? (imported.export a) (imported.export b))))
 (fn missing-import ((source string) (missing string)) value
   (failure (string-append "only-in: module " (string-append source (string-append " does not provide " missing)))))
+
+(fn drop-at ((items (list T)) (target s32) (index s32) (out (list T))) (list T)
+  (where T)
+  (if (i32.ge_s index (list-len items)) out
+    (drop-at items target (i32.add index 1)
+      (if (i32.eq index target) out (list-push out (list-get items index))))))
+
+(fn import-conflict ((prior imported) (new imported)) value
+  (let (source (imported.source new))
+    (failure (string-append "conflicting import: " (string-append (imported.name new)
+      (string-append " from " (string-append (imported.source prior)
+        (string-append " and " (string-append source
+          (string-append "; rename one side, like (require (prefix-in " (string-append source
+            (string-append "/ " (string-append source ")), or take only some names with only-in")))))))))))))
+
+(fn import-problem ((imports (list imported)) (entry imported)) value
+  (let (at (import-index imports (i32.sub (list-len imports) 1) (imported.name entry)))
+    (if (i32.lt_s at 0) (nil)
+      (let (prior (list-get imports at))
+        (if (same-import? prior entry) (nil) (import-conflict prior entry))))))
