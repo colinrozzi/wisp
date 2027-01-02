@@ -90,16 +90,16 @@
     ((single n) (form-float (f64.promote_f32 n) "f32"))
     ((double n) (form-float n "f64"))
     ((cond-operand clause arg) (form-cond-operand (to-form clause) (to-form arg)))
-    ((code node)
+    ((code node origin)
       (match node
         ((branch test yes no) (form-if (list-push (list-push (list-push (list-new form)
           (to-form test)) (to-form yes)) (to-form no))))
         ((block body) (form-begin (to-forms body 0 (list-new form))))
         ((abstraction params body)
-          (form-lambda (to-forms body 0 (list-push (list-new form) (form-list (to-forms params 0 (list-new form)))))))
-        ((parallel-let group body single)
-          (form-let (to-forms body 0 (list-push (list-new form) (form-list (to-forms group 0 (list-new form)))))))
-        ((selection subject arms) (form-match (to-forms arms 0 (list-push (list-new form) (to-form subject)))))
+          (form-lambda (to-forms body 0 (list-push (list-new form) (form-list (to-forms (parameter-slots params 0 (list-new value)) 0 (list-new form)))))))
+        ((parallel-let group body)
+          (form-let (to-forms body 0 (list-push (list-new form) (form-list (to-forms (binding-forms group 0 (list-new value)) 0 (list-new form)))))))
+        ((selection subject arms) (form-match (to-forms (arm-forms arms 0 (list-new value)) 0 (list-push (list-new form) (to-form subject)))))
         ((invalid-code reason) (form-invalid reason))))
     ((sequence items) (form-list (to-forms items 0 (list-new form))))
     ; Reject any runtime-only value at the wire boundary.
@@ -136,13 +136,13 @@
 ; Lowering already expanded these children in order. Never expand them twice.
 (fn collect-expanded ((v value) (out (list value))) (list value)
   (value-case v
-    ((code node)
+    ((code node origin)
       (match node
         ((block body) (collect-children body 0 out))
         ((branch test yes no) (list-push out v))
         ((abstraction params body) (list-push out v))
         ((selection subject arms) (list-push out v))
-        ((parallel-let group body single) (list-push out v))
+        ((parallel-let group body) (list-push out v))
         ((invalid-code reason) (list-push out v))))
     (else (begin (remember-private v) (list-push out v)))))
 

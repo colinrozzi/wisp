@@ -177,7 +177,7 @@
           (if (i32.lt_s at 0) name (named-type.label (list-get (global.get $types) at))))
         name))
     ((cond-operand clause arg) (show-at clause depth))
-    ((code node) (show-list-at (source-parts node) 0 "(" depth))
+    ((code node origin) (show-list-at (source-parts node origin) 0 "(" depth))
     ((sequence items) (show-list-at items 0 "(" depth))
     ((closure params body env home) "#<closure>")
     ((typed-function params result body at) "#<function>")
@@ -199,15 +199,38 @@
     ((u64-value n) (string-append (if (i64.eq n 0) "0" (wide-digits n "")) "u64"))
     ((failure message) (string-append "error: " message)))))
 
+; Canonical forms at the syntax and wire boundaries.
+(fn binding-forms ((entries (list let-entry)) (i s32) (out (list value))) (list value)
+  (if (i32.ge_s i (list-len entries)) out
+    (let (entry (list-get entries i))
+      (let (prefix (list-push (list-new value) (let-entry.slot entry)))
+        (let (header (match (let-entry.type entry)
+              ((inferred) prefix)
+              ((declared ty) (list-push (list-push prefix (symbol ":")) ty))))
+          (binding-forms entries (i32.add i 1)
+            (list-push out (sequence (list-push header (let-entry.initializer entry))))))))))
+
+(fn arm-forms ((arms (list match-arm)) (i s32) (out (list value))) (list value)
+  (if (i32.ge_s i (list-len arms)) out
+    (let (arm (list-get arms i))
+      (arm-forms arms (i32.add i 1)
+        (list-push out (sequence (list-push (list-push (list-new value)
+          (match-arm.pattern arm)) (match-arm.body arm))))))))
+
 ; A source view for display and the unexpanded checker only.
-(fn source-parts ((node executable)) (list value)
+(fn source-parts ((node executable) (origin source-origin)) (list value)
   (let (empty (list-new value))
     (match node
       ((branch test yes no) (list-push (list-push (list-push (list-push empty (symbol "if")) test) yes) no))
       ((block body) (copy-list body 0 (list-push empty (symbol "begin"))))
-      ((abstraction params body) (copy-list body 0 (list-push (list-push empty (symbol "lambda")) (sequence params))))
-      ((parallel-let group body single)
-        (let (header (if single (list-get group 0) (sequence group)))
-          (copy-list body 0 (list-push (list-push empty (symbol "let")) header))))
-      ((selection subject arms) (copy-list arms 0 (list-push (list-push empty (symbol "match")) subject)))
-      ((invalid-code reason) empty))))
+      ((abstraction params body) (copy-list body 0 (list-push (list-push empty (symbol "lambda")) (sequence (parameter-slots params 0 empty)))))
+      ((parallel-let group body)
+        (let (pairs (binding-forms group 0 empty))
+          (let (header (match origin
+                ((single-pair) (list-get pairs 0))
+                ((canonical) (sequence pairs))
+                ((malformed v) v)))
+            (copy-list body 0 (list-push (list-push empty (symbol "let")) header)))))
+      ((selection subject arms) (arm-forms arms 0 (list-push (list-push empty (symbol "match")) subject)))
+      ((invalid-code reason) (match origin
+        ((malformed v) (items-of v)) ((single-pair) empty) ((canonical) empty))))))

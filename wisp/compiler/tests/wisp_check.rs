@@ -159,7 +159,18 @@ fn calls_that_nest_are_warned_about_and_loops_are_not() {
 
 #[test]
 fn a_warning_names_the_call_and_its_place() {
-    for group in ["(x (f n))", "((x (f n)))"] {
+    let malformed = "(define (f n) (let (x) (+ 1 (f n))))";
+    assert!(
+        check(malformed)
+            .iter()
+            .any(|w| w.contains("calls itself outside tail position"))
+    );
+    for group in [
+        "(x (f n))",
+        "((x (f n)))",
+        "(x : s32 (f n))",
+        "((y n) (x : s32 (f n)))",
+    ] {
         let program = format!("(define (f n) (let {group} x))");
         let column = program.find("(f n))").unwrap() + 1;
         let warnings = check(&program);

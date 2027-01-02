@@ -84,7 +84,7 @@
 (fn mentions? ((v value) (name string)) s32
   (value-case v
     ((cond-operand clause arg) (mentions? clause name))
-    ((code node) (any-mentions? (source-parts node) 0 name))
+    ((code node origin) (any-mentions? (source-parts node origin) 0 name))
     ((sequence xs) (any-mentions? xs 0 name))
     (else (string=? (symbol-name v) name))))
 (fn any-mentions? ((items (list value)) (index s32) (name string)) s32
@@ -95,7 +95,7 @@
 ; Add to `out` a warning for each call in v, at pos, that nests. `tail`: v is in tail position.
 (fn walk ((h hunt) (v value) (pos s32) (tail s32) (out (list string))) (list string)
   (value-case v
-    ((code node) (walk-code h node pos tail out))
+    ((code node origin) (walk-code h node origin pos tail out))
     ((sequence items)
       (if (if (i32.eq (list-len items) 0) 1
             (named-in? (hunt.macros h) 0 (binding-key (list-get items 0)))) out
@@ -103,8 +103,8 @@
     (else out)))
 
 ; Only the source walker needs the original keyword and argument positions.
-(fn walk-code ((h hunt) (node executable) (pos s32) (tail s32) (out (list string))) (list string)
-  (let (xs (source-parts node))
+(fn walk-code ((h hunt) (node executable) (origin source-origin) (pos s32) (tail s32) (out (list string))) (list string)
+  (let (xs (source-parts node origin))
     (if (if (list-len xs) (named-in? (hunt.macros h) 0 (binding-key (list-get xs 0))) 1) out
       (let (starts (part-starts (hunt.src h) pos xs))
         (match node
@@ -112,10 +112,15 @@
             (walk h no (list-get starts 3) tail
               (walk h yes (list-get starts 2) tail (walk h test (list-get starts 1) 0 out))))
           ((block body) (walk-body h xs starts 1 tail out))
-          ((selection subject arms) (walk-arms h xs starts 2 tail (walk h subject (list-get starts 1) 0 out)))
-          ((parallel-let group body single) (walk-let h xs starts tail out))
+          ((selection subject arms) (walk-arms h arms starts 0 tail (walk h subject (list-get starts 1) 0 out)))
+          ((parallel-let group body) (walk-body h xs starts 2 tail
+            (walk-initializers h group origin (list-get starts 1) out)))
           ((abstraction params body) (walk-body h xs starts 2 1 out))
-          ((invalid-code reason) out))))))
+          ((invalid-code reason)
+            ; Retain traversal of a malformed let's body without treating
+            ; its binding names as calls. Macro invocations were skipped above.
+            (if (string=? (symbol-name (list-get xs 0)) "let")
+              (walk-body h xs starts 2 tail out) out)))))))
 
 (fn walk-form ((h hunt) (head string) (items (list value)) (starts (list s32)) (pos s32) (tail s32) (out (list string))) (list string)
   (if (if (i32.eq (list-len items) 3) (string=? (symbol-name (list-get items 1)) ":") 0)
@@ -151,25 +156,35 @@
         (if (i32.eq (list-len clause) 0) out
           (let (parts (part-starts (hunt.src h) (list-get starts index) clause))
             (walk-body h clause parts 1 tail (walk-at h clause parts 0 out))))))))
-(fn walk-arms ((h hunt) (items (list value)) (starts (list s32)) (index s32) (tail s32) (out (list string))) (list string)
-  (if (i32.ge_s index (list-len items)) out
-    (walk-arms h items starts (i32.add index 1) tail
-      (let (arm (items-of (list-get items index)))
-        (if (i32.eq (list-len arm) 0) out
-          (walk-body h arm (part-starts (hunt.src h) (list-get starts index) arm) 1 tail out))))))
-; (let (name value) body ...) or (let ((name value) ...) body ...)
-(fn walk-let ((h hunt) (items (list value)) (starts (list s32)) (tail s32) (out (list string))) (list string)
-  (let (pair (items-of (list-get items 1)))
-    (let (parts (part-starts (hunt.src h) (list-get starts 1) pair))
-      (let (several (if (list-len pair) (sequence? (list-get pair 0)) 1))
-        (let (valued (if several (walk-bindings h pair parts 0 out) (walk-each h pair parts 1 0 out)))
-          (walk-body h items starts 2 tail valued))))))
-(fn walk-bindings ((h hunt) (pairs (list value)) (starts (list s32)) (index s32) (out (list string))) (list string)
-  (if (i32.ge_s index (list-len pairs)) out
-    (walk-bindings h pairs starts (i32.add index 1)
-      (let (pair (items-of (list-get pairs index)))
-        (if (i32.eq (list-len pair) 0) out
-          (walk-each h pair (part-starts (hunt.src h) (list-get starts index) pair) 1 0 out))))))
+; Source syntax determines offsets only. The expressions to visit come
+; directly from the lowered arms and bindings.
+(fn child-starts ((src string) (pos s32) (count s32)) (list s32)
+  (let (starts (if (i32.eq (string-ref src pos) 40)
+                 (starts-from src (i32.add pos 1) (list-new s32)) (list-new s32)))
+    (if (i32.eq (list-len starts) count) starts (same-starts pos count (list-new s32)))))
+
+(fn walk-arms ((h hunt) (arms (list match-arm)) (starts (list s32)) (index s32) (tail s32) (out (list string))) (list string)
+  (if (i32.ge_s index (list-len arms)) out
+    (let (pos (list-get starts (i32.add index 2)))
+      (let (body-pos (list-get (child-starts (hunt.src h) pos 2) 1))
+        (walk-arms h arms starts (i32.add index 1) tail
+          (walk h (match-arm.body (list-get arms index)) body-pos tail out))))))
+
+(fn walk-initializers ((h hunt) (entries (list let-entry)) (origin source-origin) (pos s32) (out (list string))) (list string)
+  (let (starts (match origin
+          ((single-pair) (list-push (list-new s32) pos))
+          ((canonical) (child-starts (hunt.src h) pos (list-len entries)))
+          ((malformed v) (same-starts pos (list-len entries) (list-new s32)))))
+    (walk-bindings h entries starts 0 out)))
+
+(fn walk-bindings ((h hunt) (entries (list let-entry)) (starts (list s32)) (index s32) (out (list string))) (list string)
+  (if (i32.ge_s index (list-len entries)) out
+    (let (entry (list-get entries index))
+      (let (size (match (let-entry.type entry) ((inferred) 2) ((declared ty) 4)))
+        (let (parts (child-starts (hunt.src h) (list-get starts index) size))
+          (walk-bindings h entries starts (i32.add index 1)
+            (walk h (let-entry.initializer entry) (list-get parts (i32.sub size 1)) 0 out)))))))
+
 ; Inside a quasiquote only the unquotes that belong to it (level 1) are evaluated.
 (fn walk-quoted ((h hunt) (v value) (pos s32) (level s32) (out (list string))) (list string)
   (let (items (items-of v))

@@ -64,6 +64,6 @@
           (if (declaration-syntax? head) v (ir-expr v (list-new binding))))))))
 
 (fn ir-top-items ((xs (list value)) (i s32) (out (list value))) value
-  (if (i32.ge_s i (list-len xs)) (code (block out))
+  (if (i32.ge_s i (list-len xs)) (code (block out) (canonical))
     (let (item (ir-top (list-get xs i)))
       (if (failed? item) item (ir-top-items xs (i32.add i 1) (list-push out item))))))

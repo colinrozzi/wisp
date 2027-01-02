@@ -5,18 +5,22 @@
 ; Control syntax is lowered once. The code case bridges expression positions
 ; in declarations and calls while those still use the reader representation.
 ; Neither items-of nor sequence? treats executable code as list data.
+(record parameter (slot value))
+(variant annotation (inferred) (declared value))
+(record let-entry (slot value) (type annotation) (initializer value))
+(record match-arm (pattern value) (body value))
+; Display and checker metadata stay outside the executable payload.
+(variant source-origin (canonical) (single-pair) (malformed value))
 (variant executable
   (branch value value value)
   (block (list value))
-  (abstraction (list value) (list value))
-  ; Bindings are always parallel. The last field preserves the single-pair
-  ; spelling for source positions and display only.
-  (parallel-let (list value) (list value) s32)
-  (selection value (list value))
+  (abstraction (list parameter) (list value))
+  (parallel-let (list let-entry) (list value))
+  (selection value (list match-arm))
   (invalid-code string))
 ; A compiled dispatch index is never an integer expression. Ordinary
 ; expressions still include calls whose targets are resolved at execution.
-(variant function-body (ordinary value) (lowered executable) (compiled-entry s32))
+(variant function-body (ordinary value) (lowered executable source-origin) (compiled-entry s32))
 (variant value
   (integer s32)
   (byte-value s32)
@@ -36,7 +40,7 @@
   ; means what it means in (the macro's; "" for none)
   (identifier string string string)
   (sequence (list value))
-  (code executable)
+  (code executable source-origin)
   ; An ambiguous cond operand has a clause reading and a call argument reading.
   (cond-operand value value)
   (closure (list value) function-body (list binding) string)
@@ -86,7 +90,7 @@
         ((symbol ignored-name) fallback)
         ((identifier ignored-name ignored-key ignored-name-home) fallback)
         ((sequence ignored-items) fallback)
-        ((code ignored-node) fallback)
+        ((code ignored-node ignored-origin) fallback)
         ((cond-operand ignored-clause ignored-arg) fallback)
         ((closure ignored-params ignored-body ignored-env ignored-home) fallback)
         ((builtin ignored-builtin) fallback)
@@ -107,8 +111,12 @@
         ((vector-value ignored-vector) fallback)
         ((map-value ignored-map) fallback)))))
 
+(fn parameter-slots ((params (list parameter)) (i s32) (out (list value))) (list value)
+  (if (i32.ge_s i (list-len params)) out
+    (parameter-slots params (i32.add i 1) (list-push out (parameter.slot (list-get params i))))))
+
 (fn as-body ((expr value)) function-body
-  (value-case expr ((code node) (lowered node)) (else (ordinary expr))))
+  (value-case expr ((code node origin) (lowered node origin)) (else (ordinary expr))))
 
 (fn failed? ((v value)) s32
   (value-case v ((failure message) 1) (else 0)))

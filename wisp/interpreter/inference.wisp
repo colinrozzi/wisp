@@ -15,13 +15,13 @@
       (value-case expr
         ((integer-literal n) (nil))
         ((cond-operand clause arg) (peek-type arg env depth))
-        ((code node)
+        ((code node origin)
           (match node
             ((block body) (if (list-len body)
               (peek-type (list-get body (i32.sub (list-len body) 1)) env (i32.add depth 1)) (nil)))
             ((branch test yes no) (nil))
             ((abstraction params body) (nil))
-            ((parallel-let names body single) (nil))
+            ((parallel-let names body) (nil))
             ((selection subject arms) (nil))
             ((invalid-code reason) (nil))))
         ((sequence items) (peek-form-type items env (i32.add depth 1)))
