@@ -46,7 +46,7 @@
   (declare-function items top))
 
 ; (from types.wisp)
-(fn apply-typed ((params (list value)) (result value) (body value) (at value) (args (list value)) (depth s32)) value
+(fn apply-typed ((params (list value)) (result value) (body function-body) (at value) (args (list value)) (depth s32)) value
   (let (previous (global.get $current-module))
     (value-case at
       ((identifier n key home)
@@ -58,11 +58,11 @@
               (begin (switch-module previous) answer)))))
       (else (apply-typed-here params result body at args depth)))))
 
-(fn apply-typed-here ((params (list value)) (result value) (body value) (at value) (args (list value)) (depth s32)) value
+(fn apply-typed-here ((params (list value)) (result value) (body function-body) (at value) (args (list value)) (depth s32)) value
   (let (checked (check-arguments (schema-types params 0 (list-new value)) args 0))
     (if (failed? checked) checked
       (let (env (typed-bindings params args 0 (list-push (list-new binding) (place-binding at))))
-        (placed (require-type (eval-expected body env (i32.add depth 1) 0 (symbol-name result)) result) env)))))
+        (placed (require-type (eval-expected (body-expression body) env (i32.add depth 1) 0 (symbol-name result)) result) env)))))
 
 ; (from types.wisp)
 (fn add-accessors ((at value) (name string) (id s32) (fields (list value)) (index s32)) value

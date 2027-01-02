@@ -46,17 +46,39 @@
 (fn ir-prefix ((head value) (arg value)) (list value)
   (list-push (list-push (list-new value) head) arg))
 
-; Resolve defaults in the outer scope, then all the body's names together.
+(fn has-name? ((params (list value)) (end s32) (name string)) s32
+  (if (i32.lt_s end 0) 0
+    (if (string=? name (binding-key (list-get params end))) 1
+      (has-name? params (i32.sub end 1) name))))
+(fn check-params ((params (list value)) (index s32)) value
+  (if (i32.ge_s index (list-len params)) (nil)
+    (if (symbol? (list-get params index))
+      (if (has-name? params (i32.sub index 1) (binding-key (list-get params index))) (failure "duplicate parameter")
+        (check-params params (i32.add index 1)))
+      (failure "lambda parameters must be symbols"))))
+
+(fn ir-body ((xs (list value)) (start s32) (env (list binding))) (list value)
+  (items-of (ir-exprs xs start env (list-new value))))
+
+; Only the initializer is executable. In particular, a type annotation
+; cannot refer to another binding in this group.
 (fn ir-let ((xs (list value)) (pairs (list value)) (i s32) (outer (list binding))
-            (inner (list binding)) (out (list value))) value
+            (inner (list binding)) (out (list value))) executable
   (if (i32.ge_s i (list-len pairs))
-    (ir-exprs xs 2 inner (ir-prefix (list-get xs 0) (ir-let-group (list-get xs 1) out)))
+    (parallel-let out (ir-body xs 2 inner)
+      (i32.eq (let-list? (items-of (list-get xs 1))) 0))
     (let (pair (items-of (list-get pairs i)))
-      (if (i32.lt_s (list-len pair) 2) (sequence xs)
-        (let (name (list-get pair 0))
-          (let (scope (ir-bind name inner (list-len outer)))
-            (let (p (ir-exprs pair 1 outer (list-push (list-new value) (ir-ref name scope))))
-              (ir-let xs pairs (i32.add i 1) outer scope (list-push out p)))))))))
+      (let (typed (if (i32.eq (list-len pair) 4) (string=? (symbol-name (list-get pair 1)) ":") 0))
+        (if (i32.eq (i32.or typed (i32.eq (list-len pair) 2)) 0)
+          (invalid-code "invalid let binding or unsupported type")
+          (let (name (list-get pair 0))
+            (if (i32.eq (symbol? name) 0) (invalid-code "let expects a symbol")
+              (let (scope (ir-bind name inner (list-len outer)))
+                (if (i32.eq (list-len scope) (list-len inner)) (invalid-code "duplicate let binding")
+                  (let (prefix (list-push (list-new value) (ir-ref name scope)))
+                    (let (header (if typed (list-push (list-push prefix (list-get pair 1)) (list-get pair 2)) prefix))
+                      (let (p (sequence (list-push header (ir-expr (list-get pair (if typed 3 1)) outer))))
+                        (ir-let xs pairs (i32.add i 1) outer scope (list-push out p))))))))))))))
 
 ; Constructors and wildcards are data. Only field binders introduce slots.
 (fn ir-pattern ((v value) (env (list binding))) value
@@ -69,49 +91,57 @@
       (ir-pattern-items xs (i32.add i 1) env
         (list-push out (if (i32.eq i 0) v (ir-pattern v env)))))))
 
-(fn ir-arms ((xs (list value)) (i s32) (env (list binding)) (out (list value))) value
-  (if (i32.ge_s i (list-len xs)) (sequence out)
+(fn ir-arms ((xs (list value)) (i s32) (env (list binding)) (subject value) (out (list value))) executable
+  (if (i32.ge_s i (list-len xs)) (selection subject out)
     (let (arm (items-of (list-get xs i)))
-      (if (i32.ne (list-len arm) 2) (sequence xs)
+      (if (i32.ne (list-len arm) 2) (invalid-code "match expects ((case bindings...) body) arms")
         (let (p (list-get arm 0))
           (let (scope (ir-scope (pattern-names p) 0 env (list-len env)))
-            (ir-arms xs (i32.add i 1) env
+            (ir-arms xs (i32.add i 1) env subject
               (list-push out (sequence (ir-prefix (ir-pattern p scope) (ir-expr (list-get arm 1) scope)))))))))))
 
 (fn ir-expr ((v value) (env (list binding))) value
   (if (symbol? v) (ir-ref v env)
     (value-case v
-      ((sequence xs)
-        (let (head (form-head v))
-          (ir-control head (ir-list v xs head env))))
+      ((sequence xs) (ir-list v xs (form-head v) env))
       (else v))))
 
-; Ascriptions have priority over control syntax.
-(fn ir-control ((head string) (v value)) value
-  (let (xs (items-of v))
-    (if (if (i32.eq (list-len xs) 3) (string=? (symbol-name (list-get xs 1)) ":") 0) v
-      (if (string=? head "if") (control (op-if) xs)
-      (if (string=? head "begin") (control (op-begin) xs)
-      (if (string=? head "lambda") (control (op-lambda) xs)
-      (if (string=? head "let") (control (op-let) xs)
-      (if (string=? head "match") (control (op-match) xs) v))))))))
+(fn ir-lambda ((xs (list value)) (env (list binding))) executable
+  (if (i32.lt_s (list-len xs) 3) (invalid-code "lambda expects parameters and a body")
+    (value-case (list-get xs 1)
+      ((sequence params)
+        (value-case (check-params params 0)
+          ((failure reason) (invalid-code reason))
+          (else (let (scope (ir-scope params 0 env (list-len env)))
+            (abstraction (ir-body params 0 scope) (ir-body xs 2 scope))))))
+      (else (invalid-code "lambda expects a parameter list")))))
 
+(fn ir-bindings ((xs (list value)) (env (list binding))) executable
+  (if (i32.lt_s (list-len xs) 3) (invalid-code "let expects a binding and a body")
+    (value-case (list-get xs 1)
+      ((sequence group)
+        (ir-let xs (if (let-list? group) group (list-push (list-new value) (list-get xs 1)))
+          0 env env (list-new value)))
+      (else (invalid-code "let expects (name value) or ((name value) ...); there is no named let, so define a function that calls itself")))))
+
+; An invalid node reports its diagnostic only if evaluation reaches it.
 (fn ir-list ((v value) (xs (list value)) (head string) (env (list binding))) value
-  (if (string=? head "quasiquote") (ir-template v env 0)
-   (if (string=? head "quote") v
-    (if (i32.lt_s (list-len xs) 2) (ir-exprs xs 0 env (list-new value))
-      (let (arg (list-get xs 1))
-        (if (if (string=? head "lambda") (sequence? arg) 0)
-          (let (scope (ir-scope (items-of arg) 0 env (list-len env)))
-            (ir-exprs xs 2 scope (ir-prefix (list-get xs 0) (ir-exprs (items-of arg) 0 scope (list-new value)))))
-          (if (if (string=? head "let") (sequence? arg) 0)
-            (ir-let xs (if (let-list? (items-of arg)) (items-of arg) (list-push (list-new value) arg))
-              0 env env (list-new value))
-            (if (string=? head "match")
-              (ir-arms xs 2 env (ir-prefix (list-get xs 0) (ir-expr arg env)))
-              (if (i32.or (string=? head "if") (string=? head "begin"))
-                (ir-exprs xs 1 env (list-push (list-new value) (list-get xs 0)))
-                (ir-exprs xs 0 env (list-new value)))))))))))
+  (let (n (list-len xs))
+    (if (string=? head "quasiquote") (ir-template v env 0)
+    (if (string=? head "quote") v
+    (if (if (i32.eq n 3) (string=? (symbol-name (list-get xs 1)) ":") 0)
+      (ir-exprs xs 0 env (list-new value))
+    (if (string=? head "if")
+      (code (if (i32.eq n 4)
+        (branch (ir-expr (list-get xs 1) env) (ir-expr (list-get xs 2) env) (ir-expr (list-get xs 3) env))
+        (invalid-code "if expects condition, then, else")))
+    (if (string=? head "begin") (code (block (ir-body xs 1 env)))
+    (if (string=? head "lambda") (code (ir-lambda xs env))
+    (if (string=? head "let") (code (ir-bindings xs env))
+    (if (string=? head "match")
+      (code (if (i32.lt_s n 3) (invalid-code "match expects a value and arms")
+        (ir-arms xs 2 env (ir-expr (list-get xs 1) env) (list-new value))))
+      (ir-exprs xs 0 env (list-new value))))))))))))
 
 ; Preserve templates verbatim except for executable expressions at active commas.
 (fn ir-template ((v value) (env (list binding)) (level s32)) value

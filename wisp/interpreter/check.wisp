@@ -17,11 +17,6 @@
 (include "runtime.wisp")
 (include "lexical.wisp")
 
-; Preserve the spelling of a single binding for part-starts. Both spellings
-; use the same lexical scopes as execution.
-(fn ir-let-group ((original value) (pairs (list value))) value
-  (if (let-list? (items-of original)) (sequence pairs) (list-get pairs 0)))
-
 ; Resolve each body once, before comparing it with potential recursive partners.
 (fn resolved-body ((items (list value)) (first s32) (params (list value)) (skip s32)) (list value)
   (items-of (ir-exprs items first (ir-scope params skip (list-new binding) 0)
@@ -87,7 +82,10 @@
   (let (items (items-of v)) (if (list-len items) (symbol-name (list-get items 0)) "")))
 ; Does `name` appear anywhere in v? Cheap, so it decides which pairs are worth a walk.
 (fn mentions? ((v value) (name string)) s32
-  (if (sequence? v) (any-mentions? (items-of v) 0 name) (string=? (symbol-name v) name)))
+  (value-case v
+    ((code node) (any-mentions? (source-parts node) 0 name))
+    ((sequence xs) (any-mentions? xs 0 name))
+    (else (string=? (symbol-name v) name))))
 (fn any-mentions? ((items (list value)) (index s32) (name string)) s32
   (if (i32.ge_s index (list-len items)) 0
     (if (mentions? (list-get items index) name) 1 (any-mentions? items (i32.add index 1) name))))
@@ -95,22 +93,28 @@
 ; ---- the walk ----
 ; Add to `out` a warning for each call in v, at pos, that nests. `tail`: v is in tail position.
 (fn walk ((h hunt) (v value) (pos s32) (tail s32) (out (list string))) (list string)
-  (let (items (items-of v))
-    ; This pass sees source before expansion. Even a control keyword can
-    ; name a macro whose expansion discards its operands.
-    (if (if (i32.eq (list-len items) 0) 1
-          (named-in? (hunt.macros h) 0 (binding-key (list-get items 0)))) out
-      (let (starts (part-starts (hunt.src h) pos items))
-        (value-case v
-          ((control op xs)
-            (match op
-              ((op-if) (walk-each h xs starts 2 tail (walk-at h xs starts 1 out)))
-              ((op-begin) (walk-body h xs starts 1 tail out))
-              ((op-match) (walk-arms h xs starts 2 tail (walk-at h xs starts 1 out)))
-              ((op-let) (if (i32.ge_s (list-len xs) 2) (walk-let h xs starts tail out) out))
-              ; A lambda starts a tail context of its own.
-              ((op-lambda) (walk-body h xs starts 2 1 out))))
-          (else (walk-form h (binding-key (list-get items 0)) items starts pos tail out)))))))
+  (value-case v
+    ((code node) (walk-code h node pos tail out))
+    ((sequence items)
+      (if (if (i32.eq (list-len items) 0) 1
+            (named-in? (hunt.macros h) 0 (binding-key (list-get items 0)))) out
+        (walk-form h (binding-key (list-get items 0)) items (part-starts (hunt.src h) pos items) pos tail out)))
+    (else out)))
+
+; Only the source walker needs the original keyword and argument positions.
+(fn walk-code ((h hunt) (node executable) (pos s32) (tail s32) (out (list string))) (list string)
+  (let (xs (source-parts node))
+    (if (if (list-len xs) (named-in? (hunt.macros h) 0 (binding-key (list-get xs 0))) 1) out
+      (let (starts (part-starts (hunt.src h) pos xs))
+        (match node
+          ((branch test yes no)
+            (walk h no (list-get starts 3) tail
+              (walk h yes (list-get starts 2) tail (walk h test (list-get starts 1) 0 out))))
+          ((block body) (walk-body h xs starts 1 tail out))
+          ((selection subject arms) (walk-arms h xs starts 2 tail (walk h subject (list-get starts 1) 0 out)))
+          ((parallel-let group body single) (walk-let h xs starts tail out))
+          ((abstraction params body) (walk-body h xs starts 2 1 out))
+          ((invalid-code reason) out))))))
 
 (fn walk-form ((h hunt) (head string) (items (list value)) (starts (list s32)) (pos s32) (tail s32) (out (list string))) (list string)
   (if (if (i32.eq (list-len items) 3) (string=? (symbol-name (list-get items 1)) ":") 0)

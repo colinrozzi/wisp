@@ -39,12 +39,10 @@
             (bind-args (pattern-names pattern) (pattern-values pattern v) 0 env) depth 0 expected)
           (match-arms arms (i32.add index 1) v env depth expected))))))
 
-(fn eval-match ((items (list value)) (env (list binding)) (depth s32) (expected string)) value
-  (if (i32.lt_s (list-len items) 3) (placed (failure "match expects a value and arms") env)
-    (let (v (eval (list-get items 1) env (i32.add depth 1) 0))
-      (if (failed? v) v
-        (let (cases (match-cases v))
-          (if (failed? cases) (placed cases env)
-            (let (arms (declaration-tail items))
-              (let (checked (placed (validate-arms arms 0 v (items-of cases)) env))
-                (if (failed? checked) checked (match-arms arms 0 v env depth expected))))))))))
+(fn eval-match ((subject value) (arms (list value)) (env (list binding)) (depth s32) (expected string)) value
+  (let (v (eval subject env (i32.add depth 1) 0))
+    (if (failed? v) v
+      (let (cases (match-cases v))
+        (if (failed? cases) (placed cases env)
+          (let (checked (placed (validate-arms arms 0 v (items-of cases)) env))
+            (if (failed? checked) checked (match-arms arms 0 v env depth expected))))))))

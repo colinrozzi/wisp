@@ -26,6 +26,7 @@
   (form-text (list u8))
   (form-integer s64 string)
   (form-float f64 string)
+  (form-invalid string)
   (form-if (list form))
   (form-begin (list form))
   (form-lambda (list form))
@@ -87,14 +88,17 @@
     ((byte-value n) (form-integer (i64.extend_i32_u n) "u8"))
     ((single n) (form-float (f64.promote_f32 n) "f32"))
     ((double n) (form-float n "f64"))
-    ((control op items)
-      (let (xs (to-forms items 0 (list-new form)))
-        (match op
-          ((op-if) (form-if xs))
-          ((op-begin) (form-begin xs))
-          ((op-lambda) (form-lambda xs))
-          ((op-let) (form-let xs))
-          ((op-match) (form-match xs)))))
+    ((code node)
+      (match node
+        ((branch test yes no) (form-if (list-push (list-push (list-push (list-new form)
+          (to-form test)) (to-form yes)) (to-form no))))
+        ((block body) (form-begin (to-forms body 0 (list-new form))))
+        ((abstraction params body)
+          (form-lambda (to-forms body 0 (list-push (list-new form) (form-list (to-forms params 0 (list-new form)))))))
+        ((parallel-let group body single)
+          (form-let (to-forms body 0 (list-push (list-new form) (form-list (to-forms group 0 (list-new form)))))))
+        ((selection subject arms) (form-match (to-forms arms 0 (list-push (list-new form) (to-form subject)))))
+        ((invalid-code reason) (form-invalid reason))))
     ((sequence items) (form-list (to-forms items 0 (list-new form))))
     ; Reject any runtime-only value at the wire boundary.
     (else (form-name ""))))
@@ -129,9 +133,16 @@
 
 ; Lowering already expanded these children in order. Never expand them twice.
 (fn collect-expanded ((v value) (out (list value))) (list value)
-  (if (string=? (form-head v) "begin")
-    (collect-children (items-of v) 1 out)
-    (begin (remember-private v) (list-push out v))))
+  (value-case v
+    ((code node)
+      (match node
+        ((block body) (collect-children body 0 out))
+        ((branch test yes no) (list-push out v))
+        ((abstraction params body) (list-push out v))
+        ((selection subject arms) (list-push out v))
+        ((parallel-let group body single) (list-push out v))
+        ((invalid-code reason) (list-push out v))))
+    (else (begin (remember-private v) (list-push out v)))))
 
 (fn collect-children ((xs (list value)) (i s32) (out (list value))) (list value)
   (if (i32.ge_s i (list-len xs)) out

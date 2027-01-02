@@ -1580,6 +1580,23 @@ fn unsigned_fields_and_plain_lists_cross_the_boundary() {
 fn nested_patterns_match_compiled() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let cases = [
+        // Lower malformed control syntax to delayed errors. The inactive
+        // branch must neither execute nor force a compiler diagnostic.
+        ("(if true 42 (let (x) 1))", "42"),
+        ("(if true 42 (let ((x 1) (x 2)) x))", "42"),
+        ("(if true 42 (let loop ((i 0)) i))", "42"),
+        ("(if true 42 (lambda))", "42"),
+        ("(if true 42 (lambda (x x) 2))", "42"),
+        ("(if true 42 (lambda (1) 2))", "42"),
+        ("(if true 42 (match missing (_ 1 2)))", "42"),
+        (
+            "(if false 42 (lambda (x x) 2))",
+            "error: duplicate parameter",
+        ),
+        (
+            "(if false 42 (let ((x 1) (x 2)) x))",
+            "error: duplicate let binding",
+        ),
         (
             "(match (ok (point 3 4)) ((ok (point a b)) (+ a b)) ((err e) 0))",
             "7",
@@ -1646,7 +1663,14 @@ fn nested_patterns_match_compiled() {
         &format!("{}\n{exports}", emit().unwrap()),
         "nested_patterns",
     );
+    let evaluator = compile_big(
+        &root.join("../interpreter/evaluator.wisp"),
+        &dir.join("evaluator"),
+    );
+    let mut session = wisp_compiler::interpreter::Interpreter::load(evaluator).unwrap();
+    session.evaluate("(record point (x s32) (y s32))").unwrap();
     for (i, (source, want)) in cases.iter().enumerate() {
+        assert_eq!(session.evaluate(source).unwrap(), *want, "{source}");
         assert_eq!(
             pkg.call(&format!("t-{i}"), pack::abi::Value::Tuple(vec![])),
             pack::abi::Value::String((*want).into()),

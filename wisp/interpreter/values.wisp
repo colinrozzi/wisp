@@ -2,8 +2,21 @@
 ; nominal type ID; constructors/accessors preserve it across calls. Only syntax
 ; uses integer-literal; evaluation/quotation resolves it to an actual integer.
 (include "limits.wisp")
-; Control nodes retain the original head for locations and diagnostics.
-(variant control-op (op-if) (op-begin) (op-lambda) (op-let) (op-match))
+; Control syntax is lowered once. The code case bridges expression positions
+; in declarations and calls while those still use the reader representation.
+; Neither items-of nor sequence? treats executable code as list data.
+(variant executable
+  (branch value value value)
+  (block (list value))
+  (abstraction (list value) (list value))
+  ; Bindings are always parallel. The last field preserves the single-pair
+  ; spelling for source positions and display only.
+  (parallel-let (list value) (list value) s32)
+  (selection value (list value))
+  (invalid-code string))
+; A compiled dispatch index is never an integer expression. Ordinary
+; expressions still include calls whose targets are resolved at execution.
+(variant function-body (ordinary value) (lowered executable) (compiled-entry s32))
 (variant value
   (integer s32)
   (byte-value s32)
@@ -23,13 +36,13 @@
   ; means what it means in (the macro's; "" for none)
   (identifier string string string)
   (sequence (list value))
-  (control control-op (list value))
-  (closure (list value) value (list binding) string)
+  (code executable)
+  (closure (list value) function-body (list binding) string)
   (builtin string)
   (failure string)
   ; ... and its place, for errors (places.wisp)
-  (typed-function (list value) value value value)
-  (generic-function (list value) value value (list value) (list value) value)
+  (typed-function (list value) value function-body value)
+  (generic-function (list value) value function-body (list value) (list value) value)
   (trait-method string string)
   (checked-function value (list value) value)
   ; a provide bound with its contract (contracts.wisp): target, (-> ...), name, provider
@@ -71,7 +84,7 @@
         ((symbol ignored-name) fallback)
         ((identifier ignored-name ignored-key ignored-name-home) fallback)
         ((sequence ignored-items) fallback)
-        ((control ignored-op ignored-items) fallback)
+        ((code ignored-node) fallback)
         ((closure ignored-params ignored-body ignored-env ignored-home) fallback)
         ((builtin ignored-builtin) fallback)
         ((failure ignored-message) fallback)
@@ -91,6 +104,9 @@
         ((vector-value ignored-vector) fallback)
         ((map-value ignored-map) fallback)))))
 
+(fn as-body ((expr value)) function-body
+  (value-case expr ((code node) (lowered node)) (else (ordinary expr))))
+
 (fn failed? ((v value)) s32
   (value-case v ((failure message) 1) (else 0)))
 
@@ -98,7 +114,7 @@
   (value-case v ((symbol name) name) ((identifier name key home) name) (else "")))
 
 (fn items-of ((v value)) (list value)
-  (value-case v ((sequence items) items) ((control op items) items) (else (list-new value))))
+  (value-case v ((sequence items) items) (else (list-new value))))
 
 ; Packed bytes (the `bytes` variant): its length, byte i, and its items as the
 ; (list u8) of byte-values a typed-list would hold, for code that walks one. An item takes
@@ -136,7 +152,7 @@
   (value-case v ((symbol name) 1) ((identifier name key home) 1) (else 0)))
 
 (fn sequence? ((v value)) s32
-  (value-case v ((sequence items) 1) ((control op items) 1) (else 0)))
+  (value-case v ((sequence items) 1) (else 0)))
 
 ; Syntax-rules identifiers retain a private binding key until quotation/evaluation.
 (fn binding-key ((v value)) string

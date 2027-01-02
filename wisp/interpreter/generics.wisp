@@ -90,9 +90,9 @@
                        (if (i32.eq (generic-type? result (items-of vars)) 0) (failure (type-diagnostic result "unsupported return type"))
                         (publish (binding-key (list-get parts 0))
                           (if (list-len (items-of where))
-                            (generic-function (items-of params) result (list-get parts 4) (items-of vars)
+                            (generic-function (items-of params) result (as-body (list-get parts 4)) (items-of vars)
                               (copy-list (items-of where) 1 (list-new value)) (function-place parts))
-                            (typed-function (items-of params) result (list-get parts 4) (function-place parts)))))))))))))))))
+                            (typed-function (items-of params) result (as-body (list-get parts 4)) (function-place parts)))))))))))))))))
 (fn specialize-fields ((fields (list value)) (index s32) (bindings (list binding)) (out (list value))) (list value)
   (if (i32.ge_s index (list-len fields)) out
     (specialize-fields fields (i32.add index 1) bindings
@@ -100,13 +100,30 @@
 
 ; Replace type positions only; lexical variables and quoted data keep their names.
 (fn specialize-body ((expr value) (bindings (list binding))) value
-  (if (sequence? expr)
-    (let (name (form-head expr))
-      (if (i32.or (string=? name "quote") (string=? name "quasiquote")) expr
-        (let (xs (specialize-body-items (items-of expr) 0 name bindings (list-new value)))
-          (value-case expr
-            ((control op original) (control op xs))
-            (else (sequence xs)))))) expr))
+  (value-case expr
+    ((code node)
+      (code (match node
+        ((branch test yes no)
+          (branch (specialize-body test bindings) (specialize-body yes bindings) (specialize-body no bindings)))
+        ((block body) (block (specialize-forms body 0 bindings (list-new value))))
+        ((abstraction params body) (abstraction params (specialize-forms body 0 bindings (list-new value))))
+        ((parallel-let group body single)
+          (parallel-let (specialize-lets group 0 bindings (list-new value))
+            (specialize-forms body 0 bindings (list-new value)) single))
+        ((selection subject arms)
+          (selection (specialize-body subject bindings) (specialize-arms arms 0 bindings (list-new value))))
+        ((invalid-code reason) node))))
+    ((sequence items)
+      (let (name (form-head expr))
+        (if (i32.or (string=? name "quote") (string=? name "quasiquote")) expr
+          (sequence (specialize-body-items items 0 name bindings (list-new value))))))
+    (else expr)))
+(fn specialize-forms ((items (list value)) (i s32) (bindings (list binding)) (out (list value))) (list value)
+  (if (i32.ge_s i (list-len items)) out
+    (specialize-forms items (i32.add i 1) bindings (list-push out (specialize-body (list-get items i) bindings)))))
+(fn specialize-arms ((arms (list value)) (i s32) (bindings (list binding)) (out (list value))) (list value)
+  (if (i32.ge_s i (list-len arms)) out
+    (specialize-arms arms (i32.add i 1) bindings (list-push out (specialize-pair (list-get arms i) bindings)))))
 (fn specialize-body-items ((items (list value)) (index s32) (name string) (bindings (list binding)) (out (list value))) (list value)
   (if (i32.ge_s index (list-len items)) out
     (let (item (list-get items index))
@@ -116,12 +133,7 @@
           (if (i32.or (string=? name "ok") (string=? name "err")) (i32.and (i32.eq (list-len items) 4) (i32.or (i32.eq index 1) (i32.eq index 2)))
             (if (if (i32.eq (list-len items) 3) (string=? (symbol-name (list-get items 1)) ":") 0) (i32.eq index 2) 0)))))
         (let (next (if type-position (substitute-type item bindings)
-          (if (i32.and (string=? name "lambda") (i32.eq index 1)) item
-            (if (i32.and (string=? name "match") (i32.ge_s index 2)) (specialize-pair item bindings)
-              (if (i32.and (string=? name "let") (i32.eq index 1))
-                (if (let-list? (items-of item)) (sequence (specialize-lets (items-of item) 0 bindings (list-new value)))
-                  (specialize-let item bindings))
-                (specialize-body item bindings))))))
+          (specialize-body item bindings)))
           (specialize-body-items items (i32.add index 1) name bindings (list-push out next)))))))
 (fn specialize-lets ((pairs (list value)) (index s32) (bindings (list binding)) (out (list value))) (list value)
   (if (i32.ge_s index (list-len pairs)) out
@@ -136,7 +148,7 @@
   (let (parts (items-of pair))
     (if (i32.eq (list-len parts) 2)
       (sr-pair (list-get parts 0) (specialize-body (list-get parts 1) bindings)) pair)))
-(fn apply-generic ((params (list value)) (result value) (body value) (vars (list value)) (constraints (list value)) (at value) (args (list value)) (depth s32) (expected string)) value
+(fn apply-generic ((params (list value)) (result value) (body function-body) (vars (list value)) (constraints (list value)) (at value) (args (list value)) (depth s32) (expected string)) value
   (let (state (infer-generic params result vars (argument-value-types args 0 (list-new value)) expected))
     (if (string-len (type-solution.error state)) (failure (type-solution.error state))
       (let (bindings (type-solution.bindings state))
@@ -148,5 +160,5 @@
                   (if (failed? checked) checked
                     (let (ret (substitute-type result bindings))
                       (let (env (typed-bindings concrete args 0 (list-push (type-solution.bindings dictionary) (place-binding at))))
-                        (placed (require-type (eval-expected (specialize-body body bindings)
+                        (placed (require-type (eval-expected (specialize-body (body-expression body) bindings)
                           env (i32.add depth 1) 0 (symbol-name ret)) ret) env)))))))))))))
