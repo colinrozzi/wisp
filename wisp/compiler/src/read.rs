@@ -50,6 +50,10 @@ pub(crate) enum Control {
         subject: Box<Form>,
         arms: Vec<MatchArm>,
     },
+    Cond {
+        clauses: Vec<Form>,
+        call: Vec<Form>,
+    },
     Invalid(String),
 }
 
@@ -120,10 +124,6 @@ pub(crate) enum Form {
     Str(String),
     /// A string whose bytes aren't UTF-8, as "\xff".
     Bytes(Vec<u8>),
-    CondOperand {
-        clause: Box<Form>,
-        argument: Box<Form>,
-    },
     Control(Control),
     List(Vec<Form>),
 }
@@ -311,10 +311,15 @@ fn form(value: PackValue) -> Result<Form> {
             value,
             ty: number_type(&ty)?,
         },
-        ("form-cond-operand", Some(clause), Some(argument)) => Form::CondOperand {
-            clause: Box::new(form(clause)?),
-            argument: Box::new(form(argument)?),
-        },
+        ("form-cond", Some(clauses), Some(call)) => {
+            let clauses = forms(clauses)?;
+            let call = forms(call)?;
+            if clauses.is_empty() || clauses.first() != call.first() || clauses.len() != call.len()
+            {
+                bail!("invalid cond alternatives");
+            }
+            Form::Control(Control::Cond { clauses, call })
+        }
         ("form-invalid", Some(PackValue::String(message)), None) => {
             Form::Control(Control::Invalid(message))
         }

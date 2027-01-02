@@ -5,9 +5,9 @@
 //! Every Wisp value is the runtime's `value`. A top-level `(define f (lambda ...))` becomes
 //! a Granite fn; any other top-level define becomes a nullary fn giving its value, evaluated
 //! once on first use and kept (the interpreter evaluates it once, at load).
-//! A lambda used as a value becomes the runtime's closure variant with its body an
-//! `(compiled-entry id)`, its captured values in its parameter slot and its home `#compiled`; a
-//! generated dispatcher switches on the id (Granite has no indirect calls). A builtin is
+//! A lambda used as a value becomes the runtime's closure variant with body
+//! `(compiled-entry id captures)` and home `#compiled`. A generated dispatcher switches
+//! on the id (Granite has no indirect calls). A builtin is
 //! called by name through the runtime's `call-builtin`. A failure in any argument is
 //! returned at once, as the interpreter returns it. Every compiled function entry charges
 //! one step from `$wisp-steps`, so compiled code never runs unmetered: a loop is a function
@@ -312,7 +312,12 @@ fn pure(e: &Form) -> bool {
         | Form::Private { .. }
         | Form::Local { .. }
         | Form::Sym(..) => true,
-        Form::CondOperand { .. } => false,
+        Form::Control(Control::Cond { clauses, call }) => {
+            clauses[1..]
+                .iter()
+                .all(|c| items(c).is_some_and(|xs| xs.iter().all(pure)))
+                && call[1..].iter().all(pure)
+        }
         Form::Control(Control::If { test, yes, no }) => pure(test) && pure(yes) && pure(no),
         Form::Control(Control::Begin(body)) => body.iter().all(pure),
         Form::Control(Control::Let { bindings, body }) => {
@@ -917,7 +922,6 @@ fn shown(e: &Form) -> String {
         Form::Float { value, .. } => format!("{value:?}"),
         Form::Str(s) => granite_string(s),
         Form::Bytes(b) => granite_string(&String::from_utf8_lossy(b)),
-        Form::CondOperand { clause, .. } => shown(clause),
         Form::Control(node) => match node {
             Control::If { test, yes, no } => {
                 format!("(if {} {} {})", shown(test), shown(yes), shown(no))
@@ -954,6 +958,7 @@ fn shown(e: &Form) -> String {
                     .join(" ");
                 format!("(match {} {cases})", shown(subject))
             }
+            Control::Cond { clauses, .. } => show_body("cond", &clauses[1..]),
             Control::Invalid(reason) => format!("#<invalid {reason}>"),
         },
         Form::List(v) => {
@@ -1335,7 +1340,6 @@ impl Emitter {
             Form::Sym(s) | Form::Private { key: s, .. } => self.global_value(s, None),
             Form::Home { name, module } => self.global_value(name, Some(module)),
             Form::List(v) if v.is_empty() => Err("() can't be evaluated".into()),
-            Form::CondOperand { argument, .. } => self.expr(argument, locals),
             Form::Control(node) => self.control(node, locals),
             Form::List(v) => self.form(v, locals),
             other => Err(format!("{other:?} isn't in the compiled subset")),
@@ -1365,7 +1369,7 @@ impl Emitter {
             Some(Global::Value { granite }) => format!("({granite})"),
             Some(Global::Fn { adapter, .. }) => {
                 format!(
-                    "(closure (list-new value) (compiled-entry {adapter}) (list-new binding) \"#compiled\")"
+                    "(closure (list-new parameter) (compiled-entry {adapter} (list-new value)) (list-new binding) \"#compiled\")"
                 )
             }
             Some(Global::Ctor {
@@ -1503,8 +1507,20 @@ impl Emitter {
         result
     }
 
+    // Selection and capture analysis must use the same linked binding.
+    fn cond_view<'a>(&self, clauses: &'a [Form], call: &'a [Form]) -> &'a [Form] {
+        let target = match &call[0] {
+            Form::Home { name, module } => self.lookup_global(name, Some(module)),
+            Form::Private { key, .. } => self.lookup_global(key, None),
+            Form::Sym(name) => self.lookup_global(name, None),
+            _ => return call,
+        };
+        if target.is_some() { call } else { clauses }
+    }
+
     fn control(&mut self, node: &Control, locals: &[Local]) -> Result<String, String> {
         match node {
+            Control::Cond { clauses, call } => self.form(self.cond_view(clauses, call), locals),
             Control::Invalid(reason) if !self.conditional => Err(reason.clone()),
             Control::Invalid(reason) => {
                 eprintln!("warning: {}.{}: {reason}", self.module, self.definition);
@@ -1678,10 +1694,6 @@ impl Emitter {
         let Some((clause, rest)) = clauses.split_first() else {
             return Ok("(nil)".into());
         };
-        let clause = match clause {
-            Form::CondOperand { clause, .. } => clause.as_ref(),
-            other => other,
-        };
         let parts = items(clause)
             .filter(|p| !p.is_empty())
             .ok_or("cond expects clauses like (test body ...)")?;
@@ -1706,19 +1718,15 @@ impl Emitter {
 
     /// Inner binders always have higher slots than the enclosing scope.
     /// Select captures in first-use order without reconstructing scopes.
-    fn captures(e: &Form, locals: &[Local], out: &mut Vec<Local>) {
+    fn captures(&self, e: &Form, locals: &[Local], out: &mut Vec<Local>) {
         match e {
             Form::Local { key, .. } if !out.iter().any(|l| &l.name == key) => {
                 if let Some(local) = locals.iter().find(|l| &l.name == key) {
                     out.push(local.clone());
                 }
             }
-            Form::CondOperand { clause, argument } => {
-                Self::captures(clause, locals, out);
-                Self::captures(argument, locals, out);
-            }
             Form::Control(node) => {
-                let mut visit = |x: &Form| Self::captures(x, locals, out);
+                let mut visit = |x: &Form| self.captures(x, locals, out);
                 match node {
                     Control::If { test, yes, no } => {
                         visit(test);
@@ -1740,10 +1748,13 @@ impl Emitter {
                             visit(&arm.body);
                         }
                     }
+                    Control::Cond { clauses, call } => {
+                        self.cond_view(clauses, call).iter().for_each(visit)
+                    }
                     Control::Invalid(_) => {}
                 }
             }
-            Form::List(xs) => xs.iter().for_each(|x| Self::captures(x, locals, out)),
+            Form::List(xs) => xs.iter().for_each(|x| self.captures(x, locals, out)),
             _ => {}
         }
     }
@@ -1759,12 +1770,12 @@ impl Emitter {
         let params = parameter_slots(params);
         let mut captured = Vec::new();
         for f in body {
-            Self::captures(f, locals, &mut captured);
+            self.captures(f, locals, &mut captured);
         }
         let id = self.lift(&params, &captured, body)?;
         let caps: Vec<String> = captured.iter().map(|l| l.expr.clone()).collect();
         Ok(format!(
-            "(closure {} (compiled-entry {id}) (list-new binding) \"#compiled\")",
+            "(closure (list-new parameter) (compiled-entry {id} {}) (list-new binding) \"#compiled\")",
             Self::list_of(&caps)
         ))
     }
@@ -2155,7 +2166,7 @@ pub(crate) fn emit_wisp_shared(
         "(fn wisp-builtin ((name string) (args (list value))) value\n  {builtins})\n\n"
     ));
     out.push_str(
-        "(fn wisp-call ((f value) (args (list value))) value\n  (value-case f\n    ((closure cap body ignored-env home)\n      (match body\n        ((compiled-entry id) (wisp-dispatch id cap args))\n        ((ordinary expr) (failure \"value is not callable\"))\n        ((lowered node origin) (failure \"value is not callable\"))))\n    ((builtin name) (wisp-builtin name args))\n    ((constructor name id case-name types) (apply-constructor name id case-name types args))\n    ((field-reader name id index) (apply-field name id index args))\n    (else (failure \"value is not callable\"))))\n",
+        "(fn wisp-call ((f value) (args (list value))) value\n  (value-case f\n    ((closure ignored-params body ignored-env home)\n      (match body\n        ((compiled-entry id cap) (wisp-dispatch id cap args))\n        ((ordinary expr) (failure \"value is not callable\"))\n        ((lowered node origin) (failure \"value is not callable\"))))\n    ((builtin name) (wisp-builtin name args))\n    ((constructor name id case-name types) (apply-constructor name id case-name types args))\n    ((field-reader name id index) (apply-field name id index args))\n    (else (failure \"value is not callable\"))))\n",
     );
     // the package's interface: the entry module's contracted provides, as typed exports, then
     // each shared module's

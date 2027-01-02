@@ -90,7 +90,6 @@
           ((identifier name key home) (placed
             (if (string=? home " lexical") (lookup-local key env (i32.sub (list-len env) 1))
               (lookup-identifier name key home env)) env))
-          ((cond-operand clause arg) (eval-expected arg env depth top expected))
           ((code node origin) (eval-code node env depth top expected))
           ((sequence items)
             (if (i32.eq (list-len items) 0) expr
@@ -151,10 +150,14 @@
           (eval-expected (if (truthy? condition) yes no) env depth 0 expected))))
     ((block body) (eval-body-expected body 0 env depth top (nil) expected))
     ((abstraction params body)
-      (placed (closure (parameter-slots params 0 (list-new value)) (body-form body) (lambda-env env) (global.get $current-module)) env))
+      (placed (closure params (body-form body) (lambda-env env) (global.get $current-module)) env))
     ((parallel-let bindings body) (eval-let-list bindings 0 body env env depth expected))
     ((selection subject arms) (eval-match subject arms env depth expected))
-    ((invalid-code reason) (placed (failure reason) env))))
+    ((cond-choice clauses call)
+      (if (logic-form? (list-get clauses 0) env)
+        (eval-cond clauses 1 env depth expected)
+        (eval-call (specialized-call call) env depth expected)))
+    ((invalid-code reason source) (placed (failure reason) env))))
 
 ; and / or / cond are core special forms, like if: they must not evaluate every
 ; operand, and their last operand (or the chosen cond body) is a tail position,
@@ -190,7 +193,7 @@
 ; test's value; when no clause matches the result is nil.
 (fn eval-cond ((items (list value)) (index s32) (env (list binding)) (depth s32) (expected string)) value
   (if (i32.ge_s index (list-len items)) (nil)
-    (let (clause (clause-view (list-get items index)))
+    (let (clause (list-get items index))
       (let (parts (items-of clause))
         (if (i32.or (i32.eq (sequence? clause) 0) (i32.eq (list-len parts) 0))
           (placed (failure "cond expects clauses like (test body ...)") env)
@@ -226,7 +229,7 @@
   (match body
     ((ordinary expr) expr)
     ((lowered node origin) (code node origin))
-    ((compiled-entry id) (failure "compiled closure requires a dispatcher"))))
+    ((compiled-entry id captures) (failure "compiled closure requires a dispatcher"))))
 
 ; INNER is the body's environment so far; the values are evaluated in ENV.
 (fn eval-let-list ((pairs (list let-entry)) (index s32) (items (list value)) (env (list binding)) (inner (list binding)) (depth s32) (expected string)) value
@@ -267,6 +270,11 @@
               (operand-hint callee (list-get items index) env (call-argument-type callee args (i32.sub index 1)))))
       (if (failed? v) v
         (eval-args items (i32.add index 1) env depth (list-push args v) callee)))))
+
+(fn bind-parameters ((params (list parameter)) (args (list value)) (index s32) (env (list binding))) (list binding)
+  (if (i32.ge_s index (list-len params)) env
+    (bind-parameters params args (i32.add index 1)
+      (list-push env (binding (binding-key (parameter.slot (list-get params index))) (list-get args index))))))
 
 (fn bind-args ((params (list value)) (args (list value)) (index s32) (env (list binding))) (list binding)
   (if (i32.ge_s index (list-len params)) env
@@ -312,7 +320,7 @@
     ; would see the caller's env. Same-module calls skip the switch (no churn).
     ((closure params body captured home)
       (if (i32.ne (list-len params) (list-len args)) (failure "wrong number of arguments")
-        (let (call-env (bind-args params args 0 captured))
+        (let (call-env (bind-parameters params args 0 captured))
           (if (i32.or (string=? home (global.get $current-module)) (i32.eq (module-loaded? home) 0))
             (eval-expected (body-expression body) call-env depth 0 expected)
             (let (previous (global.get $current-module))

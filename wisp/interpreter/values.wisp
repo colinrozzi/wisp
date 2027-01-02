@@ -10,17 +10,20 @@
 (record let-entry (slot value) (type annotation) (initializer value))
 (record match-arm (pattern value) (body value))
 ; Display and checker metadata stay outside the executable payload.
-(variant source-origin (canonical) (single-pair) (malformed value))
+(variant source-origin (canonical) (single-pair))
 (variant executable
   (branch value value value)
   (block (list value))
   (abstraction (list parameter) (list value))
   (parallel-let (list let-entry) (list value))
   (selection value (list match-arm))
-  (invalid-code string))
+  ; Clause items, and the ordinary call deferred until its binding wins.
+  (cond-choice (list value) deferred-call)
+  (invalid-code string value))
+(record deferred-call (syntax (list value)) (scope (list binding)) (types (list binding)))
 ; A compiled dispatch index is never an integer expression. Ordinary
 ; expressions still include calls whose targets are resolved at execution.
-(variant function-body (ordinary value) (lowered executable source-origin) (compiled-entry s32))
+(variant function-body (ordinary value) (lowered executable source-origin) (compiled-entry s32 (list value)))
 (variant value
   (integer s32)
   (byte-value s32)
@@ -41,9 +44,7 @@
   (identifier string string string)
   (sequence (list value))
   (code executable source-origin)
-  ; An ambiguous cond operand has a clause reading and a call argument reading.
-  (cond-operand value value)
-  (closure (list value) function-body (list binding) string)
+  (closure (list parameter) function-body (list binding) string)
   (builtin string)
   (failure string)
   ; ... and its place, for errors (places.wisp)
@@ -91,7 +92,6 @@
         ((identifier ignored-name ignored-key ignored-name-home) fallback)
         ((sequence ignored-items) fallback)
         ((code ignored-node ignored-origin) fallback)
-        ((cond-operand ignored-clause ignored-arg) fallback)
         ((closure ignored-params ignored-body ignored-env ignored-home) fallback)
         ((builtin ignored-builtin) fallback)
         ((failure ignored-message) fallback)
@@ -123,9 +123,6 @@
 
 (fn symbol-name ((v value)) string
   (value-case v ((symbol name) name) ((identifier name key home) name) (else "")))
-
-(fn clause-view ((v value)) value
-  (value-case v ((cond-operand clause arg) clause) (else v)))
 
 (fn items-of ((v value)) (list value)
   (value-case v ((sequence items) items) (else (list-new value))))

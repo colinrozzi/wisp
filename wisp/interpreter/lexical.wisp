@@ -69,11 +69,11 @@
     (let (pair (items-of (list-get pairs i)))
       (let (typed (if (i32.eq (list-len pair) 4) (string=? (symbol-name (list-get pair 1)) ":") 0))
         (if (i32.eq (i32.or typed (i32.eq (list-len pair) 2)) 0)
-          (invalid-code "invalid let binding or unsupported type")
+          (invalid-code "invalid let binding or unsupported type" (sequence xs))
           (let (name (list-get pair 0))
-            (if (i32.eq (symbol? name) 0) (invalid-code "let expects a symbol")
+            (if (i32.eq (symbol? name) 0) (invalid-code "let expects a symbol" (sequence xs))
               (let (scope (ir-bind name inner (list-len outer)))
-                (if (i32.eq (list-len scope) (list-len inner)) (invalid-code "duplicate let binding")
+                (if (i32.eq (list-len scope) (list-len inner)) (invalid-code "duplicate let binding" (sequence xs))
                   (let (ty (if typed (declared (list-get pair 2)) (inferred)))
                     (let (p (let-entry (ir-ref name scope) ty (ir-expr (list-get pair (if typed 3 1)) outer)))
                       (ir-let xs pairs (i32.add i 1) outer scope (list-push out p)))))))))))))
@@ -92,7 +92,7 @@
 (fn ir-arms ((xs (list value)) (i s32) (env (list binding)) (subject value) (out (list match-arm))) executable
   (if (i32.ge_s i (list-len xs)) (selection subject out)
     (let (arm (items-of (list-get xs i)))
-      (if (i32.ne (list-len arm) 2) (invalid-code "match expects ((case bindings...) body) arms")
+      (if (i32.ne (list-len arm) 2) (invalid-code "match expects ((case bindings...) body) arms" (sequence xs))
         (let (p (list-get arm 0))
           (let (scope (ir-scope (pattern-names p) 0 env (list-len env)))
             (ir-arms xs (i32.add i 1) env subject
@@ -110,40 +110,42 @@
       (list-push out (parameter (ir-ref (list-get params index) scope))))))
 
 (fn ir-lambda ((xs (list value)) (env (list binding))) executable
-  (if (i32.lt_s (list-len xs) 3) (invalid-code "lambda expects parameters and a body")
+  (if (i32.lt_s (list-len xs) 3) (invalid-code "lambda expects parameters and a body" (sequence xs))
     (value-case (list-get xs 1)
       ((sequence params)
         (value-case (check-params params 0)
-          ((failure reason) (invalid-code reason))
+          ((failure reason) (invalid-code reason (sequence xs)))
           (else (let (scope (ir-scope params 0 env (list-len env)))
             (abstraction (ir-params params 0 scope (list-new parameter)) (ir-body xs 2 scope))))))
-      (else (invalid-code "lambda expects a parameter list")))))
+      (else (invalid-code "lambda expects a parameter list" (sequence xs))))))
 
 (fn ir-bindings ((xs (list value)) (env (list binding))) executable
-  (if (i32.lt_s (list-len xs) 3) (invalid-code "let expects a binding and a body")
+  (if (i32.lt_s (list-len xs) 3) (invalid-code "let expects a binding and a body" (sequence xs))
     (value-case (list-get xs 1)
       ((sequence group)
         (ir-let xs (if (let-list? group) group (list-push (list-new value) (list-get xs 1)))
           0 env env (list-new let-entry)))
-      (else (invalid-code "let expects (name value) or ((name value) ...); there is no named let, so define a function that calls itself")))))
+      (else (invalid-code "let expects (name value) or ((name value) ...); there is no named let, so define a function that calls itself" (sequence xs))))))
 
-; A local cond is always a call. For a late-bound cond, preserve both
-; readings only where the clause head changes how its children are scoped.
-(fn ir-cond-operand ((v value) (env (list binding))) value
-  (let (arg (ir-expr v env))
-    (let (head (form-head v))
-      (if (i32.or (value-case arg ((code node origin) 1) (else 0))
-            (i32.or (string=? head "quote") (i32.or (string=? head "quasiquote") (string=? head "cond"))))
-        (cond-operand (ir-exprs (items-of v) 0 env (list-new value)) arg)
-        arg))))
+; Lower clause members as expressions. Keep the already-expanded input
+; and lexical slots for the alternative call. Recursively lowering both
+; readings here would double the work at each nested cond.
 (fn ir-cond ((xs (list value)) (i s32) (env (list binding)) (out (list value))) value
-  (if (i32.ge_s i (list-len xs)) (sequence out)
-    (ir-cond xs (i32.add i 1) env (list-push out (ir-cond-operand (list-get xs i) env)))))
+  (if (i32.ge_s i (list-len xs))
+    (code (cond-choice out (deferred-call xs env (list-new binding))) (canonical))
+    (let (clause (list-get xs i))
+      (ir-cond xs (i32.add i 1) env
+        (list-push out (if (sequence? clause)
+          (ir-exprs (items-of clause) 0 env (list-new value)) clause))))))
+
+(fn call-reading ((call deferred-call)) (list value)
+  (ir-body (deferred-call.syntax call) 0 (deferred-call.scope call)))
 
 (fn with-origin ((source value) (node executable)) value
   (code node
     (match node
-      ((invalid-code reason) (malformed source))
+      ((cond-choice clauses call) (canonical))
+      ((invalid-code reason original) (canonical))
       ((parallel-let entries body)
         (if (let-list? (items-of (list-get (items-of source) 1))) (canonical) (single-pair)))
       ((selection subject arms) (canonical))
@@ -164,12 +166,12 @@
     (if (string=? head "if")
       (with-origin v (if (i32.eq n 4)
         (branch (ir-expr (list-get xs 1) env) (ir-expr (list-get xs 2) env) (ir-expr (list-get xs 3) env))
-        (invalid-code "if expects condition, then, else")))
+        (invalid-code "if expects condition, then, else" (sequence xs))))
     (if (string=? head "begin") (code (block (ir-body xs 1 env)) (canonical))
     (if (string=? head "lambda") (with-origin v (ir-lambda xs env))
     (if (string=? head "let") (with-origin v (ir-bindings xs env))
     (if (string=? head "match")
-      (with-origin v (if (i32.lt_s n 3) (invalid-code "match expects a value and arms")
+      (with-origin v (if (i32.lt_s n 3) (invalid-code "match expects a value and arms" (sequence xs))
         (ir-arms xs 2 env (ir-expr (list-get xs 1) env) (list-new match-arm))))
       (ir-exprs xs 0 env (list-new value)))))))))))))
 

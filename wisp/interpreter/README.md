@@ -750,16 +750,26 @@ The wire format groups these fields into lists at the reader boundary.
 The compiler decodes those lists once, before capture analysis or emission.
 Typed lets still require the interpreter.
 
-The `code` wrapper carries a separate source origin. It preserves the
-single-pair spelling of a let and the source of a malformed form. Neither
-is part of the executable payload or the compiled operand list. The checker
-walks unexpanded source and skips invocations of macros declared in the file.
+The `code` wrapper carries a source origin for spelling, such as the
+single-pair form of a let. An invalid node owns the malformed form and its
+diagnostic. The checker warns where the invalid form starts and skips
+recursion analysis inside it. It walks unexpanded source and skips
+invocations of macros declared in the file. Imported macros can still
+accept syntax that looks malformed before expansion.
+
+An interpreted closure keeps the parameter list built during lowering.
+The evaluator reads the slots when binding arguments. A compiled entry
+holds its dispatch index and captured values together.
 
 A local `cond` is a call. For a late-bound `cond`, a clause like `(if 1)`
 can read the variable named `if`, while a user-defined function would take
-the whole expression as an argument. Lowering keeps both readings for
-ambiguous operands. The interpreter selects one at execution, so a live
-definition of `cond` can change the behavior of an existing caller.
+the whole expression as an argument. The `cond-choice` node holds lowered
+clauses and the expanded syntax and lexical scope needed for a call.
+The interpreter lowers the call arguments only when a user binding wins.
+This lets an existing caller see a later definition without building two
+trees at each nesting level. The linked reader sends both alternatives
+for a binding, keeping nested uses of that binding consistent within each
+alternative. Capture analysis and emission select the same linked target.
 
 Lowering represents malformed control headers, duplicate parameters and
 duplicate let bindings with an error node. For example,

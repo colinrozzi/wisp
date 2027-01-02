@@ -83,7 +83,6 @@
 ; Does `name` appear anywhere in v? Cheap, so it decides which pairs are worth a walk.
 (fn mentions? ((v value) (name string)) s32
   (value-case v
-    ((cond-operand clause arg) (mentions? clause name))
     ((code node origin) (any-mentions? (source-parts node origin) 0 name))
     ((sequence xs) (any-mentions? xs 0 name))
     (else (string=? (symbol-name v) name))))
@@ -116,11 +115,13 @@
           ((parallel-let group body) (walk-body h xs starts 2 tail
             (walk-initializers h group origin (list-get starts 1) out)))
           ((abstraction params body) (walk-body h xs starts 2 1 out))
-          ((invalid-code reason)
-            ; Retain traversal of a malformed let's body without treating
-            ; its binding names as calls. Macro invocations were skipped above.
-            (if (string=? (symbol-name (list-get xs 0)) "let")
-              (walk-body h xs starts 2 tail out) out)))))))
+          ((cond-choice clauses call) (walk-clauses h clauses starts 1 tail out))
+          ((invalid-code reason source)
+            ; The checker runs before expansion. Warn once on the self pass,
+            ; never during partner discovery. Unresolved syntax is not a body.
+            (if (string=? (hunt.caller h) (hunt.name h))
+              (list-push out (string-append "warning: " (string-append (source-location (hunt.src h) pos)
+                (string-append ": " reason)))) out)))))))
 
 (fn walk-form ((h hunt) (head string) (items (list value)) (starts (list s32)) (pos s32) (tail s32) (out (list string))) (list string)
   (if (if (i32.eq (list-len items) 3) (string=? (symbol-name (list-get items 1)) ":") 0)
@@ -129,10 +130,9 @@
   (if (string=? head "quasiquote") (walk-quoted-items h items starts 1 1 out)
   (if (i32.or (string=? head "and") (string=? head "or"))
     (walk-body h items starts 1 tail out)
-  (if (string=? head "cond") (walk-clauses h items starts 1 tail out)
     (walk-each h items starts 0 0
       (if (if (string=? head (hunt.name h)) (i32.or (i32.eq tail 0) (hunt.typed? h)) 0)
-        (list-push out (nesting-call h pos tail)) out))))))))
+        (list-push out (nesting-call h pos tail)) out)))))))
 
 ; Item `index`, if there is one, outside tail position.
 (fn walk-at ((h hunt) (items (list value)) (starts (list s32)) (index s32) (out (list string))) (list string)
@@ -152,7 +152,7 @@
 (fn walk-clauses ((h hunt) (items (list value)) (starts (list s32)) (index s32) (tail s32) (out (list string))) (list string)
   (if (i32.ge_s index (list-len items)) out
     (walk-clauses h items starts (i32.add index 1) tail
-      (let (clause (items-of (clause-view (list-get items index))))
+      (let (clause (items-of (list-get items index)))
         (if (i32.eq (list-len clause) 0) out
           (let (parts (part-starts (hunt.src h) (list-get starts index) clause))
             (walk-body h clause parts 1 tail (walk-at h clause parts 0 out))))))))
@@ -173,8 +173,7 @@
 (fn walk-initializers ((h hunt) (entries (list let-entry)) (origin source-origin) (pos s32) (out (list string))) (list string)
   (let (starts (match origin
           ((single-pair) (list-push (list-new s32) pos))
-          ((canonical) (child-starts (hunt.src h) pos (list-len entries)))
-          ((malformed v) (same-starts pos (list-len entries) (list-new s32)))))
+          ((canonical) (child-starts (hunt.src h) pos (list-len entries)))))
     (walk-bindings h entries starts 0 out)))
 
 (fn walk-bindings ((h hunt) (entries (list let-entry)) (starts (list s32)) (index s32) (out (list string))) (list string)

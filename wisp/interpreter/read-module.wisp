@@ -26,7 +26,7 @@
   (form-text (list u8))
   (form-integer s64 string)
   (form-float f64 string)
-  (form-cond-operand form form)
+  (form-cond (list form) (list form))
   (form-invalid string)
   (form-if (list form))
   (form-begin (list form))
@@ -73,6 +73,35 @@
             (form-name name) (form-home name home))
           (form-private name (symbol-name (binding.item (list-get defs i)))))))))
 
+; Linking chooses one reading per binding. While sending each alternative
+; to Rust, nested uses of that binding must make the same choice. Local
+; shadows are ordinary calls already. Restore the context between siblings.
+(global $cond-views (list binding) mut 0)
+; Free macro references share their home name across fresh expansions.
+(fn cond-binding ((head value)) string
+  (value-case head
+    ((identifier name key home)
+      (let (defs (global.get $private-definitions))
+        (if (i32.ge_s (binding-index defs (i32.sub (list-len defs) 1) key) 0)
+          (string-append "private " key)
+          (if (i32.eq (string-len home) 0) (global.get $current-module) home))))
+    (else (global.get $current-module))))
+(fn wire-cond ((clauses (list value)) (call deferred-call)) form
+  (let (key (cond-binding (list-get clauses 0)))
+    (let (views (global.get $cond-views))
+      (let (at (binding-index views (i32.sub (list-len views) 1) key))
+        (if (i32.ge_s at 0)
+          (value-case (binding.item (list-get views at))
+            ((boolean builtin) (form-list (to-forms (if builtin clauses (call-reading call)) 0 (list-new form))))
+            (else (form-invalid "invalid cond projection")))
+          (begin
+            (global.set $cond-views (list-push views (binding key (boolean 1))))
+            (let (builtin (to-forms clauses 0 (list-new form)))
+              (begin
+                (global.set $cond-views (list-push views (binding key (boolean 0))))
+                (let (ordinary (to-forms (call-reading call) 0 (list-new form)))
+                  (begin (global.set $cond-views views) (form-cond builtin ordinary)))))))))))
+
 (fn to-form ((v value)) form
   (value-case v
     ((identifier name key home)
@@ -89,7 +118,6 @@
     ((byte-value n) (form-integer (i64.extend_i32_u n) "u8"))
     ((single n) (form-float (f64.promote_f32 n) "f32"))
     ((double n) (form-float n "f64"))
-    ((cond-operand clause arg) (form-cond-operand (to-form clause) (to-form arg)))
     ((code node origin)
       (match node
         ((branch test yes no) (form-if (list-push (list-push (list-push (list-new form)
@@ -100,7 +128,8 @@
         ((parallel-let group body)
           (form-let (to-forms body 0 (list-push (list-new form) (form-list (to-forms (binding-forms group 0 (list-new value)) 0 (list-new form)))))))
         ((selection subject arms) (form-match (to-forms (arm-forms arms 0 (list-new value)) 0 (list-push (list-new form) (to-form subject)))))
-        ((invalid-code reason) (form-invalid reason))))
+        ((cond-choice clauses call) (wire-cond clauses call))
+        ((invalid-code reason source) (form-invalid reason))))
     ((sequence items) (form-list (to-forms items 0 (list-new form))))
     ; Reject any runtime-only value at the wire boundary.
     (else (form-name ""))))
@@ -143,7 +172,8 @@
         ((abstraction params body) (list-push out v))
         ((selection subject arms) (list-push out v))
         ((parallel-let group body) (list-push out v))
-        ((invalid-code reason) (list-push out v))))
+        ((cond-choice clauses call) (list-push out v))
+        ((invalid-code reason source) (list-push out v))))
     (else (begin (remember-private v) (list-push out v)))))
 
 (fn collect-children ((xs (list value)) (i s32) (out (list value))) (list value)
@@ -178,6 +208,7 @@
 ; mode 0 reads Granite runtime declarations, 1 discovers paths, 2 expands.
 (fn read-mode ((source string) (mode s32)) (result (list form) unreadable)
   (begin
+    (global.set $cond-views (list-new binding))
     (global.set $private-definitions (list-new binding))
     (let (parsed (read-forms source 0 (list-new value)))
       (value-case parsed

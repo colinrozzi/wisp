@@ -292,7 +292,7 @@ wisp (map-copy (map map)) -> map
   (if (symbol? param) (symbol-name param) (field-name param)))
 (fn parameter-list ((v value)) (list value)
   (value-case v
-    ((closure params body env home) params)
+    ((closure params body env home) (parameter-slots params 0 (list-new value)))
     ((typed-function params result body at) params)
     ((generic-function params result body vars constraints at) params)
     (else (list-new value))))
@@ -300,7 +300,7 @@ wisp (map-copy (map map)) -> map
 ; (NAME (ARG TYPE) ...) -> RESULT for a function V, or NAME : TYPE.
 (fn value-signature ((name string) (v value)) string
   (value-case v
-    ((closure params body env home) (call-signature name (typed-parameters params 0 0 "") "any"))
+    ((closure params body env home) (call-signature name (typed-parameters (parameter-slots params 0 (list-new value)) 0 0 "") "any"))
     ((typed-function params result body at) (call-signature name (typed-parameters params 1 0 "") (signature-type result)))
     ((generic-function params result body vars constraints at)
       (call-signature name (typed-parameters params 1 0 "") (signature-type result)))

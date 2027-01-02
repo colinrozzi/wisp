@@ -362,21 +362,29 @@ fn call_for_value<T: Send>(
     // Wasm runs on the calling thread's stack, which may be smaller than
     // WASM_STACK (test threads get 2 MiB), so evaluate on a thread sized for it.
     let (running, len) = (&mut *store, input.len() as i32);
-    let status = std::thread::scope(|s| {
+    // The linked reader returns a recursive tree. Decode it on the same
+    // stack so nested programs don't exhaust a small caller's stack.
+    std::thread::scope(|s| {
         std::thread::Builder::new()
             .stack_size(EVAL_THREAD_STACK)
-            .spawn_scoped(s, || export.call(running, (ptr, len, slots, slots + 4)))?
+            .spawn_scoped(s, || {
+                let status = export.call(&mut *running, (ptr, len, slots, slots + 4))?;
+                read_output(running, memory, slots, status)
+            })?
             .join()
             .map_err(|_| anyhow::anyhow!("evaluator thread panicked"))?
-    })?;
+    })
+}
+
+fn read_output<T>(store: &Store<T>, memory: Memory, slots: i32, status: i32) -> Result<Value> {
     ensure!(status == 0, "interpreter ABI returned status {status}");
     let mut pointer_and_length = [0; 8];
-    memory.read(&*store, slots as usize, &mut pointer_and_length)?;
+    memory.read(store, slots as usize, &mut pointer_and_length)?;
     let ptr = u32::from_le_bytes(pointer_and_length[..4].try_into()?) as usize;
     let len = u32::from_le_bytes(pointer_and_length[4..].try_into()?) as usize;
     let end = ptr.checked_add(len).context("invalid output length")?;
     let bytes = memory
-        .data(&*store)
+        .data(store)
         .get(ptr..end)
         .context("interpreter output outside memory")?;
     Ok(pack::decode(bytes)?)

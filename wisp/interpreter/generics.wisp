@@ -101,9 +101,6 @@
 ; Replace type positions only; lexical variables and quoted data keep their names.
 (fn specialize-body ((expr value) (bindings (list binding))) value
   (value-case expr
-    ((cond-operand clause arg)
-      (cond-operand (sequence (specialize-forms (items-of clause) 0 bindings (list-new value)))
-        (specialize-body arg bindings)))
     ((code node origin)
       (code (match node
         ((branch test yes no)
@@ -115,12 +112,27 @@
             (specialize-forms body 0 bindings (list-new value))))
         ((selection subject arms)
           (selection (specialize-body subject bindings) (specialize-arms arms 0 bindings (list-new match-arm))))
-        ((invalid-code reason) node)) origin))
+        ((cond-choice clauses call)
+          (cond-choice (specialize-clauses clauses 1 bindings (list-push (list-new value) (list-get clauses 0)))
+            (deferred-call (deferred-call.syntax call) (deferred-call.scope call) bindings)))
+        ((invalid-code reason source) node)) origin))
     ((sequence items)
       (let (name (form-head expr))
         (if (i32.or (string=? name "quote") (string=? name "quasiquote")) expr
           (sequence (specialize-body-items items 0 name bindings (list-new value))))))
     (else expr)))
+(fn specialized-call ((call deferred-call)) (list value)
+  (let (items (call-reading call))
+    (if (list-len (deferred-call.types call))
+      (specialize-forms items 0 (deferred-call.types call) (list-new value)) items)))
+
+(fn specialize-clauses ((xs (list value)) (i s32) (types (list binding)) (out (list value))) (list value)
+  (if (i32.ge_s i (list-len xs)) out
+    (let (clause (list-get xs i))
+      (specialize-clauses xs (i32.add i 1) types
+        (list-push out (if (sequence? clause)
+          (sequence (specialize-forms (items-of clause) 0 types (list-new value))) clause))))))
+
 (fn specialize-forms ((items (list value)) (i s32) (bindings (list binding)) (out (list value))) (list value)
   (if (i32.ge_s i (list-len items)) out
     (specialize-forms items (i32.add i 1) bindings (list-push out (specialize-body (list-get items i) bindings)))))

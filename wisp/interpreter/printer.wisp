@@ -176,7 +176,6 @@
         (let (at (reference-index v))
           (if (i32.lt_s at 0) name (named-type.label (list-get (global.get $types) at))))
         name))
-    ((cond-operand clause arg) (show-at clause depth))
     ((code node origin) (show-list-at (source-parts node origin) 0 "(" depth))
     ((sequence items) (show-list-at items 0 "(" depth))
     ((closure params body env home) "#<closure>")
@@ -228,9 +227,8 @@
         (let (pairs (binding-forms group 0 empty))
           (let (header (match origin
                 ((single-pair) (list-get pairs 0))
-                ((canonical) (sequence pairs))
-                ((malformed v) v)))
+                ((canonical) (sequence pairs))))
             (copy-list body 0 (list-push (list-push empty (symbol "let")) header)))))
       ((selection subject arms) (arm-forms arms 0 (list-push (list-push empty (symbol "match")) subject)))
-      ((invalid-code reason) (match origin
-        ((malformed v) (items-of v)) ((single-pair) empty) ((canonical) empty))))))
+      ((cond-choice clauses call) clauses)
+      ((invalid-code reason source) (items-of source)))))
