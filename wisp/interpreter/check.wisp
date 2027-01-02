@@ -96,26 +96,33 @@
 ; Add to `out` a warning for each call in v, at pos, that nests. `tail`: v is in tail position.
 (fn walk ((h hunt) (v value) (pos s32) (tail s32) (out (list string))) (list string)
   (let (items (items-of v))
-    (if (i32.eq (list-len items) 0) out
-      (walk-form h (binding-key (list-get items 0)) items (part-starts (hunt.src h) pos items) pos tail out))))
+    ; This pass sees source before expansion. Even a control keyword can
+    ; name a macro whose expansion discards its operands.
+    (if (if (i32.eq (list-len items) 0) 1
+          (named-in? (hunt.macros h) 0 (binding-key (list-get items 0)))) out
+      (let (starts (part-starts (hunt.src h) pos items))
+        (value-case v
+          ((control op xs)
+            (match op
+              ((op-if) (walk-each h xs starts 2 tail (walk-at h xs starts 1 out)))
+              ((op-begin) (walk-body h xs starts 1 tail out))
+              ((op-match) (walk-arms h xs starts 2 tail (walk-at h xs starts 1 out)))
+              ((op-let) (if (i32.ge_s (list-len xs) 2) (walk-let h xs starts tail out) out))
+              ; A lambda starts a tail context of its own.
+              ((op-lambda) (walk-body h xs starts 2 1 out))))
+          (else (walk-form h (binding-key (list-get items 0)) items starts pos tail out)))))))
 
 (fn walk-form ((h hunt) (head string) (items (list value)) (starts (list s32)) (pos s32) (tail s32) (out (list string))) (list string)
   (if (if (i32.eq (list-len items) 3) (string=? (symbol-name (list-get items 1)) ":") 0)
     (walk h (list-get items 0) (list-get starts 0) 0 out)
-  (if (i32.or (string=? head "quote") (named-in? (hunt.macros h) 0 head)) out
+  (if (string=? head "quote") out
   (if (string=? head "quasiquote") (walk-quoted-items h items starts 1 1 out)
-  (if (string=? head "if") (walk-each h items starts 2 tail (walk-at h items starts 1 out))
-  (if (i32.or (string=? head "begin") (i32.or (string=? head "and") (string=? head "or")))
+  (if (i32.or (string=? head "and") (string=? head "or"))
     (walk-body h items starts 1 tail out)
   (if (string=? head "cond") (walk-clauses h items starts 1 tail out)
-  (if (string=? head "match") (walk-arms h items starts 2 tail (walk-at h items starts 1 out))
-  (if (i32.and (string=? head "let") (i32.ge_s (list-len items) 2)) (walk-let h items starts tail out)
-  (if (i32.and (string=? head "lambda") (i32.ge_s (list-len items) 2))
-    ; its body starts a tail context of its own
-    (walk-body h items starts 2 1 out)
     (walk-each h items starts 0 0
       (if (if (string=? head (hunt.name h)) (i32.or (i32.eq tail 0) (hunt.typed? h)) 0)
-        (list-push out (nesting-call h pos tail)) out))))))))))))
+        (list-push out (nesting-call h pos tail)) out))))))))
 
 ; Item `index`, if there is one, outside tail position.
 (fn walk-at ((h hunt) (items (list value)) (starts (list s32)) (index s32) (out (list string))) (list string)

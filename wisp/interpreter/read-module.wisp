@@ -26,6 +26,11 @@
   (form-text (list u8))
   (form-integer s64 string)
   (form-float f64 string)
+  (form-if (list form))
+  (form-begin (list form))
+  (form-lambda (list form))
+  (form-let (list form))
+  (form-match (list form))
   (form-list (list form)))
 (record unreadable (line s32) (column s32) (message string))
 
@@ -82,6 +87,14 @@
     ((byte-value n) (form-integer (i64.extend_i32_u n) "u8"))
     ((single n) (form-float (f64.promote_f32 n) "f32"))
     ((double n) (form-float n "f64"))
+    ((control op items)
+      (let (xs (to-forms items 0 (list-new form)))
+        (match op
+          ((op-if) (form-if xs))
+          ((op-begin) (form-begin xs))
+          ((op-lambda) (form-lambda xs))
+          ((op-let) (form-let xs))
+          ((op-match) (form-match xs)))))
     ((sequence items) (form-list (to-forms items 0 (list-new form))))
     ; Reject any runtime-only value at the wire boundary.
     (else (form-name ""))))

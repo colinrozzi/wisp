@@ -90,6 +90,13 @@
           ((identifier name key home) (placed
             (if (string=? home " lexical") (lookup-local key env (i32.sub (list-len env) 1))
               (lookup-identifier name key home env)) env))
+          ((control op items)
+            (match op
+              ((op-if) (eval-if items env depth expected))
+              ((op-begin) (eval-body-expected items 1 env depth top (nil) expected))
+              ((op-lambda) (placed (eval-lambda items env) env))
+              ((op-let) (eval-let items env depth expected))
+              ((op-match) (eval-match items env depth expected))))
           ((sequence items)
             (if (i32.eq (list-len items) 0) expr
               (eval-form items env depth top expected)))
@@ -111,13 +118,9 @@
     (let (name (symbol-name (list-get items 0)))
       (if (string=? name "quote")
         (placed (if (i32.eq (list-len items) 2) (quote-value (list-get items 1)) (failure "quote expects one argument")) env)
-        (if (string=? name "if") (eval-if items env depth expected)
-          (if (string=? name "define") (placed (eval-define items env depth top) env)
-            (if (string=? name "lambda") (placed (eval-lambda items env) env)
-              (if (string=? name "let") (eval-let items env depth expected)
-                (if (string=? name "begin") (eval-body-expected items 1 env depth top (nil) expected)
-                  (if (logic-form? (list-get items 0) env) (eval-logic-form name items env depth expected)
-                    (eval-declaration-or-call name items env depth top expected)))))))))
+        (if (string=? name "define") (placed (eval-define items env depth top) env)
+          (if (logic-form? (list-get items 0) env) (eval-logic-form name items env depth expected)
+            (eval-declaration-or-call name items env depth top expected)))))
     (eval-call items env depth expected)))
 
 (fn eval-declaration-or-call ((name string) (items (list value)) (env (list binding)) (depth s32) (top s32) (expected string)) value
@@ -142,9 +145,8 @@
         (if (string=? name "fn") (placed (eval-fn items top) env)
           (if (string=? name "record") (placed (eval-record items top) env)
             (if (string=? name "variant") (placed (eval-variant items top) env)
-              (if (string=? name "match") (eval-match items env depth expected)
-                (if (string=? name "export") (placed (eval-export items env depth top) env)
-                  (eval-call items env depth expected)))))))))))))))
+              (if (string=? name "export") (placed (eval-export items env depth top) env)
+                (eval-call items env depth expected))))))))))))))
 
 (fn eval-if ((items (list value)) (env (list binding)) (depth s32) (expected string)) value
   (if (i32.ne (list-len items) 4) (placed (failure "if expects condition, then, else") env)
@@ -217,7 +219,7 @@
 ; multi-form body builds that begin, once, when the closure is made.
 (fn body-form ((items (list value)) (start s32)) value
   (if (i32.eq (list-len items) (i32.add start 1)) (list-get items start)
-    (sequence (copy-list items start (list-push (list-new value) (symbol "begin"))))))
+    (control (op-begin) (copy-list items start (list-push (list-new value) (symbol "begin"))))))
 
 (fn eval-lambda ((items (list value)) (env (list binding))) value
   (if (i32.lt_s (list-len items) 3) (failure "lambda expects parameters and a body")

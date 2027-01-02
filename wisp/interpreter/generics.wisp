@@ -103,7 +103,10 @@
   (if (sequence? expr)
     (let (name (form-head expr))
       (if (i32.or (string=? name "quote") (string=? name "quasiquote")) expr
-        (sequence (specialize-body-items (items-of expr) 0 name bindings (list-new value))))) expr))
+        (let (xs (specialize-body-items (items-of expr) 0 name bindings (list-new value)))
+          (value-case expr
+            ((control op original) (control op xs))
+            (else (sequence xs)))))) expr))
 (fn specialize-body-items ((items (list value)) (index s32) (name string) (bindings (list binding)) (out (list value))) (list value)
   (if (i32.ge_s index (list-len items)) out
     (let (item (list-get items index))

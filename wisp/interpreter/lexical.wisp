@@ -80,7 +80,21 @@
 
 (fn ir-expr ((v value) (env (list binding))) value
   (if (symbol? v) (ir-ref v env)
-    (if (sequence? v) (ir-list v (items-of v) (form-head v) env) v)))
+    (value-case v
+      ((sequence xs)
+        (let (head (form-head v))
+          (ir-control head (ir-list v xs head env))))
+      (else v))))
+
+; Ascriptions have priority over control syntax.
+(fn ir-control ((head string) (v value)) value
+  (let (xs (items-of v))
+    (if (if (i32.eq (list-len xs) 3) (string=? (symbol-name (list-get xs 1)) ":") 0) v
+      (if (string=? head "if") (control (op-if) xs)
+      (if (string=? head "begin") (control (op-begin) xs)
+      (if (string=? head "lambda") (control (op-lambda) xs)
+      (if (string=? head "let") (control (op-let) xs)
+      (if (string=? head "match") (control (op-match) xs) v))))))))
 
 (fn ir-list ((v value) (xs (list value)) (head string) (env (list binding))) value
   (if (string=? head "quasiquote") (ir-template v env 0)

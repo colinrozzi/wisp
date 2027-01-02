@@ -11,9 +11,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Control {
+    If,
+    Begin,
+    Lambda,
+    Let,
+    Match,
+}
+
 /// A frontend node. Module bodies carry resolved slots. Granite runtime
 /// declarations and quoted data keep their source names.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Form {
     Sym(String),
     Local {
@@ -39,6 +48,7 @@ pub(crate) enum Form {
     Str(String),
     /// A string whose bytes aren't UTF-8, as "\xff".
     Bytes(Vec<u8>),
+    Control(Control, Vec<Form>),
     List(Vec<Form>),
 }
 
@@ -225,6 +235,11 @@ fn form(value: PackValue) -> Result<Form> {
             value,
             ty: number_type(&ty)?,
         },
+        ("form-if", Some(items), None) => Form::Control(Control::If, forms(items)?),
+        ("form-begin", Some(items), None) => Form::Control(Control::Begin, forms(items)?),
+        ("form-lambda", Some(items), None) => Form::Control(Control::Lambda, forms(items)?),
+        ("form-let", Some(items), None) => Form::Control(Control::Let, forms(items)?),
+        ("form-match", Some(items), None) => Form::Control(Control::Match, forms(items)?),
         ("form-list", Some(items), None) => Form::List(forms(items)?),
         (case, ..) => bail!("unexpected form {case}"),
     })
@@ -279,4 +294,50 @@ fn read_error(value: PackValue, text: &str, file: &str) -> Result<String> {
         ));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linked_control_nodes_preserve_data_and_scopes() {
+        use Control::*;
+        use Form::{Control as Node, List, Local};
+        let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../interpreter/runtime.wisp");
+        let mut reader = frontend(&runtime).unwrap();
+        let forms = reader
+            .expand(
+                Path::new("nodes.wisp"),
+                r#"
+          (module nodes
+            (define (f x) (let (x x) (begin (if x (match x (_ x)) '(if x)))))
+            (define g (lambda (x) (let ((x x)) (begin (if x (match x (_ x)) '(if x))))))
+            (define q (quasiquote (if (unquote (if true 1 2))))))
+        "#,
+                vec![],
+            )
+            .unwrap();
+        let List(module) = &forms[0] else { panic!() };
+        let rhs = |i: usize| match &module[i] {
+            List(xs) => &xs[2],
+            _ => panic!(),
+        };
+        assert_eq!(rhs(2), rhs(3));
+        let Node(Lambda, f) = rhs(2) else { panic!() };
+        let Node(Let, l) = &f[2] else { panic!() };
+        let List(bindings) = &l[1] else { panic!() };
+        let List(pair) = &bindings[0] else { panic!() };
+        assert!(matches!(&pair[..], [Local {key:a,..}, Local {key:b,..}] if a != b));
+        let Node(Begin, body) = &l[2] else { panic!() };
+        let Node(If, branch) = &body[1] else { panic!() };
+        assert_eq!(branch[1], pair[0]);
+        assert!(matches!(branch[2], Node(Match, _)));
+        let List(quoted) = &branch[3] else { panic!() };
+        assert!(matches!(quoted[1], List(_)));
+        let List(template) = rhs(4) else { panic!() };
+        let List(data) = &template[1] else { panic!() };
+        let List(comma) = &data[1] else { panic!() };
+        assert!(matches!(comma[1], Node(If, _)));
+    }
 }
