@@ -3,9 +3,9 @@
 # (theater-repl/src/granite_crypto.rs). granite-crypto.wasm beside this file is the release's
 # granite_crypto.wasm. build.rs refuses a file whose sha256 differs; CI rebuilds the tag with
 # nix and compares (anyone can: nix build github:colinrozzi/granite-crypto/<tag>).
-tag = "v0.2.0"
-commit = "134b41024b9bca2b02f5940c2296c74f8df7e10c"
-sha256 = "41164a09e3c6c1856a8705ea2973603a454039ae869d26892e7a715784cbb049"
+tag = "v0.2.1"
+commit = "36c02e2c3e8a0acfc48902ac0940f0dc1929b6bd"
+sha256 = "9296988a8624edcd0969598931a453855c80c1e3980a056856939b94aff2e9f4"
 
 # The crate versions granite-crypto locks at that tag. tests/granite_crypto.rs checks that
 # theater-repl's Cargo.lock has the same wherever it locks one too, so the key handler (which
