@@ -2,6 +2,8 @@
 ; nominal type ID; constructors/accessors preserve it across calls. Only syntax
 ; uses integer-literal; evaluation/quotation resolves it to an actual integer.
 (include "limits.wisp")
+; Control nodes retain the original head for locations and diagnostics.
+(variant control-op (op-if) (op-begin) (op-lambda) (op-let) (op-match))
 (variant value
   (integer s32)
   (byte-value s32)
@@ -21,6 +23,7 @@
   ; means what it means in (the macro's; "" for none)
   (identifier string string string)
   (sequence (list value))
+  (control control-op (list value))
   (closure (list value) value (list binding) string)
   (builtin string)
   (failure string)
@@ -68,6 +71,7 @@
         ((symbol ignored-name) fallback)
         ((identifier ignored-name ignored-key ignored-name-home) fallback)
         ((sequence ignored-items) fallback)
+        ((control ignored-op ignored-items) fallback)
         ((closure ignored-params ignored-body ignored-env ignored-home) fallback)
         ((builtin ignored-builtin) fallback)
         ((failure ignored-message) fallback)
@@ -94,7 +98,7 @@
   (value-case v ((symbol name) name) ((identifier name key home) name) (else "")))
 
 (fn items-of ((v value)) (list value)
-  (value-case v ((sequence items) items) (else (list-new value))))
+  (value-case v ((sequence items) items) ((control op items) items) (else (list-new value))))
 
 ; Packed bytes (the `bytes` variant): its length, byte i, and its items as the
 ; (list u8) of byte-values a typed-list would hold, for code that walks one. An item takes
@@ -132,7 +136,7 @@
   (value-case v ((symbol name) 1) ((identifier name key home) 1) (else 0)))
 
 (fn sequence? ((v value)) s32
-  (value-case v ((sequence items) 1) (else 0)))
+  (value-case v ((sequence items) 1) ((control op items) 1) (else 0)))
 
 ; Syntax-rules identifiers retain a private binding key until quotation/evaluation.
 (fn binding-key ((v value)) string

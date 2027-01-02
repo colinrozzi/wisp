@@ -14,6 +14,7 @@
     (if (symbol? expr) (argument-value-type (peek-value expr env))
       (value-case expr
         ((integer-literal n) (nil))
+        ((control op items) (peek-form-type items env (i32.add depth 1)))
         ((sequence items) (peek-form-type items env (i32.add depth 1)))
         (else (argument-value-type expr))))))
 

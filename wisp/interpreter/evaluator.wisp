@@ -90,6 +90,13 @@
           ((identifier name key home) (placed
             (if (string=? home " lexical") (lookup-local key env (i32.sub (list-len env) 1))
               (lookup-identifier name key home env)) env))
+          ((control op items)
+            (match op
+              ((op-if) (eval-if items env depth expected))
+              ((op-begin) (eval-body-expected items 1 env depth top (nil) expected))
+              ((op-lambda) (placed (eval-lambda items env) env))
+              ((op-let) (eval-let items env depth expected))
+              ((op-match) (eval-match items env depth expected))))
           ((sequence items)
             (if (i32.eq (list-len items) 0) expr
               (eval-form items env depth top expected)))

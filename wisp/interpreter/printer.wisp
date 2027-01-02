@@ -176,6 +176,7 @@
         (let (at (reference-index v))
           (if (i32.lt_s at 0) name (named-type.label (list-get (global.get $types) at))))
         name))
+    ((control op items) (show-list-at items 0 "(" depth))
     ((sequence items) (show-list-at items 0 "(" depth))
     ((closure params body env home) "#<closure>")
     ((typed-function params result body at) "#<function>")

@@ -23,7 +23,7 @@
 //! first use, so constructors, accessors, type checks and `match` are the runtime's.
 
 use crate::contract;
-use crate::read::{Form, NumberType, check_builtin, read_forms};
+use crate::read::{Control, Form, NumberType, check_builtin, read_forms};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -210,9 +210,9 @@ impl WispModule {
     /// below); anything else counts as stateful (lux, ivo). A false positive refuses a bundle
     /// by name; a false negative would run two copies of its state silently.
     pub fn stateful(&self) -> bool {
-        self.defines.iter().any(|(_, v)| {
-            items(v).and_then(|f| f.first()).and_then(sym) != Some("lambda") && !pure(v)
-        })
+        self.defines
+            .iter()
+            .any(|(_, v)| !matches!(v, Form::Control(Control::Lambda, _)) && !pure(v))
     }
 
     /// Whether the interpreted code that requires this module, compiled, can be given
@@ -240,9 +240,7 @@ impl WispModule {
             let why = match (accessor_of, define) {
                 (Some(r), _) if provided(r) => continue,
                 (Some(r), _) => format!("it provides {p} without its record: provide {r}"),
-                (None, Some(v))
-                    if items(v).and_then(|v| v.first()).and_then(sym) == Some("lambda") =>
-                {
+                (None, Some(Form::Control(Control::Lambda, _))) => {
                     format!(
                         "every function it provides needs a contract (contract-out): {p} has none"
                     )
@@ -314,17 +312,19 @@ fn pure(e: &Form) -> bool {
         | Form::Private { .. }
         | Form::Local { .. }
         | Form::Sym(..) => true,
+        Form::Control(Control::If | Control::Begin, v) => v[1..].iter().all(pure),
+        Form::Control(Control::Let, v) => {
+            let bindings = v.get(1).and_then(let_bindings);
+            bindings.is_some_and(|b| b.iter().filter_map(|b| b.get(1)).all(pure))
+                && v[2..].iter().all(pure)
+        }
+        Form::Control(Control::Lambda | Control::Match, _) => false,
         Form::List(v) => match v.first().and_then(sym) {
             Some("quote") => true,
-            Some("if" | "begin" | "and" | "or" | "cond") => v[1..].iter().all(|x| match x {
+            Some("and" | "or" | "cond") => v[1..].iter().all(|x| match x {
                 Form::List(c) if sym(&v[0]) == Some("cond") => c.iter().all(pure),
                 x => pure(x),
             }),
-            Some("let") => {
-                let bindings = v.get(1).and_then(let_bindings);
-                bindings.is_some_and(|b| b.iter().filter_map(|b| b.get(1)).all(pure))
-                    && v[2..].iter().all(pure)
-            }
             Some(h) if PURE_BUILTINS.contains(&h) => v[1..].iter().all(pure),
             _ => false,
         },
@@ -341,7 +341,7 @@ fn sym(e: &Form) -> Option<&str> {
 
 fn items(e: &Form) -> Option<&[Form]> {
     match e {
-        Form::List(v) => Some(v),
+        Form::Control(_, v) | Form::List(v) => Some(v),
         _ => None,
     }
 }
@@ -921,7 +921,9 @@ fn shown(e: &Form) -> String {
         Form::Float { value, .. } => format!("{value:?}"),
         Form::Str(s) => granite_string(s),
         Form::Bytes(b) => granite_string(&String::from_utf8_lossy(b)),
-        Form::List(v) => format!("({})", v.iter().map(shown).collect::<Vec<_>>().join(" ")),
+        Form::Control(_, v) | Form::List(v) => {
+            format!("({})", v.iter().map(shown).collect::<Vec<_>>().join(" "))
+        }
     }
 }
 
@@ -1273,7 +1275,7 @@ impl Emitter {
             Form::Int { value, .. } => format!("(integer {value})"),
             Form::Str(s) => format!("(text {})", granite_string(s)),
             Form::Bytes(b) => format!("(text {})", granite_bytes(b)),
-            Form::List(v) => {
+            Form::Control(_, v) | Form::List(v) => {
                 let parts: Result<Vec<_>, _> = v.iter().map(Self::quote).collect();
                 format!("(sequence {})", Self::list_of(&parts?))
             }
@@ -1297,6 +1299,7 @@ impl Emitter {
             Form::Sym(s) | Form::Private { key: s, .. } => self.global_value(s, None),
             Form::Home { name, module } => self.global_value(name, Some(module)),
             Form::List(v) if v.is_empty() => Err("() can't be evaluated".into()),
+            Form::Control(op, v) => self.control(*op, v, locals),
             Form::List(v) => self.form(v, locals),
             other => Err(format!("{other:?} isn't in the compiled subset")),
         }
@@ -1451,13 +1454,9 @@ impl Emitter {
         ))
     }
 
-    fn special(&mut self, h: &str, v: &[Form], locals: &[Local]) -> Result<String, String> {
-        match h {
-            "quote" => match v {
-                [_, q] => Self::quote(q),
-                _ => Err("quote takes one form".into()),
-            },
-            "if" => {
+    fn control(&mut self, op: Control, v: &[Form], locals: &[Local]) -> Result<String, String> {
+        match op {
+            Control::If => {
                 if v.len() != 4 {
                     return Ok("(failure \"if expects condition, then, else\")".into());
                 }
@@ -1469,8 +1468,8 @@ impl Emitter {
                     "(let ({c} {ce}) (if (failed? {c}) {c} (if (truthy? {c}) {t} {f})))"
                 ))
             }
-            "begin" => self.body(&v[1..], locals),
-            "let" => {
+            Control::Begin => self.body(&v[1..], locals),
+            Control::Let => {
                 let bindings = v
                     .get(1)
                     .and_then(let_bindings)
@@ -1499,6 +1498,22 @@ impl Emitter {
                     format!("(let ({n} {ve}) (if (failed? {n}) {n} {body}))")
                 }))
             }
+            Control::Lambda => self.lambda(v, locals),
+            Control::Match => self.matching(v, locals),
+        }
+    }
+
+    fn special(&mut self, h: &str, v: &[Form], locals: &[Local]) -> Result<String, String> {
+        match h {
+            "quote" => match v {
+                [_, q] => Self::quote(q),
+                _ => Err("quote takes one form".into()),
+            },
+            "if" => self.control(Control::If, v, locals),
+            "begin" => self.control(Control::Begin, v, locals),
+            "lambda" => self.control(Control::Lambda, v, locals),
+            "let" => self.control(Control::Let, v, locals),
+            "match" => self.control(Control::Match, v, locals),
             "and" | "or" => {
                 if v.len() == 1 {
                     return Ok(format!("(boolean {})", if h == "and" { 1 } else { 0 }));
@@ -1506,7 +1521,6 @@ impl Emitter {
                 self.and_or(h == "and", &v[1..], locals)
             }
             "cond" => self.cond(&v[1..], locals),
-            "lambda" => self.lambda(v, locals),
             "define" => Err("define is only supported at top level".into()),
             "ok" | "err" => {
                 // (ok e) / (err e): the payload's type inferred, the other side (tuple), as
@@ -1552,7 +1566,6 @@ impl Emitter {
                 }
                 Ok(out)
             }
-            "match" => self.matching(v, locals),
             _ => unreachable!(),
         }
     }
@@ -1658,7 +1671,9 @@ impl Emitter {
                     out.push(local.clone());
                 }
             }
-            Form::List(xs) => xs.iter().for_each(|x| Self::captures(x, locals, out)),
+            Form::Control(_, xs) | Form::List(xs) => {
+                xs.iter().for_each(|x| Self::captures(x, locals, out))
+            }
             _ => {}
         }
     }
@@ -1757,7 +1772,10 @@ pub(crate) fn emit_wisp_shared(
         let mut g = BTreeMap::new();
         for (name, value) in &m.defines {
             let granite = format!("w--{}--{}", mangle(&m.name), mangle(name));
-            let lambda = items(value).filter(|v| v.first().and_then(sym) == Some("lambda"));
+            let lambda = match value {
+                Form::Control(Control::Lambda, xs) => Some(xs),
+                _ => None,
+            };
             match lambda.and_then(|v| v.get(1)).and_then(items) {
                 Some(params) => {
                     let arity = params.len();
@@ -2173,8 +2191,16 @@ mod tests {
             error.contains("a.wisp ->") && error.contains("b.wisp ->") && error.ends_with("a.wisp"),
             "{error}"
         );
-        std::fs::write(&b, "(module b (provide g) (define (g) 42))").unwrap();
+        std::fs::write(
+            &b,
+            "(module b (provide g) (define (g) 42)
+            (define x (let (a 1) (begin a (if true a 0)))))",
+        )
+        .unwrap();
         let modules = load_modules(&a, &[], &runtime).unwrap();
+        assert!(modules.iter().all(|m| !m.stateful()));
+        std::fs::write(&b, "(module b (define x (if true 0 (hash-map))))").unwrap();
+        assert!(load_modules(&b, &[], &runtime).unwrap()[0].stateful());
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(modules.len(), 2);
         let source = emit_wisp_shared(&modules, &runtime, &[]).unwrap();
