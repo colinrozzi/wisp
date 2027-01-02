@@ -26,6 +26,7 @@
   (form-text (list u8))
   (form-integer s64 string)
   (form-float f64 string)
+  (form-cond-operand form form)
   (form-invalid string)
   (form-if (list form))
   (form-begin (list form))
@@ -88,6 +89,7 @@
     ((byte-value n) (form-integer (i64.extend_i32_u n) "u8"))
     ((single n) (form-float (f64.promote_f32 n) "f32"))
     ((double n) (form-float n "f64"))
+    ((cond-operand clause arg) (form-cond-operand (to-form clause) (to-form arg)))
     ((code node)
       (match node
         ((branch test yes no) (form-if (list-push (list-push (list-push (list-new form)

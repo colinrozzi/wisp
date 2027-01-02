@@ -85,6 +85,10 @@ pub(crate) enum Form {
     Str(String),
     /// A string whose bytes aren't UTF-8, as "\xff".
     Bytes(Vec<u8>),
+    CondOperand {
+        clause: Box<Form>,
+        argument: Box<Form>,
+    },
     Control(Control),
     List(Vec<Form>),
 }
@@ -271,6 +275,10 @@ fn form(value: PackValue) -> Result<Form> {
         ("form-float", Some(PackValue::F64(value)), Some(PackValue::String(ty))) => Form::Float {
             value,
             ty: number_type(&ty)?,
+        },
+        ("form-cond-operand", Some(clause), Some(argument)) => Form::CondOperand {
+            clause: Box::new(form(clause)?),
+            argument: Box::new(form(argument)?),
         },
         ("form-invalid", Some(PackValue::String(message)), None) => {
             Form::Control(Control::Invalid(message))

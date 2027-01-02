@@ -1125,6 +1125,18 @@ fn private_and_imported_macros_expand_in_their_definition_modules() {
         other => panic!("{other:?}"),
     }
     for (source, expected) in [
+        (
+            "(module bad (define (f v) (let (v2) v2)))",
+            "invalid let binding",
+        ),
+        (
+            "(module bad (define (f v) (+ v (let ((x 1) (x 2)) x))))",
+            "duplicate let binding",
+        ),
+        (
+            "(module bad (define broken (+ 1 (let (x) 1))))",
+            "invalid let binding",
+        ),
         ("(module bad (define (f x x) x))", "duplicate parameter"),
         (
             "(module bad (provide (contract-out (f (-> s32) extra))) (define (f) 1))",
@@ -1580,6 +1592,12 @@ fn unsigned_fields_and_plain_lists_cross_the_boundary() {
 fn nested_patterns_match_compiled() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let cases = [
+        ("((lambda (match) (cond (match 1) (else 2))) true)", "1"),
+        ("((lambda (if) (cond (if) (else 2))) 7)", "7"),
+        ("((lambda (begin) (cond (begin 7))) true)", "7"),
+        ("((lambda (let) (cond (let 7))) true)", "7"),
+        ("((lambda (lambda) (cond (lambda 7))) true)", "7"),
+        ("(let (cond (lambda (x) x)) (cond (if true 3 4)))", "3"),
         // Lower malformed control syntax to delayed errors. The inactive
         // branch must neither execute nor force a compiler diagnostic.
         ("(if true 42 (let (x) 1))", "42"),

@@ -90,6 +90,7 @@
           ((identifier name key home) (placed
             (if (string=? home " lexical") (lookup-local key env (i32.sub (list-len env) 1))
               (lookup-identifier name key home env)) env))
+          ((cond-operand clause arg) (eval-expected arg env depth top expected))
           ((code node) (eval-code node env depth top expected))
           ((sequence items)
             (if (i32.eq (list-len items) 0) expr
@@ -189,7 +190,7 @@
 ; test's value; when no clause matches the result is nil.
 (fn eval-cond ((items (list value)) (index s32) (env (list binding)) (depth s32) (expected string)) value
   (if (i32.ge_s index (list-len items)) (nil)
-    (let (clause (list-get items index))
+    (let (clause (clause-view (list-get items index)))
       (let (parts (items-of clause))
         (if (i32.or (i32.eq (sequence? clause) 0) (i32.eq (list-len parts) 0))
           (placed (failure "cond expects clauses like (test body ...)") env)

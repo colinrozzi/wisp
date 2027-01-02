@@ -312,6 +312,7 @@ fn pure(e: &Form) -> bool {
         | Form::Private { .. }
         | Form::Local { .. }
         | Form::Sym(..) => true,
+        Form::CondOperand { .. } => false,
         Form::Control(Control::If { test, yes, no }) => pure(test) && pure(yes) && pure(no),
         Form::Control(Control::Begin(body)) => body.iter().all(pure),
         Form::Control(Control::Let { bindings, body }) => {
@@ -921,6 +922,7 @@ fn shown(e: &Form) -> String {
         Form::Float { value, .. } => format!("{value:?}"),
         Form::Str(s) => granite_string(s),
         Form::Bytes(b) => granite_string(&String::from_utf8_lossy(b)),
+        Form::CondOperand { clause, .. } => shown(clause),
         Form::Control(node) => {
             let (name, parts) = node.parts();
             format!(
@@ -1150,6 +1152,8 @@ fn check_type(t: &Form) -> Result<(), String> {
 }
 
 struct Emitter {
+    conditional: bool,
+    definition: String,
     /// per module name: its top-level names
     globals: BTreeMap<String, BTreeMap<String, Global>>,
     /// per module name: the names visible from the modules it requires, as it imports them
@@ -1308,6 +1312,7 @@ impl Emitter {
             Form::Sym(s) | Form::Private { key: s, .. } => self.global_value(s, None),
             Form::Home { name, module } => self.global_value(name, Some(module)),
             Form::List(v) if v.is_empty() => Err("() can't be evaluated".into()),
+            Form::CondOperand { argument, .. } => self.expr(argument, locals),
             Form::Control(node) => self.control(node, locals),
             Form::List(v) => self.form(v, locals),
             other => Err(format!("{other:?} isn't in the compiled subset")),
@@ -1463,14 +1468,30 @@ impl Emitter {
         ))
     }
 
+    // Conditional operands can remain dormant. Always surface their
+    // diagnostics, but let evaluation decide whether to deliver a failure.
+    fn conditional<T>(
+        &mut self,
+        emit: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let outer = std::mem::replace(&mut self.conditional, true);
+        let result = emit(self);
+        self.conditional = outer;
+        result
+    }
+
     fn control(&mut self, node: &Control, locals: &[Local]) -> Result<String, String> {
         match node {
-            Control::Invalid(reason) => Ok(format!("(failure {})", granite_string(reason))),
+            Control::Invalid(reason) if !self.conditional => Err(reason.clone()),
+            Control::Invalid(reason) => {
+                eprintln!("warning: {}.{}: {reason}", self.module, self.definition);
+                Ok(format!("(failure {})", granite_string(reason)))
+            }
             Control::If { test, yes, no } => {
                 let c = self.fresh("cond");
                 let ce = self.expr(test, locals)?;
-                let t = self.expr(yes, locals)?;
-                let f = self.expr(no, locals)?;
+                let t = self.conditional(|em| em.expr(yes, locals))?;
+                let f = self.conditional(|em| em.expr(no, locals))?;
                 Ok(format!(
                     "(let ({c} {ce}) (if (failed? {c}) {c} (if (truthy? {c}) {t} {f})))"
                 ))
@@ -1602,7 +1623,7 @@ impl Emitter {
                     expr: format!("(list-get {fields} {i})"),
                 });
             }
-            let b = self.expr(body, &inner)?;
+            let b = self.conditional(|em| em.expr(body, &inner))?;
             chosen = format!(
                 "(if (pattern-matches? (list-get {patterns} {at}) {m})\n  (let ({fields} (pattern-values (list-get {patterns} {at}) {m})) {b})\n  {chosen})"
             );
@@ -1623,7 +1644,7 @@ impl Emitter {
         }
         let n = self.fresh("logic");
         let fe = self.expr(first, locals)?;
-        let more = self.and_or(conj, rest, locals)?;
+        let more = self.conditional(|em| em.and_or(conj, rest, locals))?;
         let (on_true, on_false) = if conj {
             (more, n.clone())
         } else {
@@ -1637,6 +1658,10 @@ impl Emitter {
     fn cond(&mut self, clauses: &[Form], locals: &[Local]) -> Result<String, String> {
         let Some((clause, rest)) = clauses.split_first() else {
             return Ok("(nil)".into());
+        };
+        let clause = match clause {
+            Form::CondOperand { clause, .. } => clause.as_ref(),
+            other => other,
         };
         let parts = items(clause)
             .filter(|p| !p.is_empty())
@@ -1652,9 +1677,9 @@ impl Emitter {
         let then = if parts.len() == 1 {
             n.clone()
         } else {
-            self.body(&parts[1..], locals)?
+            self.conditional(|em| em.body(&parts[1..], locals))?
         };
-        let otherwise = self.cond(rest, locals)?;
+        let otherwise = self.conditional(|em| em.cond(rest, locals))?;
         Ok(format!(
             "(let ({n} {te}) (if (failed? {n}) {n} (if (truthy? {n}) {then} {otherwise})))"
         ))
@@ -1668,6 +1693,10 @@ impl Emitter {
                 if let Some(local) = locals.iter().find(|l| &l.name == key) {
                     out.push(local.clone());
                 }
+            }
+            Form::CondOperand { clause, argument } => {
+                Self::captures(clause, locals, out);
+                Self::captures(argument, locals, out);
             }
             Form::Control(node) => node
                 .parts()
@@ -1754,6 +1783,8 @@ pub(crate) fn emit_wisp_shared(
     }
     let entry = &entry_module.path;
     let mut em = Emitter {
+        conditional: false,
+        definition: String::new(),
         globals: BTreeMap::new(),
         imports: BTreeMap::new(),
         lifted: vec![],
@@ -1945,6 +1976,7 @@ pub(crate) fn emit_wisp_shared(
     for m in modules {
         em.module = m.name.clone();
         for (name, value) in &m.defines {
+            em.definition = name.clone();
             let g = em.globals[&m.name][name].clone();
             match g {
                 Global::Fn { granite, .. } => {

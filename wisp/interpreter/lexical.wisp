@@ -124,6 +124,19 @@
           0 env env (list-new value)))
       (else (invalid-code "let expects (name value) or ((name value) ...); there is no named let, so define a function that calls itself")))))
 
+; A local cond is always a call. For a late-bound cond, preserve both
+; readings only where the clause head changes how its children are scoped.
+(fn ir-cond-operand ((v value) (env (list binding))) value
+  (let (arg (ir-expr v env))
+    (let (head (form-head v))
+      (if (i32.or (value-case arg ((code node) 1) (else 0))
+            (i32.or (string=? head "quote") (i32.or (string=? head "quasiquote") (string=? head "cond"))))
+        (cond-operand (ir-exprs (items-of v) 0 env (list-new value)) arg)
+        arg))))
+(fn ir-cond ((xs (list value)) (i s32) (env (list binding)) (out (list value))) value
+  (if (i32.ge_s i (list-len xs)) (sequence out)
+    (ir-cond xs (i32.add i 1) env (list-push out (ir-cond-operand (list-get xs i) env)))))
+
 ; An invalid node reports its diagnostic only if evaluation reaches it.
 (fn ir-list ((v value) (xs (list value)) (head string) (env (list binding))) value
   (let (n (list-len xs))
@@ -131,6 +144,9 @@
     (if (string=? head "quote") v
     (if (if (i32.eq n 3) (string=? (symbol-name (list-get xs 1)) ":") 0)
       (ir-exprs xs 0 env (list-new value))
+    (if (if (string=? head "cond")
+          (i32.lt_s (binding-index env (i32.sub (list-len env) 1) (binding-key (list-get xs 0))) 0) 0)
+      (ir-cond xs 1 env (list-push (list-new value) (list-get xs 0)))
     (if (string=? head "if")
       (code (if (i32.eq n 4)
         (branch (ir-expr (list-get xs 1) env) (ir-expr (list-get xs 2) env) (ir-expr (list-get xs 3) env))
@@ -141,7 +157,7 @@
     (if (string=? head "match")
       (code (if (i32.lt_s n 3) (invalid-code "match expects a value and arms")
         (ir-arms xs 2 env (ir-expr (list-get xs 1) env) (list-new value))))
-      (ir-exprs xs 0 env (list-new value))))))))))))
+      (ir-exprs xs 0 env (list-new value)))))))))))))
 
 ; Preserve templates verbatim except for executable expressions at active commas.
 (fn ir-template ((v value) (env (list binding)) (level s32)) value

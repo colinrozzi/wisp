@@ -3110,6 +3110,13 @@ fn live_module_edit_uses_target_macros_and_protects_live_bindings() {
 }
 
 #[test]
+fn cond_changes_from_clause_to_call_without_reloading_the_caller() {
+    let mut s = session();
+    eval(&mut s, "(define (f if) (cond (if true 7 8))) (f true)", "8");
+    eval(&mut s, "(define (cond x) x) (f true)", "7");
+}
+
+#[test]
 fn lexical_resolution_preserves_data_and_late_bound_calls() {
     let mut s = session();
     eval(

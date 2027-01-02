@@ -83,6 +83,7 @@
 ; Does `name` appear anywhere in v? Cheap, so it decides which pairs are worth a walk.
 (fn mentions? ((v value) (name string)) s32
   (value-case v
+    ((cond-operand clause arg) (mentions? clause name))
     ((code node) (any-mentions? (source-parts node) 0 name))
     ((sequence xs) (any-mentions? xs 0 name))
     (else (string=? (symbol-name v) name))))
@@ -146,7 +147,7 @@
 (fn walk-clauses ((h hunt) (items (list value)) (starts (list s32)) (index s32) (tail s32) (out (list string))) (list string)
   (if (i32.ge_s index (list-len items)) out
     (walk-clauses h items starts (i32.add index 1) tail
-      (let (clause (items-of (list-get items index)))
+      (let (clause (items-of (clause-view (list-get items index))))
         (if (i32.eq (list-len clause) 0) out
           (let (parts (part-starts (hunt.src h) (list-get starts index) clause))
             (walk-body h clause parts 1 tail (walk-at h clause parts 0 out))))))))

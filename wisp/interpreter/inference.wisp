@@ -14,6 +14,7 @@
     (if (symbol? expr) (argument-value-type (peek-value expr env))
       (value-case expr
         ((integer-literal n) (nil))
+        ((cond-operand clause arg) (peek-type arg env depth))
         ((code node)
           (match node
             ((block body) (if (list-len body)

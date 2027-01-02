@@ -37,6 +37,8 @@
   (identifier string string string)
   (sequence (list value))
   (code executable)
+  ; An ambiguous cond operand has a clause reading and a call argument reading.
+  (cond-operand value value)
   (closure (list value) function-body (list binding) string)
   (builtin string)
   (failure string)
@@ -85,6 +87,7 @@
         ((identifier ignored-name ignored-key ignored-name-home) fallback)
         ((sequence ignored-items) fallback)
         ((code ignored-node) fallback)
+        ((cond-operand ignored-clause ignored-arg) fallback)
         ((closure ignored-params ignored-body ignored-env ignored-home) fallback)
         ((builtin ignored-builtin) fallback)
         ((failure ignored-message) fallback)
@@ -112,6 +115,9 @@
 
 (fn symbol-name ((v value)) string
   (value-case v ((symbol name) name) ((identifier name key home) name) (else "")))
+
+(fn clause-view ((v value)) value
+  (value-case v ((cond-operand clause arg) clause) (else v)))
 
 (fn items-of ((v value)) (list value)
   (value-case v ((sequence items) items) (else (list-new value))))

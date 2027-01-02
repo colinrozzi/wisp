@@ -101,6 +101,9 @@
 ; Replace type positions only; lexical variables and quoted data keep their names.
 (fn specialize-body ((expr value) (bindings (list binding))) value
   (value-case expr
+    ((cond-operand clause arg)
+      (cond-operand (sequence (specialize-forms (items-of clause) 0 bindings (list-new value)))
+        (specialize-body arg bindings)))
     ((code node)
       (code (match node
         ((branch test yes no)
