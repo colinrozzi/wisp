@@ -190,7 +190,7 @@
           (if (i32.or (string=? name "") (case-present? cases name (i32.sub index 1)))
             (failure "invalid or duplicate variant case")
             (if (validate-case-types parts 1 self) (validate-cases cases (i32.add index 1) self)
-              (failure "unsupported variant payload type"))))))))
+              (failure (type-diagnostic (sequence parts) "unsupported variant payload type")))))))))
 
 (fn apply-constructor ((name string) (id s32) (case-name string) (types (list value)) (args (list value))) value
   (let (checked (check-arguments types args 0))

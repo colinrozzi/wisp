@@ -83,7 +83,9 @@ when several providers have records with the same name. Private record
 names from other modules are unavailable. A bare spelling is accepted
 when it identifies a single visible record. A direct constructor alias
 such as `(define point pt)` can be used as a type. The compiler follows
-these direct aliases in source order without evaluating initializers.
+these direct aliases in source order without evaluating initializers. An
+exported alias preserves the original record identity across subsequent
+imports. A field can use the alias only after its definition.
 
 Each expansion of a macro that introduces a record gets a private
 constructor and accessors. Patterns and errors retain the source spelling.
@@ -106,9 +108,16 @@ expander still generates fresh lexical keys on every invocation.
 
 Reload reuses a runtime type ID only if the schema also agrees. Renaming
 or reordering the generated public bindings changes the declaration site.
-Without caller-named declarations the expansion has no stable anchor, so
-private records in that case remain local to one expansion. Supply a
-record name explicitly if it must survive reload in that situation.
+Repeating an invocation with the same declaration names at the prompt
+is a duplicate declaration, like repeating an ordinary record declaration.
+
+When a module macro exports no named definitions, the site uses its caller
+identifiers instead. For example, inserting `(install other)` leaves the
+record stored by `(install reg)` alone. Uses with identical identifiers
+are numbered within that group, starting over for each module load.
+Reordering otherwise indistinguishable uses can therefore change which
+value belongs to which site. Use distinct registry or binding names when
+those values must survive reordering.
 
 The interpreter resolves contract types at the end of the module body so
 `provide` can precede a type declaration. The compiler links schemas in

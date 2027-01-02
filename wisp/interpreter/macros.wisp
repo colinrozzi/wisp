@@ -168,7 +168,7 @@
                             (expand-macro-items items 0 (i32.add depth 1) (if top (string=? name "begin") 0) made (list-new value)))
                           (else form)))
                       (let (expanded (expand-transformer definition form))
-                        (if (failed? expanded) expanded (expand-macro-form (if top (expansion-sites definition expanded) expanded) (i32.add depth 1) top 1))))))))))))))
+                        (if (failed? expanded) expanded (expand-macro-form (if top (expansion-sites definition form expanded) expanded) (i32.add depth 1) top 1))))))))))))))
 ; Top-level forms that aren't expanded as a whole: a module expands its own body, with its
 ; own macros, and provide and require name things, macros among them, rather than use them.
 (fn unexpanded? ((name string)) s32

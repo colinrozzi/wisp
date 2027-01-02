@@ -114,13 +114,21 @@
           (begin
             (switch-module (symbol-name (list-get items 1)))
             (forget-contracts (symbol-name (list-get items 1)))
-            (let (body (eval-program (declaration-tail items) (i32.add depth 1) 1 ""))
+            (let (body (eval-module-body (declaration-tail items) (i32.add depth 1)))
               (let (result (if (failed? body) body
                              (begin (provide-accessors (global.get $current-exports) 0) (module-problem (symbol-name (list-get items 1))))))
                 (begin
                   (switch-module previous)
                   (if (failed? result) result (nil))))))))
         (failure "module expects a symbol name")))))
+
+; A nested require must not consume or reset the importer's sites.
+(fn eval-module-body ((forms (list value)) (depth s32)) value
+  (let (saved (global.get $site-counts))
+    (begin
+      (global.set $site-counts (list-new binding))
+      (let (result (eval-program forms depth 1 ""))
+        (begin (global.set $site-counts saved) result)))))
 
 ; Evaluate the top-level forms of an input, a file or a module body in order, giving the
 ; last one's value. Their macro declarations are collected first, so a form can use a macro

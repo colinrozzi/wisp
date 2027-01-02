@@ -38,6 +38,8 @@ pub(crate) struct WispModule {
     exported_records: BTreeMap<String, (usize, usize)>,
     type_scope: TypeScope,
     record_labels: BTreeMap<String, String>,
+    /// Number of preceding definitions at each record declaration.
+    record_positions: Vec<usize>,
     pub contracts: Vec<(String, Form)>,
     pub requires: Vec<Require>,
     pub defines: Vec<(String, Form)>,
@@ -132,21 +134,28 @@ impl WispModule {
             self.type_scope
                 .insert(name.clone(), (self.name.clone(), name.clone()));
         }
-        // A direct constructor binding is also an alias in type positions.
-        // Follow aliases in source order, without executing initializers.
-        for (alias, expr) in &self.defines {
-            let Some(name) = sym(expr) else { continue };
-            let target = match expr {
-                Form::Home { module, .. } if module != &self.name => earlier
-                    .iter()
-                    .find(|m| &m.name == module)
-                    .and_then(|m| m.type_scope.get(name)),
-                _ => self.type_scope.get(name),
-            };
-            if let Some(target) = target.cloned() {
-                self.type_scope.entry(alias.clone()).or_insert(target);
+        // Resolve fields at the point of declaration. Contracts see the
+        // completed interface, including aliases defined after provide.
+        let mut next = 0;
+        for index in 0..self.record_positions.len() {
+            let end = self.record_positions[index];
+            self.link_aliases(earlier, next..end);
+            next = end;
+            for (_, ty) in &mut self.records[index].1 {
+                *ty = resolve_type(ty, &self.name, &|home| {
+                    if home == self.name {
+                        Some(&self.type_scope)
+                    } else {
+                        earlier
+                            .iter()
+                            .find(|m| m.name == home)
+                            .map(|m| &m.type_scope)
+                    }
+                });
+                check_ambiguity(ty, &self.type_scope)?;
             }
         }
+        self.link_aliases(earlier, next..self.defines.len());
         let scope = |home: &str| {
             if home == self.name {
                 Some(&self.type_scope)
@@ -157,17 +166,41 @@ impl WispModule {
                     .map(|m| &m.type_scope)
             }
         };
-        for (_, fields) in &mut self.records {
-            for (_, ty) in fields {
-                *ty = resolve_type(ty, &self.name, &scope);
-                check_ambiguity(ty, &self.type_scope)?;
-            }
-        }
         for (_, contract) in &mut self.contracts {
             *contract = resolve_type(contract, &self.name, &scope);
             check_ambiguity(contract, &self.type_scope)?;
         }
         Ok(())
+    }
+
+    fn link_aliases(&mut self, earlier: &[Self], range: std::ops::Range<usize>) {
+        for (alias, expr) in &self.defines[range] {
+            let Some(name) = sym(expr) else { continue };
+            let scope = match expr {
+                Form::Home { module, .. } if module != &self.name => earlier
+                    .iter()
+                    .find(|m| &m.name == module)
+                    .map(|m| &m.type_scope),
+                _ => Some(&self.type_scope),
+            };
+            let Some(target) = scope.and_then(|s| s.get(name)).cloned() else {
+                continue;
+            };
+            let (owner, record) = self.type_scope.entry(alias.clone()).or_insert(target);
+            if self.provides.contains(alias) {
+                let (module, records) = if owner == &self.name {
+                    (earlier.len(), &self.records)
+                } else {
+                    let Some(index) = earlier.iter().position(|m| &m.name == owner) else {
+                        continue;
+                    };
+                    (index, &earlier[index].records)
+                };
+                if let Some(index) = records.iter().position(|(n, _)| n == record) {
+                    self.exported_records.insert(alias.clone(), (module, index));
+                }
+            }
+        }
     }
 
     /// Whether the module may keep state. Wisp has no set!, so state is a vector or map a
@@ -361,6 +394,7 @@ fn read_module(path: &Path, forms: Vec<Form>, deps: Vec<usize>) -> Result<WispMo
         exported_records: BTreeMap::new(),
         type_scope: BTreeMap::new(),
         record_labels: BTreeMap::new(),
+        record_positions: vec![],
         contracts: vec![],
         requires: vec![],
         defines: vec![],
@@ -449,6 +483,7 @@ fn read_module(path: &Path, forms: Vec<Form>, deps: Vec<usize>) -> Result<WispMo
                 if let Form::Private { name, .. } = &f[1] {
                     m.record_labels.insert(n.into(), name.clone());
                 }
+                m.record_positions.push(m.defines.len());
                 m.records.push((n.to_string(), fields));
             }
             Some("defmacro" | "define-syntax") => {}

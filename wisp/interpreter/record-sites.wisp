@@ -40,16 +40,38 @@
   (if (i32.ge_s i (list-len xs)) out
     (mark-site-items xs (i32.add i 1) site (list-push out (mark-record-site (list-get xs i) site)))))
 
-(fn expansion-sites ((definition value) (v value)) value
+; When no binding escapes by name, use caller identifiers (e.g. a
+; registry passed to a macro). Count only otherwise indistinguishable uses
+; within the current module. No literal payload enters a declaration key.
+(global $site-counts (list binding) mut 0)
+(fn site-inputs ((xs (list value)) (i s32) (out string)) string
+  (if (i32.ge_s i (list-len xs)) out
+    (let (arg (list-get xs i))
+      (site-inputs xs (i32.add i 1)
+        (if (symbol? arg) (string-append out (site-part (symbol-name arg)))
+          (if (sequence? arg) (site-inputs (items-of arg) 0 out) out))))))
+
+(fn numbered-site ((base string)) string
+  (let (counts (global.get $site-counts))
+    (let (n (value-case (lookup-local base counts (i32.sub (list-len counts) 1))
+               ((integer i) (i32.add i 1)) (else 0)))
+      (begin
+        (global.set $site-counts (upsert-binding counts base (integer n)))
+        (string-append base (string-append "#" (site-part (show-integer n))))))))
+
+(fn expansion-sites ((definition value) (input value) (v value)) value
   (if (if (string=? (form-head v) "begin") (i32.eq (defmacro? definition) 0) 0)
     (let (outputs (site-outputs v ""))
-      (if (string-len outputs)
-        (let (parts (items-of definition))
-          (let (i (i32.sub (list-len parts) 2))
-            (mark-record-site v (string-append " record:"
-              (string-append (site-part (symbol-name (list-get parts i)))
-                (string-append (site-part (symbol-name (list-get parts (i32.add i 1)))) outputs))))))
-        v)) v))
+      (let (parts (items-of definition))
+        (let (i (i32.sub (list-len parts) 2))
+          (let (base (string-append " record:"
+                      (string-append (site-part (symbol-name (list-get parts i)))
+                        (site-part (symbol-name (list-get parts (i32.add i 1)))))))
+            (if (string-len outputs) (mark-record-site v (string-append base outputs))
+              (if (string=? (global.get $current-module) "main") v
+                (mark-record-site v (numbered-site (string-append base
+                  (string-append "args:" (site-inputs (items-of input) 1 "")))))))))))
+    v))
 
 (fn record-site ((xs (list value)) (fallback string)) string
   (let (site (binding-key (list-get xs 0)))

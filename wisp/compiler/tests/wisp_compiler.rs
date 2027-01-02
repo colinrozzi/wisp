@@ -2230,8 +2230,56 @@ fn record_visibility_and_ambiguity_agree() {
     .unwrap();
     assert_eq!(session.evaluate(&format!("{a} {b}")).unwrap(), "()");
     let ambiguous = &["ambiguous", "a/pt", "b/pt"][..];
+    for (index, body) in [
+        "(fn f ((p pt)) s32 0)",
+        "(fn f () pt 0)",
+        "(variant choice (pick pt))",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let msg = session
+            .evaluate(&format!(
+                "(module diag{index} (require (prefix-in a/ a)) (require (prefix-in b/ b)) {body})"
+            ))
+            .unwrap();
+        assert!(ambiguous.iter().all(|n| msg.contains(n)), "{msg}");
+    }
+    let local = "(module local (provide point) (record pt (x s32)) (define point pt))";
+    let imported = r#"(module imported (provide point) (require a "./a.wisp") (define point pt))"#;
+    for (provider, source) in [("local", local), ("imported", imported)] {
+        let client = format!(
+            r#"(module via-{provider} (provide (contract-out (f (-> s32 s32))))
+            (require {provider} "./{provider}.wisp") (record h (p point))
+            (define (f n) (match (h (point n)) ((h (pt x)) x))))"#
+        );
+        std::fs::write(dir.join(format!("{provider}.wisp")), source).unwrap();
+        let path = dir.join(format!("via-{provider}.wisp"));
+        std::fs::write(&path, &client).unwrap();
+        assert_eq!(session.evaluate(&format!("{source} {client} (require (prefix-in {provider}/ via-{provider})) ({provider}/f 9)")).unwrap(),"9");
+        let generated = wisp_compiler::emit_wisp_module(
+            &path,
+            &[root.join("..")],
+            &root.join("../interpreter/runtime.wisp"),
+        )
+        .unwrap();
+        let mut pkg = Package::compile(&generated, &format!("via-{provider}"));
+        use pack::abi::Value;
+        match pkg.call(
+            &format!("wisp:module/via-{provider}.wisp-pkg--via-{provider}--f"),
+            Value::Tuple(vec![Value::S32(1_000_000), Value::S32(9)]),
+        ) {
+            Value::Result { value: Ok(v), .. } => assert_eq!(*v, Value::S32(9)),
+            other => panic!("{other:?}"),
+        }
+    }
     for (client, body, expected) in [
         ("hidden", "(record h (p secret))", &["secret"][..]),
+        (
+            "too-early",
+            "(record h (p point)) (define point a/pt)",
+            &["point"][..],
+        ),
         ("collision", "(record h (p pt))", ambiguous),
         ("nested", "(record h (p (list pt)))", ambiguous),
         ("element", "(define empty (list-new pt))", ambiguous),

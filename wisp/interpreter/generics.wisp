@@ -47,7 +47,7 @@
         (failure "expected typed function parameter")
         (let (name (list-get parts 0))
           (let (ty (resolve-type (list-get parts (i32.sub (list-len parts) 1)) ""))
-            (if (i32.eq (i32.and (symbol? name) (generic-type? ty vars)) 0) (failure "invalid parameter name or type")
+            (if (i32.eq (i32.and (symbol? name) (generic-type? ty vars)) 0) (failure (type-diagnostic ty "invalid parameter name or type"))
               (if (field-present? out (binding-key name) 0 1) (failure "duplicate parameter")
                 (normalize-generic-fields fields (i32.add index 1) vars (list-push out (sr-pair name ty)))))))))))
 (fn where-vars ((entries (list value)) (index s32) (out (list value))) value
@@ -87,7 +87,7 @@
                   (let (params (normalize-generic-fields (items-of (list-get parts 1)) 0 (items-of vars) (list-new value)))
                     (if (failed? params) params
                       (let (result (resolve-type (list-get parts 2) ""))
-                       (if (i32.eq (generic-type? result (items-of vars)) 0) (failure "unsupported return type")
+                       (if (i32.eq (generic-type? result (items-of vars)) 0) (failure (type-diagnostic result "unsupported return type"))
                         (publish (binding-key (list-get parts 0))
                           (if (list-len (items-of where))
                             (generic-function (items-of params) result (list-get parts 4) (items-of vars)

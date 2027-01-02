@@ -141,6 +141,7 @@
               (begin
                 (global.set $session-macros (list-new binding))
                 (global.set $compiler-imports (list-new imported))
+                (global.set $site-counts (list-new binding))
                 (global.set $provider-index 0)
                 (let (declared (declare-macros xs 0))
                   (if (failed? declared) declared

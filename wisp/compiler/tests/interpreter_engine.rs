@@ -664,6 +664,7 @@ async fn engine_session() {
     reload_session(&mut first, &files, &calls).await;
     reload_declarations_session(&mut first, &files).await;
     reload_private_records(&mut first, &files).await;
+    reload_registry_records(&mut first, &files).await;
     contract_reload_session(&mut first, &files).await;
     macro_files_session(&mut first, &files).await;
     // A required file that does not read names its path and the error's place.
@@ -1780,4 +1781,40 @@ async fn reload_private_records(first: &mut WasmtimeInstance, files: &Files) {
             .contains("expected record pt")
     );
     assert_eq!(evaluate(first, "(adjust (mk-cell 7))").await, "12");
+}
+
+async fn reload_registry_records(first: &mut WasmtimeInstance, files: &Files) {
+    let path = "lib/registry.wisp";
+    let set = |extra: &str, delta: i32| {
+        files.lock().unwrap().insert(
+            path.into(),
+            format!(
+                r#"(module registry (provide saved use-saved)
+          (define-syntax install (syntax-rules ()
+            ((_ dst) (begin (record pt (x s32))
+              (map-set! dst "v" (pt 7))
+              (map-set! dst "get" (lambda (p) (pt.x p)))))))
+          (define reg (hash-map)) (define other (hash-map))
+          {extra}
+          (install reg)
+          (define (fetch k) (match (map-get reg k) ((some val) val) ((none) 0)))
+          (define saved (fetch "v"))
+          (define (use-saved p) (+ {delta} ((fetch "get") p))))"#
+            ),
+        );
+    };
+    set("", 1);
+    assert_eq!(
+        evaluate(
+            first,
+            r#"(require registry "lib/registry.wisp") (define kept saved) (use-saved kept)"#
+        )
+        .await,
+        "8"
+    );
+    set("(install other)", 100);
+    assert_eq!(
+        evaluate(first, "(reload registry) (use-saved kept)").await,
+        "107"
+    );
 }
