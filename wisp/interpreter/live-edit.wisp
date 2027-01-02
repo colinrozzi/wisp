@@ -68,7 +68,7 @@
               (if (string=? op "diff") (edit-summary doc 0 1 (list-new value))
                 (if (string=? op "changes") (edit-summary doc 0 0 (list-new value))
                   (if (string=? op "discard") (checked-discard doc "" 0)
-                    (failure "unknown edit command")))))
+                    (if (string=? op "reset") (failure "reset expects a definition name") (failure "unknown edit command"))))))
             (if (if (i32.eq (list-len args) 2) (symbol? (list-get args 1)) 0)
               (let (key (symbol-name (list-get args 1)))
                 (if (string=? op "source") (definition-source doc key)

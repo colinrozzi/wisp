@@ -37,6 +37,7 @@ pub(crate) struct WispModule {
     /// Public constructor spelling to declaring module and record index.
     exported_records: BTreeMap<String, (usize, usize)>,
     type_scope: TypeScope,
+    record_labels: BTreeMap<String, String>,
     pub contracts: Vec<(String, Form)>,
     pub requires: Vec<Require>,
     pub defines: Vec<(String, Form)>,
@@ -98,7 +99,10 @@ impl WispModule {
         // Preserve the historical bare spelling only when it has one owner.
         let mut bare = BTreeMap::new();
         for r in &self.requires {
-            for &(owner, index) in earlier[r.module].exported_records.values() {
+            for (_, public) in &r.names {
+                let Some(&(owner, index)) = earlier[r.module].exported_records.get(public) else {
+                    continue;
+                };
                 let provider = &earlier[owner];
                 let name = &provider.records[index].0;
                 let target = (provider.name.clone(), name.clone());
@@ -338,6 +342,7 @@ fn read_module(path: &Path, forms: Vec<Form>, deps: Vec<usize>) -> Result<WispMo
         macros: BTreeSet::new(),
         exported_records: BTreeMap::new(),
         type_scope: BTreeMap::new(),
+        record_labels: BTreeMap::new(),
         contracts: vec![],
         requires: vec![],
         defines: vec![],
@@ -422,6 +427,9 @@ fn read_module(path: &Path, forms: Vec<Form>, deps: Vec<usize>) -> Result<WispMo
                         return Err(format!("{}: record {n}: duplicate field {fname}", m.name));
                     }
                     fields.push((fname.to_string(), ty.clone()));
+                }
+                if let Form::Private { name, .. } = &f[1] {
+                    m.record_labels.insert(n.into(), name.clone());
                 }
                 m.records.push((n.to_string(), fields));
             }
@@ -1687,6 +1695,9 @@ pub(crate) fn emit_wisp_shared(
         }
         for (rname, fields) in &m.records {
             let id = record_id_fn(&m.name, rname);
+            // Keep the hygienic key for lookup and the source name for
+            // patterns, printed values and accessor errors.
+            let label = m.record_labels.get(rname).unwrap_or(rname);
             let types: Result<Vec<String>, String> = fields
                 .iter()
                 .map(|(_, t)| type_value(t, &mut Vec::new()))
@@ -1694,7 +1705,7 @@ pub(crate) fn emit_wisp_shared(
             g.insert(
                 rname.clone(),
                 Global::Ctor {
-                    name: rname.clone(),
+                    name: label.clone(),
                     id: id.clone(),
                     types: Emitter::list_of(&types?),
                     literals: fields.iter().map(|(_, t)| literal_type(t)).collect(),
@@ -1704,7 +1715,7 @@ pub(crate) fn emit_wisp_shared(
                 g.insert(
                     format!("{rname}.{fname}"),
                     Global::Field {
-                        name: rname.clone(),
+                        name: label.clone(),
                         id: id.clone(),
                         index,
                     },
@@ -1753,6 +1764,20 @@ pub(crate) fn emit_wisp_shared(
         for (rname, fields) in &m.records {
             for (fname, t) in fields {
                 check_type(t)
+                    .map_err(|reason| {
+                        let Some(n) = sym(t) else { return reason };
+                        let aliases: Vec<_> = m
+                            .type_scope
+                            .iter()
+                            .filter(|(_, (_, name))| name == n)
+                            .map(|(alias, _)| alias.as_str())
+                            .collect();
+                        if aliases.len() > 1 {
+                            format!("{n} is ambiguous: use {}", aliases.join(" or "))
+                        } else {
+                            reason
+                        }
+                    })
                     .map_err(|e| format!("{}: record {rname}, field {fname}: {e}", m.name))?;
             }
         }

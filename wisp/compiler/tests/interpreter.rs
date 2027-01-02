@@ -2630,9 +2630,10 @@ fn test_interpreter_imported_macros_declare_in_the_importer() {
     let mut s = session();
     eval(
         &mut s,
-        "(module defs (provide def-const def-cell def-shape def-shown) \
+        "(module defs (provide def-const def-cell named-cell def-shape def-shown) \
            (define bump (lambda (x) (+ x 1))) \
            (define-syntax def-const (syntax-rules () ((_ n v) (begin (define tmp v) (define n (lambda () (bump tmp))))))) \
+           (define-syntax named-cell (syntax-rules () ((_ n) (record n (x s32))))) \
            (define-syntax def-cell (syntax-rules () ((_ n) (begin (record cell (x s32)) (define n (cell.x (cell 4))))))) \
            (define-syntax def-shape (syntax-rules () ((_ n) (begin (variant shape (dot s32) (blank)) (define n (match (dot 6) ((dot v) v) ((blank) 0))))))) \
            (define-syntax def-shown (syntax-rules () ((_ n) (begin (trait (Shown T) (fn shown ((x T)) s32)) (instance (Shown s32) (fn shown ((x s32)) s32 (+ x 1))) (define n (shown 7)))))))",
@@ -2641,7 +2642,16 @@ fn test_interpreter_imported_macros_declare_in_the_importer() {
     eval(&mut s, "(require defs) (def-const five 4) (five)", "5");
     eval(&mut s, "tmp", "error: unbound symbol: tmp");
     eval(&mut s, "(def-cell four) four", "4");
-    eval(&mut s, "(cell.x (cell 9))", "9");
+    // An introduced record stays private to its expansion. A caller-supplied
+    // name makes the constructor and accessors available to the caller.
+    eval(&mut s, "cell", "error: unbound symbol: cell");
+    eval(&mut s, "cell.x", "error: unbound symbol: cell.x");
+    eval(
+        &mut s,
+        "(named-cell cell) (def-cell again) (cell.x (cell 9))",
+        "9",
+    );
+    eval(&mut s, "again", "4");
     eval(&mut s, "(def-shape six) six", "6");
     eval(&mut s, "(def-shown eight) eight", "8");
 }
@@ -3287,6 +3297,11 @@ fn reset_is_explicit_and_shadow_conflicts_name_the_session() {
         r#"(module m (provide g) (define k 0) (define (g) k))
         (require m) (in-module m (define k (string-append "a" "b"))) (g)"#,
         r#""ab""#,
+    );
+    assert!(
+        s.evaluate("(in-module m (reset))")
+            .unwrap()
+            .contains("reset expects a definition name")
     );
     assert!(
         s.evaluate("(in-module m (discard))")

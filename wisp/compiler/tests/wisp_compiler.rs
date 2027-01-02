@@ -2094,12 +2094,12 @@ fn resolved_records_across_frontends() {
         (define-syntax pts (syntax-rules () ((_) (list-new pt))))
         (define-syntax build (syntax-rules ()
           ((_ g) (begin (record generated (x s32))
-                        (define (g v) (generated.x (generated v))))))))"#;
+                        (define (g v) (if (= v 0) (generated.x v) (match (generated (generated.x (generated v))) ((generated q) q)))))))))"#;
     let m = r#"(module m (provide (contract-out (good (-> s32 s32)) (bad (-> s32 s32))
-        (generated-f (-> s32 s32)) (make-box (-> s32 b/box)) (count (-> s32 s32))))
+        (generated-f (-> s32 s32)) (second-f (-> s32 s32)) (make-box (-> s32 b/box)) (count (-> s32 s32))))
         (require (prefix-in b/ a) "./a.wisp")
         (record pt (z s32)) (record holder (p b/box))
-        (b/build generated-f)
+        (record generated (local s32)) (b/build generated-f) (b/build second-f)
         (define (make-box n) (b/box (b/mk n)))
         (define (good n) (b/read (holder.p (holder (make-box n)))))
         (define (bad n) (b/read (b/box (pt n))))
@@ -2165,13 +2165,35 @@ fn resolved_records_across_frontends() {
                 .contains("expected pt")
         );
     }
+    let diagnostic = session.evaluate("(generated-f 0)").unwrap();
+    assert!(
+        diagnostic.contains("expected record generated"),
+        "{diagnostic}"
+    );
+    match pkg.call(
+        "wisp:module/m.wisp-pkg--m--generated-f",
+        Value::Tuple(vec![Value::S32(1_000_000), Value::S32(0)]),
+    ) {
+        Value::Result { value: Err(v), .. } => {
+            assert!(
+                format!("{v:?}").contains("expected record generated"),
+                "{v:?}"
+            )
+        }
+        other => panic!("{other:?}"),
+    }
     let mut call = |name: &str| {
         pkg.call(
             &format!("wisp:module/m.wisp-pkg--m--{name}"),
             Value::Tuple(vec![Value::S32(1_000_000), Value::S32(20)]),
         )
     };
-    for (name, expected) in [("good", 20), ("generated-f", 20), ("count", 1)] {
+    for (name, expected) in [
+        ("good", 20),
+        ("generated-f", 20),
+        ("second-f", 20),
+        ("count", 1),
+    ] {
         assert_eq!(
             session.evaluate(&format!("({name} 20)")).unwrap(),
             expected.to_string()
@@ -2194,4 +2216,42 @@ fn resolved_records_across_frontends() {
         other => panic!("{other:?}"),
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn record_visibility_and_ambiguity_agree() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let a = "(module a (provide pt) (record pt (x s32)) (record secret (s s32)))";
+    let b = "(module b (provide pt) (record pt (y s32)))";
+    let dir = module_files("record_visibility", &[("a.wisp", a), ("b.wisp", b)]);
+    let mut session = wisp_compiler::interpreter::Interpreter::load(compile_big(
+        &root.join("../interpreter/evaluator.wisp"),
+        &dir.join("session"),
+    ))
+    .unwrap();
+    assert_eq!(session.evaluate(&format!("{a} {b}")).unwrap(), "()");
+    for (client, ty, expected) in [
+        ("hidden", "secret", &["secret"][..]),
+        ("collision", "pt", &["ambiguous", "a/pt", "b/pt"][..]),
+    ] {
+        let source = format!(
+            r#"(module {client} (require (prefix-in a/ a) "./a.wisp")
+            (require (prefix-in b/ b) "./b.wisp") (record h (p {ty})))"#
+        );
+        let path = dir.join(format!("{client}.wisp"));
+        std::fs::write(&path, &source).unwrap();
+        let interpreted = session.evaluate(&source).unwrap();
+        assert!(interpreted.starts_with("error:"), "{source}: {interpreted}");
+        let compiled = wisp_compiler::emit_wisp_module(
+            &path,
+            &[root.join("..")],
+            &root.join("../interpreter/runtime.wisp"),
+        )
+        .unwrap_err();
+        for needle in expected {
+            assert!(interpreted.contains(needle), "{interpreted}");
+            assert!(compiled.contains(needle), "{compiled}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

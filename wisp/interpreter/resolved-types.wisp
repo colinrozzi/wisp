@@ -23,8 +23,12 @@
         (sequence (resolve-components parts self 0 (list-new value)))))
     ((identifier n key home)
       (if (string=? key " resolved-type") ty
-        (let (at (owned-type-index n home (i32.sub (list-len (global.get $types)) 1)))
-          (if (i32.ge_s at 0) (nominal-at at) (resolve-leaf ty self)))))
+        (let (last (i32.sub (list-len (global.get $types)) 1))
+          (let (local (owned-type-index key (global.get $current-module) last))
+            (if (i32.ge_s local 0) (nominal-at local)
+              (if (string=? key self) (nominal-reference key (global.get $current-module))
+                (let (at (owned-type-index n home last))
+                  (if (i32.ge_s at 0) (nominal-at at) (resolve-leaf ty self)))))))))
     ((symbol n) (resolve-leaf ty self))
     (else ty)))
 

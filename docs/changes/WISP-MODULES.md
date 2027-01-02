@@ -79,7 +79,20 @@ if `geometry` declares `(record box (p pt))`, the field keeps the meaning of
 `box` accepts. A prefixed import such as `(require (prefix-in g/ geometry))`
 lets you write `g/box` in a field, a contract, or a typed list. Re-exporting
 the constructor preserves its original identity. Use the qualified spelling
-when several providers have records with the same name.
+when several providers have records with the same name. Private record
+names from other modules are unavailable. A bare spelling is accepted
+when it identifies a single visible record.
+
+Each expansion of a macro that introduces a record gets a private
+constructor and accessors. Patterns and errors retain the source spelling.
+To make the record available outside the expansion, let the caller name it.
+
+```lisp
+(define-syntax named-cell
+  (syntax-rules () ((_ name) (record name (x s32)))))
+(named-cell cell)
+(cell.x (cell 9))  ; 9
+```
 
 The interpreter resolves contract types at the end of the module body so
 `provide` can precede a type declaration. The compiler links schemas in
@@ -153,26 +166,6 @@ now means the back-end compiles a module straight to a package.
 current-module in `eval`; private-by-default resolution with conflict detection;
 load-once + cycle detection; REPL-and-top-level-file as a module; the prelude as a base
 module.
-
-**Record types and aliases**
-
-A record type is identified by its declaring module and name. For example,
-if `geometry` declares `(record box (p pt))`, the field keeps the meaning of
-`pt` in `geometry`. Declaring another `pt` at the REPL cannot change what
-`box` accepts. A prefixed import such as `(require (prefix-in g/ geometry))`
-lets you write `g/box` in a field, a contract, or a typed list. Re-exporting
-the constructor preserves its original identity. Use the qualified spelling
-when several providers have records with the same name.
-
-The interpreter resolves contract types at the end of the module body so
-`provide` can precede a type declaration. The compiler links schemas in
-dependency order. Both construct the same runtime nominal reference.
-A package includes the schemas of private records reachable from its public
-interface without exporting their constructors.
-
-A session definition can shadow an imported value. Requiring the same
-import again keeps the session definition. A different provider trying
-to bind that name gets a conflict naming the session definition.
 
 **Layered later (hang off the v1 core without rebuilding it):** the `only-in` /
 `prefix-in` (both done) / `rename-in` / `except-in` algebra; `provide` of macros (done,

@@ -25,7 +25,7 @@
   (if (unit-type? left) (unit-type? right)
     (if (symbol? left) (if (symbol? right)
       (if (string=? (symbol-name left) (symbol-name right))
-        (i32.eq (reference-index left) (reference-index right)) 0) 0)
+        (if (primitive-type-name? (symbol-name left)) 1 (i32.eq (reference-index left) (reference-index right))) 0) 0)
       (value-case left
         ((sequence parts)
           (value-case right ((sequence other) (same-types? parts other 0)) (else 0)))
