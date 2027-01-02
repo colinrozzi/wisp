@@ -215,6 +215,19 @@ fn uses_of_a_files_own_macros_are_passed_over() {
         "(defmacro unless (c body) `(if ,c 0 ,body)) (define (f n) (unless (= n 0) (f (- n 1))))";
     assert!(!nests(source, "f"));
     assert!(check(source).is_empty());
+    for (name, args) in [
+        ("let", "(x (f 1)) n"),
+        ("if", "(f 1) n n"),
+        ("begin", "(f 1) n"),
+        ("match", "(f 1) (_ n)"),
+        ("lambda", "(x) (+ 1 (f 1))"),
+    ] {
+        let code = format!(
+            "(define-syntax {name} (syntax-rules () ((_ x ...) 1)))
+             (define (f n) ({name} {args}))"
+        );
+        assert!(check(&code).is_empty(), "{code}");
+    }
     // a module's own too
     let source = format!("(module m (provide f) {source})");
     assert!(check(&source).is_empty(), "{:?}", check(&source));

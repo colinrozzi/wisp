@@ -1000,8 +1000,7 @@ struct Local {
 }
 
 const SPECIAL: &[&str] = &[
-    "quote", "if", "define", "lambda", "let", "begin", "and", "or", "cond", "match", "ok", "err",
-    "list-new",
+    "quote", "define", "and", "or", "cond", "ok", "err", "list-new",
 ];
 
 /// The session's other forms, which compiled code can't use inside a define.
@@ -1509,11 +1508,6 @@ impl Emitter {
                 [_, q] => Self::quote(q),
                 _ => Err("quote takes one form".into()),
             },
-            "if" => self.control(Control::If, v, locals),
-            "begin" => self.control(Control::Begin, v, locals),
-            "lambda" => self.control(Control::Lambda, v, locals),
-            "let" => self.control(Control::Let, v, locals),
-            "match" => self.control(Control::Match, v, locals),
             "and" | "or" => {
                 if v.len() == 1 {
                     return Ok(format!("(boolean {})", if h == "and" { 1 } else { 0 }));

@@ -96,7 +96,10 @@
 ; Add to `out` a warning for each call in v, at pos, that nests. `tail`: v is in tail position.
 (fn walk ((h hunt) (v value) (pos s32) (tail s32) (out (list string))) (list string)
   (let (items (items-of v))
-    (if (i32.eq (list-len items) 0) out
+    ; This pass sees source before expansion. Even a control keyword can
+    ; name a macro whose expansion discards its operands.
+    (if (if (i32.eq (list-len items) 0) 1
+          (named-in? (hunt.macros h) 0 (binding-key (list-get items 0)))) out
       (let (starts (part-starts (hunt.src h) pos items))
         (value-case v
           ((control op xs)
@@ -112,7 +115,7 @@
 (fn walk-form ((h hunt) (head string) (items (list value)) (starts (list s32)) (pos s32) (tail s32) (out (list string))) (list string)
   (if (if (i32.eq (list-len items) 3) (string=? (symbol-name (list-get items 1)) ":") 0)
     (walk h (list-get items 0) (list-get starts 0) 0 out)
-  (if (i32.or (string=? head "quote") (named-in? (hunt.macros h) 0 head)) out
+  (if (string=? head "quote") out
   (if (string=? head "quasiquote") (walk-quoted-items h items starts 1 1 out)
   (if (i32.or (string=? head "and") (string=? head "or"))
     (walk-body h items starts 1 tail out)
