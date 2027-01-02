@@ -90,8 +90,7 @@
           ((identifier name key home) (placed
             (if (string=? home " lexical") (lookup-local key env (i32.sub (list-len env) 1))
               (lookup-identifier name key home env)) env))
-          ((cond-operand clause arg) (eval-expected arg env depth top expected))
-          ((code node) (eval-code node env depth top expected))
+          ((code node origin) (eval-code node env depth top expected))
           ((sequence items)
             (if (i32.eq (list-len items) 0) expr
               (eval-form items env depth top expected)))
@@ -152,9 +151,13 @@
     ((block body) (eval-body-expected body 0 env depth top (nil) expected))
     ((abstraction params body)
       (placed (closure params (body-form body) (lambda-env env) (global.get $current-module)) env))
-    ((parallel-let bindings body single) (eval-let-list bindings 0 body env env depth expected))
+    ((parallel-let bindings body) (eval-let-list bindings 0 body env env depth expected))
     ((selection subject arms) (eval-match subject arms env depth expected))
-    ((invalid-code reason) (placed (failure reason) env))))
+    ((cond-choice clauses call)
+      (if (logic-form? (list-get clauses 0) env)
+        (eval-cond clauses 1 env depth expected)
+        (eval-call (specialized-call call) env depth expected)))
+    ((invalid-code reason source) (placed (failure reason) env))))
 
 ; and / or / cond are core special forms, like if: they must not evaluate every
 ; operand, and their last operand (or the chosen cond body) is a tail position,
@@ -190,7 +193,7 @@
 ; test's value; when no clause matches the result is nil.
 (fn eval-cond ((items (list value)) (index s32) (env (list binding)) (depth s32) (expected string)) value
   (if (i32.ge_s index (list-len items)) (nil)
-    (let (clause (clause-view (list-get items index)))
+    (let (clause (list-get items index))
       (let (parts (items-of clause))
         (if (i32.or (i32.eq (sequence? clause) 0) (i32.eq (list-len parts) 0))
           (placed (failure "cond expects clauses like (test body ...)") env)
@@ -220,30 +223,32 @@
 ; A body of several forms runs them in order, as if wrapped in begin. Only a
 ; multi-form body builds that begin, once, when the closure is made.
 (fn body-form ((body (list value))) function-body
-  (if (i32.eq (list-len body) 1) (as-body (list-get body 0)) (lowered (block body))))
+  (if (i32.eq (list-len body) 1) (as-body (list-get body 0)) (lowered (block body) (canonical))))
 
 (fn body-expression ((body function-body)) value
   (match body
     ((ordinary expr) expr)
-    ((lowered node) (code node))
-    ((compiled-entry id) (failure "compiled closure requires a dispatcher"))))
+    ((lowered node origin) (code node origin))
+    ((compiled-entry id captures) (failure "compiled closure requires a dispatcher"))))
 
 ; INNER is the body's environment so far; the values are evaluated in ENV.
-(fn eval-let-list ((pairs (list value)) (index s32) (items (list value)) (env (list binding)) (inner (list binding)) (depth s32) (expected string)) value
+(fn eval-let-list ((pairs (list let-entry)) (index s32) (items (list value)) (env (list binding)) (inner (list binding)) (depth s32) (expected string)) value
   (if (i32.ge_s index (list-len pairs)) (eval-body-expected items 0 inner depth 0 (nil) expected)
-    (let (pair (items-of (list-get pairs index)))
+    (let (pair (list-get pairs index))
       (let (v (placed (let-value pair env depth) env))
         (if (failed? v) v
           (eval-let-list pairs (i32.add index 1) items env
-            (extend-env inner (binding (binding-key (list-get pair 0)) v)) depth expected))))))
+            (extend-env inner (binding (binding-key (let-entry.slot pair)) v)) depth expected))))))
 
 ; Type names can depend on declarations evaluated before the binding.
-(fn let-value ((pair (list value)) (env (list binding)) (depth s32)) value
-  (if (i32.eq (list-len pair) 2) (eval (list-get pair 1) env (i32.add depth 1) 0)
-    (let (ty (list-get pair 2))
-      (if (known-type? ty "")
-        (require-type (eval-expected (list-get pair 3) env (i32.add depth 1) 0 (symbol-name ty)) ty)
-        (failure "invalid let binding or unsupported type")))))
+(fn let-value ((pair let-entry) (env (list binding)) (depth s32)) value
+  (let (expr (let-entry.initializer pair))
+    (match (let-entry.type pair)
+      ((inferred) (eval expr env (i32.add depth 1) 0))
+      ((declared ty)
+        (if (known-type? ty "")
+          (require-type (eval-expected expr env (i32.add depth 1) 0 (symbol-name ty)) ty)
+          (failure "invalid let binding or unsupported type"))))))
 
 (fn eval-body ((items (list value)) (index s32) (env (list binding)) (depth s32) (top s32) (last value)) value
   (eval-body-expected items index env depth top last ""))
@@ -265,6 +270,11 @@
               (operand-hint callee (list-get items index) env (call-argument-type callee args (i32.sub index 1)))))
       (if (failed? v) v
         (eval-args items (i32.add index 1) env depth (list-push args v) callee)))))
+
+(fn bind-parameters ((params (list parameter)) (args (list value)) (index s32) (env (list binding))) (list binding)
+  (if (i32.ge_s index (list-len params)) env
+    (bind-parameters params args (i32.add index 1)
+      (list-push env (binding (binding-key (parameter.slot (list-get params index))) (list-get args index))))))
 
 (fn bind-args ((params (list value)) (args (list value)) (index s32) (env (list binding))) (list binding)
   (if (i32.ge_s index (list-len params)) env
@@ -310,7 +320,7 @@
     ; would see the caller's env. Same-module calls skip the switch (no churn).
     ((closure params body captured home)
       (if (i32.ne (list-len params) (list-len args)) (failure "wrong number of arguments")
-        (let (call-env (bind-args params args 0 captured))
+        (let (call-env (bind-parameters params args 0 captured))
           (if (i32.or (string=? home (global.get $current-module)) (i32.eq (module-loaded? home) 0))
             (eval-expected (body-expression body) call-env depth 0 expected)
             (let (previous (global.get $current-module))

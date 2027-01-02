@@ -14,16 +14,18 @@
     (if (symbol? expr) (argument-value-type (peek-value expr env))
       (value-case expr
         ((integer-literal n) (nil))
-        ((cond-operand clause arg) (peek-type arg env depth))
-        ((code node)
+        ((code node origin)
           (match node
             ((block body) (if (list-len body)
               (peek-type (list-get body (i32.sub (list-len body) 1)) env (i32.add depth 1)) (nil)))
             ((branch test yes no) (nil))
             ((abstraction params body) (nil))
-            ((parallel-let names body single) (nil))
+            ((parallel-let names body) (nil))
             ((selection subject arms) (nil))
-            ((invalid-code reason) (nil))))
+            ((cond-choice clauses call)
+              (if (logic-form? (list-get clauses 0) env) (nil)
+                (peek-call-type (specialized-call call) env (i32.add depth 1))))
+            ((invalid-code reason source) (nil))))
         ((sequence items) (peek-form-type items env (i32.add depth 1)))
         (else (argument-value-type expr))))))
 

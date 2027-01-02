@@ -159,7 +159,25 @@ fn calls_that_nest_are_warned_about_and_loops_are_not() {
 
 #[test]
 fn a_warning_names_the_call_and_its_place() {
-    for group in ["(x (f n))", "((x (f n)))"] {
+    for body in [
+        "(if (= n 0) 0 (f (- n 1)))",
+        "(lambda (f) 1)",
+        "(let (f 1) n)",
+        "(+ 1 (f n))",
+    ] {
+        let program = format!("(define (f n) (let (x) {body}))");
+        assert_eq!(
+            check(&program),
+            ["warning: line 1, column 15: invalid let binding or unsupported type"],
+            "{program}"
+        );
+    }
+    for group in [
+        "(x (f n))",
+        "((x (f n)))",
+        "(x : s32 (f n))",
+        "((y n) (x : s32 (f n)))",
+    ] {
         let program = format!("(define (f n) (let {group} x))");
         let column = program.find("(f n))").unwrap() + 1;
         let warnings = check(&program);
@@ -210,12 +228,18 @@ fn functions_that_call_each_other_nest_unless_both_calls_are_tail() {
 
 /// Odd shapes the reader accepts must not trap the checker.
 #[test]
-fn malformed_forms_are_left_to_the_evaluator() {
+fn malformed_forms_warn_without_inventing_recursive_edges() {
     let odd = "() (define) (define ()) (define () 1) (define (f)) (define f (lambda)) (define f (lambda x)) \
         (fn) (fn f) (fn f ()) (fn (a) b (c)) (define (g) (if) (let) (let x) (let () 1) (let (x)) (let ((x))) \
         (cond) (cond ()) (cond x) (match) (match 1 () x (() 1)) (lambda) (quote) (quasiquote) `,1 ,@x #'x #,@y ((h) 1)) \
         (module) (export) (defmacro) (define-syntax) 'x `(a ,@(g))";
-    assert!(check(odd).is_empty(), "{:?}", check(odd));
+    let diagnostics = check(odd);
+    assert!(
+        diagnostics
+            .iter()
+            .all(|d| d.starts_with("warning: ") && !d.contains("calls itself")),
+        "{diagnostics:?}"
+    );
 }
 
 /// A macro's use is passed over: only its expansion says what is tail.

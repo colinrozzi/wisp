@@ -744,15 +744,40 @@ resumes lowering.
 
 Both spellings of a parallel `let` produce the same list of bindings.
 Initializers use the outer scope. The body sees all the new slots together.
-The checker uses a separate flag to locate the original parentheses. It
-walks unexpanded source and skips invocations of macros declared in the file.
+Each binding has a slot, an optional type annotation and an initializer.
+A lambda has parameter slots and a match arm has a pattern and a body.
+The wire format groups these fields into lists at the reader boundary.
+The compiler decodes those lists once, before capture analysis or emission.
+Typed lets still require the interpreter.
+
+The `code` wrapper carries a source origin for spelling, such as the
+single-pair form of a let. An invalid node owns the malformed form and its
+diagnostic. The checker warns where the invalid form starts and skips
+recursion analysis inside it. It walks unexpanded source and skips
+invocations of macros declared in the file. Imported macros can still
+accept syntax that looks malformed before expansion.
+
+An interpreted closure keeps the parameter list built during lowering.
+The evaluator reads the slots when binding arguments. A compiled entry
+holds its dispatch index and captured values together.
+
+A local `cond` is a call. For a late-bound `cond`, a clause like `(if 1)`
+can read the variable named `if`, while a user-defined function would take
+the whole expression as an argument. The `cond-choice` node holds lowered
+clauses and the expanded syntax and lexical scope needed for a call.
+The interpreter lowers the call arguments only when a user binding wins.
+This lets an existing caller see a later definition without building two
+trees at each nesting level. The linked reader sends both alternatives
+for a binding, keeping nested uses of that binding consistent within each
+alternative. Capture analysis and emission select the same linked target.
 
 Lowering represents malformed control headers, duplicate parameters and
 duplicate let bindings with an error node. For example,
 `(if true 42 (lambda (x x) x))` returns `42`. Selecting the other branch
-reports a duplicate parameter. A malformed initializer directly under a
-compiled definition is diagnosed during compilation. Pattern validation
-and checks that depend on the matched value still happen separately.
+reports a duplicate parameter. The compiler rejects error nodes on unconditional
+paths, including inside function bodies. It warns about nodes on conditional
+paths and emits a failure for when that path runs. Pattern validation and
+checks that depend on the matched value still happen separately.
 
 Calls and declarations still carry expression children through the `code`
 case of `value`. List operations cannot unwrap that case. Use an exhaustive

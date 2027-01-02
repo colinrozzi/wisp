@@ -3110,6 +3110,18 @@ fn live_module_edit_uses_target_macros_and_protects_live_bindings() {
 }
 
 #[test]
+fn nested_cond_keeps_the_unused_call_reading_deferred() {
+    let mut s = session();
+    let nested = (0..24).fold("42".to_owned(), |body, _| format!("(cond (begin {body}))"));
+    eval(
+        &mut s,
+        &format!("(define (f begin) {nested}) (f true)"),
+        "42",
+    );
+    eval(&mut s, "(define (cond x) x) (f false)", "42");
+}
+
+#[test]
 fn cond_changes_from_clause_to_call_without_reloading_the_caller() {
     let mut s = session();
     eval(&mut s, "(define (f if) (cond (if true 7 8))) (f true)", "8");

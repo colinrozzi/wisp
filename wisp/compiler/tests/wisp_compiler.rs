@@ -1586,6 +1586,29 @@ fn unsigned_fields_and_plain_lists_cross_the_boundary() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Nested conds use the same linked target. A forward definition selects
+/// the ordinary call reading even inside a lifted lambda.
+#[test]
+fn nested_cond_selects_the_linked_reading() {
+    let nested = (0..24).fold("42".to_owned(), |body, _| format!("(cond (begin {body}))"));
+    for (tag, definition, want) in [("builtin", "", 0), ("shadowed", "(define (cond x) x)", 42)] {
+        let module = format!(
+            "(module m (provide f)
+            (define (f begin) ((lambda () {nested}))) {definition})"
+        );
+        let dir = module_files(tag, &[("m.wisp", &module)]);
+        let exports = r#"(export (fn probe () s32
+          (begin (wisp-start) (global.set $wisp-steps 1000000)
+            (value-case (w--m--f (boolean 0)) ((integer n) n) ((sequence xs) (list-len xs)) (else -1)))))"#;
+        assert_eq!(
+            compile_wisp_and_call(dir.join("m.wisp").to_str().unwrap(), exports, "probe"),
+            want,
+            "{tag}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 /// A nested pattern compiled answers as interpreted (tests/interpreter.rs,
 /// test_interpreter_match_nested_patterns), errors too (t-43897d).
 #[test]

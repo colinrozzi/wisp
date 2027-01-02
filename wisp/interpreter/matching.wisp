@@ -18,28 +18,26 @@
     (if (has-name? names (i32.sub index 1) (binding-key (list-get names index))) 1
       (repeated-name? names (i32.add index 1)))))
 
-(fn validate-arms ((arms (list value)) (index s32) (v value) (cases (list value))) value
+(fn validate-arms ((arms (list match-arm)) (index s32) (v value) (cases (list value))) value
   (if (i32.ge_s index (list-len arms)) (nil)
-    (let (parts (items-of (list-get arms index)))
-      (if (i32.ne (list-len parts) 2) (failure "match expects ((case bindings...) body) arms")
-        (let (pattern (list-get parts 0))
-          (let (shape (pattern-shape pattern))
-            (if (failed? shape) shape
-              (if (repeated-name? (pattern-names pattern) 0) (pattern-failure "duplicate binding in match" pattern)
-                (let (problem (pattern-problem pattern v cases))
-                  (if (failed? problem) problem
-                    (validate-arms arms (i32.add index 1) v cases)))))))))))
+    (let (pattern (match-arm.pattern (list-get arms index)))
+      (let (shape (pattern-shape pattern))
+        (if (failed? shape) shape
+          (if (repeated-name? (pattern-names pattern) 0) (pattern-failure "duplicate binding in match" pattern)
+            (let (problem (pattern-problem pattern v cases))
+              (if (failed? problem) problem
+                (validate-arms arms (i32.add index 1) v cases)))))))))
 
-(fn match-arms ((arms (list value)) (index s32) (v value) (env (list binding)) (depth s32) (expected string)) value
+(fn match-arms ((arms (list match-arm)) (index s32) (v value) (env (list binding)) (depth s32) (expected string)) value
   (if (i32.ge_s index (list-len arms)) (placed (failure "no matching variant case") env)
-    (let (parts (items-of (list-get arms index)))
-      (let (pattern (list-get parts 0))
+    (let (arm (list-get arms index))
+      (let (pattern (match-arm.pattern arm))
         (if (pattern-matches? pattern v)
-          (eval-expected (list-get parts 1)
+          (eval-expected (match-arm.body arm)
             (bind-args (pattern-names pattern) (pattern-values pattern v) 0 env) depth 0 expected)
           (match-arms arms (i32.add index 1) v env depth expected))))))
 
-(fn eval-match ((subject value) (arms (list value)) (env (list binding)) (depth s32) (expected string)) value
+(fn eval-match ((subject value) (arms (list match-arm)) (env (list binding)) (depth s32) (expected string)) value
   (let (v (eval subject env (i32.add depth 1) 0))
     (if (failed? v) v
       (let (cases (match-cases v))

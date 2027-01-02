@@ -12,6 +12,25 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Slot {
+    pub name: String,
+    pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LetEntry {
+    pub slot: Slot,
+    pub annotation: Option<Form>,
+    pub initializer: Form,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MatchArm {
+    pub pattern: Form,
+    pub body: Form,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Control {
     If {
         test: Box<Form>,
@@ -20,41 +39,61 @@ pub(crate) enum Control {
     },
     Begin(Vec<Form>),
     Lambda {
-        params: Box<Form>,
+        params: Vec<Slot>,
         body: Vec<Form>,
     },
     Let {
-        bindings: Box<Form>,
+        bindings: Vec<LetEntry>,
         body: Vec<Form>,
     },
     Match {
         subject: Box<Form>,
-        arms: Vec<Form>,
+        arms: Vec<MatchArm>,
+    },
+    Cond {
+        clauses: Vec<Form>,
+        call: Vec<Form>,
     },
     Invalid(String),
 }
 
-impl Control {
-    /// Source order for diagnostics and capture traversal.
-    pub fn parts(&self) -> (&str, Vec<&Form>) {
-        match self {
-            Self::If { test, yes, no } => ("if", vec![test, yes, no]),
-            Self::Begin(body) => ("begin", body.iter().collect()),
-            Self::Lambda { params, body } => (
-                "lambda",
-                std::iter::once(params.as_ref()).chain(body).collect(),
-            ),
-            Self::Let { bindings, body } => (
-                "let",
-                std::iter::once(bindings.as_ref()).chain(body).collect(),
-            ),
-            Self::Match { subject, arms } => (
-                "match",
-                std::iter::once(subject.as_ref()).chain(arms).collect(),
-            ),
-            Self::Invalid(message) => (message, vec![]),
-        }
-    }
+// Positional lists are confined to the reader ABI. Reject malformed
+// payloads here, before name lookup, capture analysis or emission.
+fn slot(form: Form) -> Result<Slot> {
+    let Form::Local { name, key } = form else {
+        bail!("expected resolved slot")
+    };
+    Ok(Slot { name, key })
+}
+
+fn group(form: Form) -> Result<Vec<Form>> {
+    let Form::List(items) = form else {
+        bail!("expected a binder or arm list")
+    };
+    Ok(items)
+}
+
+fn let_entry(form: Form) -> Result<LetEntry> {
+    let mut parts = group(form)?.into_iter();
+    let slot = slot(parts.next().ok_or_else(|| anyhow!("empty binding"))?)?;
+    let annotation = match parts.len() {
+        1 => None,
+        3 if matches!(parts.next(),Some(Form::Sym(s)) if s==":") => parts.next(),
+        _ => bail!("invalid binding payload"),
+    };
+    let initializer = parts.next().ok_or_else(|| anyhow!("missing initializer"))?;
+    Ok(LetEntry {
+        slot,
+        annotation,
+        initializer,
+    })
+}
+
+fn match_arm(form: Form) -> Result<MatchArm> {
+    let [pattern, body]: [Form; 2] = group(form)?
+        .try_into()
+        .map_err(|_| anyhow!("invalid arm payload"))?;
+    Ok(MatchArm { pattern, body })
 }
 
 /// A frontend node. Module bodies carry resolved slots. Granite runtime
@@ -85,10 +124,6 @@ pub(crate) enum Form {
     Str(String),
     /// A string whose bytes aren't UTF-8, as "\xff".
     Bytes(Vec<u8>),
-    CondOperand {
-        clause: Box<Form>,
-        argument: Box<Form>,
-    },
     Control(Control),
     List(Vec<Form>),
 }
@@ -276,10 +311,15 @@ fn form(value: PackValue) -> Result<Form> {
             value,
             ty: number_type(&ty)?,
         },
-        ("form-cond-operand", Some(clause), Some(argument)) => Form::CondOperand {
-            clause: Box::new(form(clause)?),
-            argument: Box::new(form(argument)?),
-        },
+        ("form-cond", Some(clauses), Some(call)) => {
+            let clauses = forms(clauses)?;
+            let call = forms(call)?;
+            if clauses.is_empty() || clauses.first() != call.first() || clauses.len() != call.len()
+            {
+                bail!("invalid cond alternatives");
+            }
+            Form::Control(Control::Cond { clauses, call })
+        }
         ("form-invalid", Some(PackValue::String(message)), None) => {
             Form::Control(Control::Invalid(message))
         }
@@ -307,16 +347,22 @@ fn form(value: PackValue) -> Result<Form> {
             }
             Form::Control(match kind {
                 "form-lambda" => Control::Lambda {
-                    params: first,
+                    params: group(*first)?
+                        .into_iter()
+                        .map(slot)
+                        .collect::<Result<_>>()?,
                     body,
                 },
                 "form-let" => Control::Let {
-                    bindings: first,
+                    bindings: group(*first)?
+                        .into_iter()
+                        .map(let_entry)
+                        .collect::<Result<_>>()?,
                     body,
                 },
                 _ => Control::Match {
                     subject: first,
-                    arms: body,
+                    arms: body.into_iter().map(match_arm).collect::<Result<_>>()?,
                 },
             })
         }
@@ -393,7 +439,8 @@ mod tests {
           (module nodes
             (define (f x) (let (x x) (begin (if x (match x (_ x)) '(if x)))))
             (define g (lambda (x) (let ((x x)) (begin (if x (match x (_ x)) '(if x))))))
-            (define q (quasiquote (if (unquote (if true 1 2))))))
+            (define q (quasiquote (if (unquote (if true 1 2)))))
+            (define typed (let (x : s32 4) x)))
         "#,
                 vec![],
             )
@@ -404,25 +451,33 @@ mod tests {
             _ => panic!(),
         };
         assert_eq!(rhs(2), rhs(3));
-        let Node(Lambda { body, .. }) = rhs(2) else {
+        let Node(Lambda { params, body }) = rhs(2) else {
             panic!()
         };
         let Node(Let { bindings, body }) = &body[0] else {
             panic!()
         };
-        let List(bindings) = bindings.as_ref() else {
-            panic!()
-        };
-        let List(pair) = &bindings[0] else { panic!() };
-        assert!(matches!(&pair[..], [Local {key:a,..}, Local {key:b,..}] if a != b));
+        let entry = &bindings[0];
+        assert!(entry.annotation.is_none());
+        assert_ne!(entry.slot.key, params[0].key);
+        assert!(matches!(&entry.initializer, Local {key,..} if key == &params[0].key));
         let Node(Begin(block)) = &body[0] else {
             panic!()
         };
         let Node(If { test, yes, no }) = &block[0] else {
             panic!()
         };
-        assert_eq!(**test, pair[0]);
-        assert!(matches!(**yes, Node(Match { .. })));
+        assert!(matches!(&**test, Local {key,..} if key == &entry.slot.key));
+        let Node(Match { subject, arms }) = yes.as_ref() else {
+            panic!()
+        };
+        assert_eq!(subject, test);
+        assert!(matches!(&arms[0].pattern, Form::Sym(name) if name == "_"));
+        assert_eq!(arms[0].body, **test);
+        let Node(Let { bindings, .. }) = rhs(5) else {
+            panic!()
+        };
+        assert!(matches!(&bindings[0].annotation, Some(Form::Sym(name)) if name == "s32"));
         let List(quoted) = no.as_ref() else { panic!() };
         assert!(matches!(quoted[1], List(_)));
         let List(template) = rhs(4) else { panic!() };

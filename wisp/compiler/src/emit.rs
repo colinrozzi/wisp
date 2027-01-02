@@ -5,9 +5,9 @@
 //! Every Wisp value is the runtime's `value`. A top-level `(define f (lambda ...))` becomes
 //! a Granite fn; any other top-level define becomes a nullary fn giving its value, evaluated
 //! once on first use and kept (the interpreter evaluates it once, at load).
-//! A lambda used as a value becomes the runtime's closure variant with its body an
-//! `(compiled-entry id)`, its captured values in its parameter slot and its home `#compiled`; a
-//! generated dispatcher switches on the id (Granite has no indirect calls). A builtin is
+//! A lambda used as a value becomes the runtime's closure variant with body
+//! `(compiled-entry id captures)` and home `#compiled`. A generated dispatcher switches
+//! on the id (Granite has no indirect calls). A builtin is
 //! called by name through the runtime's `call-builtin`. A failure in any argument is
 //! returned at once, as the interpreter returns it. Every compiled function entry charges
 //! one step from `$wisp-steps`, so compiled code never runs unmetered: a loop is a function
@@ -23,7 +23,7 @@
 //! first use, so constructors, accessors, type checks and `match` are the runtime's.
 
 use crate::contract;
-use crate::read::{Control, Form, NumberType, check_builtin, read_forms};
+use crate::read::{Control, Form, MatchArm, NumberType, Slot, check_builtin, read_forms};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -312,12 +312,16 @@ fn pure(e: &Form) -> bool {
         | Form::Private { .. }
         | Form::Local { .. }
         | Form::Sym(..) => true,
-        Form::CondOperand { .. } => false,
+        Form::Control(Control::Cond { clauses, call }) => {
+            clauses[1..]
+                .iter()
+                .all(|c| items(c).is_some_and(|xs| xs.iter().all(pure)))
+                && call[1..].iter().all(pure)
+        }
         Form::Control(Control::If { test, yes, no }) => pure(test) && pure(yes) && pure(no),
         Form::Control(Control::Begin(body)) => body.iter().all(pure),
         Form::Control(Control::Let { bindings, body }) => {
-            let_bindings(bindings).is_some_and(|b| b.iter().filter_map(|b| b.get(1)).all(pure))
-                && body.iter().all(pure)
+            bindings.iter().all(|b| pure(&b.initializer)) && body.iter().all(pure)
         }
         Form::Control(Control::Lambda { .. } | Control::Match { .. } | Control::Invalid(_)) => {
             false
@@ -349,22 +353,8 @@ fn items(e: &Form) -> Option<&[Form]> {
     }
 }
 
-/// Require a resolved binder for every parameter, including lifted lambdas.
-fn parameter_slots(params: &Form) -> Result<Vec<String>, String> {
-    let params = items(params).ok_or("lambda expects a parameter list")?;
-    let mut slots = Vec::with_capacity(params.len());
-    for param in params {
-        let Form::Local { key, .. } = param else {
-            return Err("lambda parameters are symbols".into());
-        };
-        slots.push(key.clone());
-    }
-    Ok(slots)
-}
-
-/// The frontend normalizes both spellings of let to a list of bindings.
-fn let_bindings(e: &Form) -> Option<Vec<&[Form]>> {
-    items(e)?.iter().map(items).collect()
+fn parameter_slots(params: &[Slot]) -> Vec<String> {
+    params.iter().map(|p| p.key.clone()).collect()
 }
 
 /// Decode one module after its dependencies have been linked in the frontend.
@@ -911,6 +901,16 @@ fn pattern_names(pattern: &Form, out: &mut Vec<String>) -> Result<(), String> {
     Ok(())
 }
 
+fn show_body(header: &str, body: &[Form]) -> String {
+    format!(
+        "({})",
+        std::iter::once(header.to_string())
+            .chain(body.iter().map(shown))
+            .collect::<Vec<_>>()
+            .join(" ")
+    )
+}
+
 /// A form as source, for an error to name it.
 fn shown(e: &Form) -> String {
     match e {
@@ -922,17 +922,45 @@ fn shown(e: &Form) -> String {
         Form::Float { value, .. } => format!("{value:?}"),
         Form::Str(s) => granite_string(s),
         Form::Bytes(b) => granite_string(&String::from_utf8_lossy(b)),
-        Form::CondOperand { clause, .. } => shown(clause),
-        Form::Control(node) => {
-            let (name, parts) = node.parts();
-            format!(
-                "({})",
-                std::iter::once(name.to_string())
-                    .chain(parts.into_iter().map(shown))
+        Form::Control(node) => match node {
+            Control::If { test, yes, no } => {
+                format!("(if {} {} {})", shown(test), shown(yes), shown(no))
+            }
+            Control::Begin(body) => show_body("begin", body),
+            Control::Lambda { params, body } => {
+                let names = params
+                    .iter()
+                    .map(|p| p.name.as_str())
                     .collect::<Vec<_>>()
-                    .join(" ")
-            )
-        }
+                    .join(" ");
+                show_body(&format!("lambda ({names})"), body)
+            }
+            Control::Let { bindings, body } => {
+                let pairs = bindings
+                    .iter()
+                    .map(|entry| {
+                        let ty = entry
+                            .annotation
+                            .as_ref()
+                            .map(|t| format!(" : {}", shown(t)))
+                            .unwrap_or_default();
+                        format!("({}{} {})", entry.slot.name, ty, shown(&entry.initializer))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                show_body(&format!("let ({pairs})"), body)
+            }
+            Control::Match { subject, arms } => {
+                let cases = arms
+                    .iter()
+                    .map(|arm| format!("({} {})", shown(&arm.pattern), shown(&arm.body)))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("(match {} {cases})", shown(subject))
+            }
+            Control::Cond { clauses, .. } => show_body("cond", &clauses[1..]),
+            Control::Invalid(reason) => format!("#<invalid {reason}>"),
+        },
         Form::List(v) => {
             format!("({})", v.iter().map(shown).collect::<Vec<_>>().join(" "))
         }
@@ -1312,7 +1340,6 @@ impl Emitter {
             Form::Sym(s) | Form::Private { key: s, .. } => self.global_value(s, None),
             Form::Home { name, module } => self.global_value(name, Some(module)),
             Form::List(v) if v.is_empty() => Err("() can't be evaluated".into()),
-            Form::CondOperand { argument, .. } => self.expr(argument, locals),
             Form::Control(node) => self.control(node, locals),
             Form::List(v) => self.form(v, locals),
             other => Err(format!("{other:?} isn't in the compiled subset")),
@@ -1342,7 +1369,7 @@ impl Emitter {
             Some(Global::Value { granite }) => format!("({granite})"),
             Some(Global::Fn { adapter, .. }) => {
                 format!(
-                    "(closure (list-new value) (compiled-entry {adapter}) (list-new binding) \"#compiled\")"
+                    "(closure (list-new parameter) (compiled-entry {adapter} (list-new value)) (list-new binding) \"#compiled\")"
                 )
             }
             Some(Global::Ctor {
@@ -1480,8 +1507,20 @@ impl Emitter {
         result
     }
 
+    // Selection and capture analysis must use the same linked binding.
+    fn cond_view<'a>(&self, clauses: &'a [Form], call: &'a [Form]) -> &'a [Form] {
+        let target = match &call[0] {
+            Form::Home { name, module } => self.lookup_global(name, Some(module)),
+            Form::Private { key, .. } => self.lookup_global(key, None),
+            Form::Sym(name) => self.lookup_global(name, None),
+            _ => return call,
+        };
+        if target.is_some() { call } else { clauses }
+    }
+
     fn control(&mut self, node: &Control, locals: &[Local]) -> Result<String, String> {
         match node {
+            Control::Cond { clauses, call } => self.form(self.cond_view(clauses, call), locals),
             Control::Invalid(reason) if !self.conditional => Err(reason.clone()),
             Control::Invalid(reason) => {
                 eprintln!("warning: {}.{}: {reason}", self.module, self.definition);
@@ -1498,16 +1537,15 @@ impl Emitter {
             }
             Control::Begin(body) => self.body(body, locals),
             Control::Let { bindings, body } => {
-                let bindings = let_bindings(bindings)
-                    .ok_or("let expects (name value) or ((name value) ...)")?;
                 // every value is compiled outside the let: no binding sees another
                 let mut inner = locals.to_vec();
                 let mut values = vec![];
-                for pair in bindings {
-                    let [name, value] = pair else {
-                        return Err("let in the compiled subset takes (name value)".into());
-                    };
-                    let name = sym(name).ok_or("expected a resolved let slot")?;
+                for entry in bindings {
+                    if entry.annotation.is_some() {
+                        return Err("typed let isn't in the compiled subset".into());
+                    }
+                    let value = &entry.initializer;
+                    let name = entry.slot.key.as_str();
                     let n = self.fresh(name);
                     values.push((n.clone(), self.expr(value, locals)?));
                     inner.push(Local {
@@ -1593,14 +1631,11 @@ impl Emitter {
     fn matching(
         &mut self,
         subject: &Form,
-        cases: &[Form],
+        cases: &[MatchArm],
         locals: &[Local],
     ) -> Result<String, String> {
         let mut arms = Vec::new();
-        for arm in cases {
-            let Some([pattern, body]) = items(arm) else {
-                return Err("match expects ((case bindings...) body) arms".into());
-            };
+        for MatchArm { pattern, body } in cases {
             let mut names = Vec::new();
             pattern_names(pattern, &mut names)?;
             if (1..names.len()).any(|i| names[..i].contains(&names[i])) {
@@ -1659,10 +1694,6 @@ impl Emitter {
         let Some((clause, rest)) = clauses.split_first() else {
             return Ok("(nil)".into());
         };
-        let clause = match clause {
-            Form::CondOperand { clause, .. } => clause.as_ref(),
-            other => other,
-        };
         let parts = items(clause)
             .filter(|p| !p.is_empty())
             .ok_or("cond expects clauses like (test body ...)")?;
@@ -1687,39 +1718,64 @@ impl Emitter {
 
     /// Inner binders always have higher slots than the enclosing scope.
     /// Select captures in first-use order without reconstructing scopes.
-    fn captures(e: &Form, locals: &[Local], out: &mut Vec<Local>) {
+    fn captures(&self, e: &Form, locals: &[Local], out: &mut Vec<Local>) {
         match e {
             Form::Local { key, .. } if !out.iter().any(|l| &l.name == key) => {
                 if let Some(local) = locals.iter().find(|l| &l.name == key) {
                     out.push(local.clone());
                 }
             }
-            Form::CondOperand { clause, argument } => {
-                Self::captures(clause, locals, out);
-                Self::captures(argument, locals, out);
+            Form::Control(node) => {
+                let mut visit = |x: &Form| self.captures(x, locals, out);
+                match node {
+                    Control::If { test, yes, no } => {
+                        visit(test);
+                        visit(yes);
+                        visit(no);
+                    }
+                    Control::Begin(body) | Control::Lambda { body, .. } => {
+                        body.iter().for_each(visit)
+                    }
+                    Control::Let { bindings, body } => {
+                        for entry in bindings {
+                            visit(&entry.initializer);
+                        }
+                        body.iter().for_each(visit);
+                    }
+                    Control::Match { subject, arms } => {
+                        visit(subject);
+                        for arm in arms {
+                            visit(&arm.body);
+                        }
+                    }
+                    Control::Cond { clauses, call } => {
+                        self.cond_view(clauses, call).iter().for_each(visit)
+                    }
+                    Control::Invalid(_) => {}
+                }
             }
-            Form::Control(node) => node
-                .parts()
-                .1
-                .into_iter()
-                .for_each(|x| Self::captures(x, locals, out)),
-            Form::List(xs) => xs.iter().for_each(|x| Self::captures(x, locals, out)),
+            Form::List(xs) => xs.iter().for_each(|x| self.captures(x, locals, out)),
             _ => {}
         }
     }
 
     /// A lambda as a value: lift its body into `(fn wisp-lambda-ID ((cap) (args)) value)`,
     /// capturing the locals it uses.
-    fn lambda(&mut self, params: &Form, body: &[Form], locals: &[Local]) -> Result<String, String> {
-        let params = parameter_slots(params)?;
+    fn lambda(
+        &mut self,
+        params: &[Slot],
+        body: &[Form],
+        locals: &[Local],
+    ) -> Result<String, String> {
+        let params = parameter_slots(params);
         let mut captured = Vec::new();
         for f in body {
-            Self::captures(f, locals, &mut captured);
+            self.captures(f, locals, &mut captured);
         }
         let id = self.lift(&params, &captured, body)?;
         let caps: Vec<String> = captured.iter().map(|l| l.expr.clone()).collect();
         Ok(format!(
-            "(closure {} (compiled-entry {id}) (list-new binding) \"#compiled\")",
+            "(closure (list-new parameter) (compiled-entry {id} {}) (list-new binding) \"#compiled\")",
             Self::list_of(&caps)
         ))
     }
@@ -1805,7 +1861,7 @@ pub(crate) fn emit_wisp_shared(
         for (name, value) in &m.defines {
             let granite = format!("w--{}--{}", mangle(&m.name), mangle(name));
             let lambda = match value {
-                Form::Control(Control::Lambda { params, .. }) => items(params),
+                Form::Control(Control::Lambda { params, .. }) => Some(params),
                 _ => None,
             };
             match lambda {
@@ -1983,7 +2039,7 @@ pub(crate) fn emit_wisp_shared(
                     let Form::Control(Control::Lambda { params, body }) = value else {
                         unreachable!()
                     };
-                    let params = parameter_slots(params)?;
+                    let params = parameter_slots(params);
                     let locals: Vec<Local> = params
                         .iter()
                         .map(|p| Local {
@@ -2110,7 +2166,7 @@ pub(crate) fn emit_wisp_shared(
         "(fn wisp-builtin ((name string) (args (list value))) value\n  {builtins})\n\n"
     ));
     out.push_str(
-        "(fn wisp-call ((f value) (args (list value))) value\n  (value-case f\n    ((closure cap body ignored-env home)\n      (match body\n        ((compiled-entry id) (wisp-dispatch id cap args))\n        ((ordinary expr) (failure \"value is not callable\"))\n        ((lowered node) (failure \"value is not callable\"))))\n    ((builtin name) (wisp-builtin name args))\n    ((constructor name id case-name types) (apply-constructor name id case-name types args))\n    ((field-reader name id index) (apply-field name id index args))\n    (else (failure \"value is not callable\"))))\n",
+        "(fn wisp-call ((f value) (args (list value))) value\n  (value-case f\n    ((closure ignored-params body ignored-env home)\n      (match body\n        ((compiled-entry id cap) (wisp-dispatch id cap args))\n        ((ordinary expr) (failure \"value is not callable\"))\n        ((lowered node origin) (failure \"value is not callable\"))))\n    ((builtin name) (wisp-builtin name args))\n    ((constructor name id case-name types) (apply-constructor name id case-name types args))\n    ((field-reader name id index) (apply-field name id index args))\n    (else (failure \"value is not callable\"))))\n",
     );
     // the package's interface: the entry module's contracted provides, as typed exports, then
     // each shared module's
