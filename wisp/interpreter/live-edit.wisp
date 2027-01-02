@@ -68,12 +68,13 @@
               (if (string=? op "diff") (edit-summary doc 0 1 (list-new value))
                 (if (string=? op "changes") (edit-summary doc 0 0 (list-new value))
                   (if (string=? op "discard") (checked-discard doc "" 0)
-                    (failure "unknown edit command")))))
+                    (if (string=? op "reset") (failure "reset expects a definition name") (failure "unknown edit command"))))))
             (if (if (i32.eq (list-len args) 2) (symbol? (list-get args 1)) 0)
               (let (key (symbol-name (list-get args 1)))
                 (if (string=? op "source") (definition-source doc key)
-                  (if (string=? op "discard") (checked-discard doc key 0) (failure "unknown edit command"))))
-              (failure "expected define, source, changes, diff, discard or save"))))))))
+                  (if (string=? op "reset") (discard-one doc key)
+                    (if (string=? op "discard") (checked-discard doc key 0) (failure "unknown edit command")))))
+              (failure "expected define, source, changes, diff, discard, reset or save"))))))))
 
 ; Skip complete forms with the existing reader. An include can change the
 ; number of evaluated forms, so refuse ambiguous input rather than guessing.
@@ -208,7 +209,7 @@
         (if (if (string-len key) (string=? key (change.key c)) 1)
           (let (old (lookup-local (change.key c) (global.get $bindings) (i32.sub (list-len (global.get $bindings)) 1)))
             (if (replacement-risk? old (change.replacement c))
-              (failure (string-append "discard needs an explicit reset for " (change.key c)))
+              (failure (string-append "discard needs an explicit reset: (reset " (string-append (change.key c) ")")))
               (checked-discard doc key (i32.add i 1))))
           (checked-discard doc key (i32.add i 1)))))))
 

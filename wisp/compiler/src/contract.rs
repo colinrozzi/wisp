@@ -25,7 +25,6 @@
 
 use crate::emit;
 use crate::read::Form;
-use std::collections::BTreeSet;
 
 /// The records a module's contracts may name: each its owner (the module that declares
 /// it: the entry module's own, or a required module's provided one), its name and its
@@ -71,20 +70,18 @@ impl<'a> Boundary<'a> {
         }
     }
 
-    fn record(&self, name: &str) -> Option<&'a Vec<(String, Form)>> {
-        self.records
-            .iter()
-            .find(|(_, n, _)| n == name)
-            .map(|(_, _, f)| f)
+    fn owner<'b>(&'b self, ty: &'b Form) -> &'b str {
+        match ty {
+            Form::Home { module, .. } => module,
+            _ => self.module,
+        }
     }
 
-    /// The module that declares record `name`.
-    fn owner(&self, name: &str) -> &'a str {
+    fn record(&self, ty: &Form) -> Option<&'a Vec<(String, Form)>> {
         self.records
             .iter()
-            .find(|(_, n, _)| n == name)
-            .map(|(o, _, _)| o.as_str())
-            .unwrap_or(self.module)
+            .find(|(owner, n, _)| owner == self.owner(ty) && n == sym_of(ty))
+            .map(|(_, _, fields)| fields)
     }
 
     fn next(&mut self) -> usize {
@@ -95,16 +92,14 @@ impl<'a> Boundary<'a> {
     /// The Granite type for a contract, or why it has none (yet).
     fn contract_type(&self, c: &Form) -> Result<String, String> {
         match c {
-            Form::Sym(s) => match s.as_str() {
+            Form::Sym(s) | Form::Home { name: s, .. } => match s.as_str() {
                 "s32" | "s64" | "u16" | "u32" | "u64" | "bool" => Ok(s.clone()),
                 // a Wisp string is bytes, not UTF-8 text (bytes->string of a blob, a "\xff"
                 // literal), and a CGRF string must be UTF-8 (pack-abi refuses one that isn't),
                 // so it crosses as a packed list<u8>: any bytes, as the interpreter keeps them
                 "string" => Ok("(list u8)".into()),
                 "bytes" => Err("bytes contracts aren't in the compiled boundary yet".into()),
-                other if self.record(other).is_some() => {
-                    Ok(granite_record(self.owner(other), other))
-                }
+                other if self.record(c).is_some() => Ok(granite_record(self.owner(c), other)),
                 other => Err(format!(
                     "contract {other} has no Pack type in the compiled boundary"
                 )),
@@ -137,6 +132,7 @@ impl<'a> Boundary<'a> {
     /// holds), for the typed lists and compounds a conversion builds.
     fn type_value(&self, c: &Form) -> String {
         match c {
+            Form::Home { .. } => format!("(nominal-at {})", self.record_id(c)),
             Form::Sym(s) => format!("(symbol \"{s}\")"),
             Form::List(v) if v.len() == 3 => format!(
                 "(result-type {} {})",
@@ -153,10 +149,14 @@ impl<'a> Boundary<'a> {
     }
 
     /// A record's type id on this side.
-    fn record_id(&self, name: &str) -> String {
+    fn record_id(&self, c: &Form) -> String {
+        let name = sym_of(c);
         match self.side {
-            Side::Package => format!("({})", emit::record_id_fn(self.owner(name), name)),
-            Side::Actor => format!("(type-index \"{name}\")"),
+            Side::Package => format!("({})", emit::record_id_fn(self.owner(c), name)),
+            Side::Actor => format!(
+                "(owned-type-index \"{name}\" \"{}\" (i32.sub (list-len (global.get $types)) 1))",
+                self.owner(c)
+            ),
         }
     }
 
@@ -164,7 +164,7 @@ impl<'a> Boundary<'a> {
     fn wisp_value(&mut self, c: &Form, expr: &str) -> Result<String, String> {
         let t = self.contract_type(c)?;
         Ok(match c {
-            Form::Sym(s) => match s.as_str() {
+            Form::Sym(s) | Form::Home { name: s, .. } => match s.as_str() {
                 "s32" => format!("(integer {expr})"),
                 "s64" => format!("(wide-integer {expr})"),
                 "u16" | "u32" => format!("({s}-value (s32 {expr}))"),
@@ -173,7 +173,7 @@ impl<'a> Boundary<'a> {
                 "string" => format!("(text (string-from-bytes {expr}))"),
                 name => {
                     // a record: the runtime's aggregate, each field converted by its type
-                    let fields = self.record(name).ok_or("no such record")?;
+                    let fields = self.record(c).ok_or("no such record")?;
                     let n = self.next();
                     let mut items = String::from("(list-new value)");
                     for (f, ft) in fields {
@@ -182,7 +182,7 @@ impl<'a> Boundary<'a> {
                     }
                     self.helpers.push(format!(
                         "(fn wisp-rin-{n} ((r {t})) value\n  (aggregate \"{name}\" {id} \"{name}\" {items}))",
-                        id = self.record_id(name)
+                        id = self.record_id(c)
                     ));
                     format!("(wisp-rin-{n} {expr})")
                 }
@@ -235,7 +235,7 @@ impl<'a> Boundary<'a> {
         let name = format!("wisp-check-{n}");
         let refuse = format!("(err {t} string \"{}\")", contract_text(c));
         let body = match c {
-            Form::Sym(s) => match s.as_str() {
+            Form::Sym(s) | Form::Home { name: s, .. } => match s.as_str() {
                 "s32" => format!("(value-case v ((integer x) (ok s32 string x)) (else {refuse}))"),
                 "s64" => format!(
                     "(value-case v ((wide-integer x) (ok s64 string x)) ((integer x) (ok s64 string (i64.extend_i32_s x))) (else {refuse}))"
@@ -251,9 +251,9 @@ impl<'a> Boundary<'a> {
                         "(value-case v ((text x) (ok {t} string (string-to-bytes x))) (else {refuse}))"
                     )
                 }
-                rname => {
+                _ => {
                     // a record: this side's type, then each field checked in order
-                    let fields = self.record(rname).ok_or("no such record")?;
+                    let fields = self.record(c).ok_or("no such record")?;
                     let checks = fields
                         .iter()
                         .map(|(_, ft)| self.wisp_check(ft))
@@ -267,7 +267,7 @@ impl<'a> Boundary<'a> {
                     }
                     format!(
                         "(value-case v\n    ((aggregate name id case-name fields)\n      (if (i32.and (i32.eq id {id}) (i32.eq (list-len fields) {count}))\n        {built}\n        {refuse}))\n    (else {refuse}))",
-                        id = self.record_id(rname),
+                        id = self.record_id(c),
                         count = fields.len()
                     )
                 }
@@ -312,14 +312,14 @@ impl<'a> Boundary<'a> {
 
 fn sym_of(e: &Form) -> &str {
     match e {
-        Form::Sym(s) => s,
+        Form::Sym(s) | Form::Home { name: s, .. } => s,
         _ => "",
     }
 }
 
 fn contract_text(c: &Form) -> String {
     match c {
-        Form::Sym(s) => s.clone(),
+        Form::Sym(s) | Form::Home { name: s, .. } => s.clone(),
         Form::List(v) => format!(
             "({})",
             v.iter().map(contract_text).collect::<Vec<_>>().join(" ")
@@ -362,14 +362,16 @@ fn arrow<'c>(
 }
 
 /// The records a contract names, and the records their fields name, in first-use order.
-fn used_records(c: &Form, records: &Records, out: &mut Vec<String>) {
+fn used_records(c: &Form, records: &Records, out: &mut Vec<usize>) {
     match c {
-        Form::Sym(s) => {
-            if let Some((_, _, fields)) = records.iter().find(|(_, n, _)| n == s)
-                && !out.contains(s)
+        Form::Home { name, module } => {
+            if let Some(i) = records
+                .iter()
+                .position(|(owner, n, _)| owner == module && n == name)
+                && !out.contains(&i)
             {
-                out.push(s.clone());
-                for (_, ft) in fields {
+                out.push(i);
+                for (_, ft) in &records[i].2 {
                     used_records(ft, records, out);
                 }
             }
@@ -397,13 +399,10 @@ pub(crate) fn records_decl(
     let b = Boundary::new(module, records, Side::Package);
     let mut out = String::new();
     // a record's field types are declared before it
-    let mut done = BTreeSet::new();
-    for r in used.iter().rev() {
-        if !done.insert(r.clone()) {
-            continue;
-        }
-        let mut decl = format!("(record {}", granite_record(b.owner(r), r));
-        for (f, ft) in b.record(r).unwrap() {
+    for &index in used.iter().rev() {
+        let (owner, r, fields) = &records[index];
+        let mut decl = format!("(record {}", granite_record(owner, r));
+        for (f, ft) in fields {
             let t = b
                 .contract_type(ft)
                 .map_err(|e| format!("{module}: record {r}, field {f}: {e}"))?;

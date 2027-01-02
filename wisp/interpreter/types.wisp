@@ -4,46 +4,73 @@
 (global $bindings (list binding) mut 0)
 (global $current-module string mut 0)
 
-; Prefer the declaring module's own nominal id. A unique foreign type
-; remains available for contract schemas and compiled package interfaces.
+; The registry tracks identity, independently of what is in scope.
 (fn owned-type-index ((name string) (owner string) (index s32)) s32
   (if (i32.lt_s index 0) -1
     (let (t (list-get (global.get $types) index))
       (if (if (string=? name (named-type.name t)) (string=? owner (named-type.owner t)) 0)
         index (owned-type-index name owner (i32.sub index 1))))))
 
-(fn foreign-type-index ((name string) (index s32) (found s32)) s32
-  (if (i32.lt_s index 0) found
-    (let (t (list-get (global.get $types) index))
-      (if (string=? name (named-type.name t))
-        (if (i32.lt_s found 0) (foreign-type-index name (i32.sub index 1) index)
-          (if (string=? (named-type.owner t) (named-type.owner (list-get (global.get $types) found)))
-            (foreign-type-index name (i32.sub index 1) found) -1))
-        (foreign-type-index name (i32.sub index 1) found)))))
+; Only visible constructors can supply a bare spelling. Multiple aliases
+; of one constructor still identify a single declaration. -2 means ambiguous.
+(fn visible-type-index ((name string) (env (list binding)) (i s32) (found s32)) s32
+  (if (i32.lt_s i 0) found
+    (let (next (value-case (binding.item (list-get env i))
+                  ((constructor label id tag fields)
+                    (if (string=? name (named-type.name (list-get (global.get $types) id)))
+                      (if (i32.or (i32.lt_s found 0) (i32.eq found id)) id -2) found))
+                  (else found)))
+      (if (i32.eq next -2) -2 (visible-type-index name env (i32.sub i 1) next)))))
 
-; An imported constructor disambiguates records with the same spelling.
-(fn imported-type-index ((name string) (last s32)) s32
-  (let (env (global.get $bindings))
-    (value-case (lookup-local name env (i32.sub (list-len env) 1))
-      ((constructor record-name id tag fields)
-        (if (string=? tag record-name) id (foreign-type-index name last -1)))
-      (else (foreign-type-index name last -1)))))
+(fn type-aliases ((name string) (env (list binding)) (i s32) (out string)) string
+  (if (i32.ge_s i (list-len env)) out
+    (let (entry (list-get env i))
+      (type-aliases name env (i32.add i 1)
+        (value-case (binding.item entry)
+          ((constructor label id tag fields)
+            (if (string=? name (named-type.name (list-get (global.get $types) id)))
+              (string-append (if (string-len out) (string-append out " or ") "") (binding.name entry)) out))
+          (else out))))))
+
+(fn type-problem ((name string) (fallback string)) string
+  (if (i32.eq (type-index name) -2)
+    (string-append name (string-append " is ambiguous: use " (type-aliases name (global.get $bindings) 0 "")))
+    fallback))
+
+; Errors on composite types should point at the ambiguous leaf.
+(fn type-diagnostic ((ty value) (fallback string)) string
+  (let (why (ambiguous-type ty))
+    (if (string-len why) why fallback)))
+(fn ambiguous-type ((ty value)) string
+  (if (sequence? ty) (ambiguous-component (items-of ty) 1)
+    (type-problem (symbol-name ty) "")))
+(fn ambiguous-component ((xs (list value)) (i s32)) string
+  (if (i32.ge_s i (list-len xs)) ""
+    (let (why (ambiguous-type (list-get xs i)))
+      (if (string-len why) why (ambiguous-component xs (i32.add i 1))))))
 
 (fn type-index ((name string)) s32
   (let (last (i32.sub (list-len (global.get $types)) 1))
     (let (own (owned-type-index name (global.get $current-module) last))
       (if (i32.ge_s own 0) own
-        (if (string-len (global.get $current-module)) (imported-type-index name last)
-          (foreign-type-index name last -1))))))
+        (let (host (owned-type-index name "" last))
+          (if (i32.or (i32.ge_s host 0) (i32.eq (string-len (global.get $current-module)) 0)) host
+            (let (env (global.get $bindings))
+              (let (i (i32.sub (list-len env) 1))
+                (value-case (lookup-local name env i)
+                  ((constructor label id tag fields) (if (string=? label tag) id (visible-type-index name env i -1)))
+                  (else (visible-type-index name env i -1)))))))))))
 
 (fn primitive-type-name? ((name string)) s32
   (i32.or (cast-type? name) (i32.or (string=? name "string") (i32.or (string=? name "bool") (string=? name "unit")))))
+
+(include "resolved-types.wisp")
 
 (fn known-type? ((ty value) (self string)) s32
   (if (symbol? ty)
     (let (name (symbol-name ty))
       (i32.or (primitive-type-name? name)
-        (i32.or (string=? name self) (i32.ge_s (type-index name) 0))))
+        (i32.or (string=? name self) (i32.ge_s (reference-index ty) 0))))
     (value-case ty ((sequence parts) (known-compound-type? parts self)) (else 0))))
 
 (fn value-has-type? ((v value) (ty value)) s32
@@ -65,7 +92,7 @@
         ((compound actual case-name fields) (same-type? actual ty))
         ((text s) (string=? name "string"))
         ((aggregate type-name id case-name fields)
-          (let (index (type-index name))
+          (let (index (reference-index ty))
             (if (i32.lt_s index 0) 0
               (i32.eq id (named-type.id (list-get (global.get $types) index))))))
         (else 0)))))
@@ -112,10 +139,10 @@
     (if (i32.or (i32.eq (list-len parts) 2)
           (if (i32.eq (list-len parts) 3) (string=? (symbol-name (list-get parts 1)) ":") 0))
       (let (name (list-get parts 0))
-        (let (ty (list-get parts (i32.sub (list-len parts) 1)))
+        (let (ty (resolve-type (list-get parts (i32.sub (list-len parts) 1)) self))
           (if (i32.eq (symbol? name) 0) (failure (string-append "expected a name in " (show (quote-value field))))
             (if (known-type? ty self) (sequence (list-push (list-push (list-new value) name) ty))
-              (failure (string-append (symbol-name name) (string-append ": unsupported type " (show-type (quote-value ty)))))))))
+              (failure (string-append (symbol-name name) (string-append ": " (type-diagnostic ty (string-append "unsupported type " (show-type (quote-value ty)))))))))))
       (failure "expected (name type) or (name : type)"))))
 
 (fn field-name ((field value)) string (symbol-name (list-get (items-of field) 0)))
@@ -163,7 +190,7 @@
           (if (i32.or (string=? name "") (case-present? cases name (i32.sub index 1)))
             (failure "invalid or duplicate variant case")
             (if (validate-case-types parts 1 self) (validate-cases cases (i32.add index 1) self)
-              (failure "unsupported variant payload type"))))))))
+              (failure (type-diagnostic (sequence parts) "unsupported variant payload type")))))))))
 
 (fn apply-constructor ((name string) (id s32) (case-name string) (types (list value)) (args (list value))) value
   (let (checked (check-arguments types args 0))

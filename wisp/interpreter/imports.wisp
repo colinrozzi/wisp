@@ -91,4 +91,7 @@
   (let (at (import-index imports (i32.sub (list-len imports) 1) (imported.name entry)))
     (if (i32.lt_s at 0) (nil)
       (let (prior (list-get imports at))
-        (if (same-import? prior entry) (nil) (import-conflict prior entry))))))
+        (if (same-import? prior entry) (nil)
+          (if (imported.shadowed prior)
+            (failure (string-append "conflicting import: session defines " (imported.name prior)))
+            (import-conflict prior entry)))))))

@@ -146,6 +146,8 @@
 (fn macro-named ((name string) (macros (list binding))) value
   (lookup-local name macros (i32.sub (list-len macros) 1)))
 
+(include "record-sites.wisp")
+
 ; TOP is 1 for a top-level form and the forms of a begin there, and MADE is 1 for syntax a
 ; macro produced. Only that counts against the step limit: the rest is as long as its source.
 (fn expand-macro-form ((form value) (depth s32) (top s32) (made s32)) value
@@ -166,7 +168,7 @@
                             (expand-macro-items items 0 (i32.add depth 1) (if top (string=? name "begin") 0) made (list-new value)))
                           (else form)))
                       (let (expanded (expand-transformer definition form))
-                        (if (failed? expanded) expanded (expand-macro-form expanded (i32.add depth 1) top 1))))))))))))))
+                        (if (failed? expanded) expanded (expand-macro-form (if top (expansion-sites definition form expanded) expanded) (i32.add depth 1) top 1))))))))))))))
 ; Top-level forms that aren't expanded as a whole: a module expands its own body, with its
 ; own macros, and provide and require name things, macros among them, rather than use them.
 (fn unexpanded? ((name string)) s32

@@ -2080,3 +2080,233 @@ fn macro_introduced_definitions_are_private() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn resolved_records_across_frontends() {
+    use pack::abi::Value;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dir = root.join(format!("target/resolved-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = r#"(module a (provide box mk read build pts)
+        (record pt (x s32)) (record box (p pt))
+        (define (mk n) (pt n))
+        (define (read b) (pt.x (box.p b)))
+        (define-syntax pts (syntax-rules () ((_) (list-new pt))))
+        (define-syntax build (syntax-rules ()
+          ((_ g) (begin (record generated (x s32))
+                        (define (g v)
+                          (if (= v 0) (generated.x v)
+                            (if (= v 1) (list-len (list-push (list-new generated) v))
+                              (match (generated (generated.x (generated v))) ((generated q) q))))))))))"#;
+    let m = r#"(module m (provide (contract-out (good (-> s32 s32)) (bad (-> s32 s32))
+        (generated-f (-> s32 s32)) (second-f (-> s32 s32)) (make-box (-> s32 b/box)) (count (-> s32 s32))))
+        (require (prefix-in b/ a) "./a.wisp")
+        (record pt (z s32)) (define point pt) (record alias-holder (item point)) (record holder (p b/box))
+        (record generated (local s32)) (b/build generated-f) (b/build second-f)
+        (define (make-box n) (b/box (b/mk n)))
+        (define (good n) (b/read (holder.p (holder (make-box n)))))
+        (define (bad n) (b/read (b/box (alias-holder.item (alias-holder (pt n))))))
+        (define (count n) (list-len (list-push (b/pts) (b/mk n)))))"#;
+    std::fs::write(dir.join("a.wisp"), a).unwrap();
+    std::fs::write(dir.join("m.wisp"), m).unwrap();
+    let mut session = wisp_compiler::interpreter::Interpreter::load(compile_big(
+        &root.join("../interpreter/evaluator.wisp"),
+        &dir.join("session"),
+    ))
+    .unwrap();
+    let result = session.evaluate(&format!("{a} {m} (require m)")).unwrap();
+    assert_eq!(result, "()");
+    let package = wisp_compiler::wisp_package(
+        &dir.join("m.wisp"),
+        &[root.join("..")],
+        &root.join("../interpreter/runtime.wisp"),
+        &[],
+    )
+    .unwrap();
+    let mut pkg = Package::compile(&package.source, "m");
+    match pkg.call(
+        "wisp:module/m.wisp-pkg--m--make-box",
+        Value::Tuple(vec![Value::S32(1_000_000), Value::S32(20)]),
+    ) {
+        Value::Result { value: Ok(v), .. } => {
+            assert!(matches!(*v, Value::Record { ref type_name, .. } if type_name == "wr--a--box"))
+        }
+        other => panic!("{other:?}"),
+    }
+    // Exercise actor registration with both load orders. The local test host
+    // cannot start a Theater package, so stub just that call.
+    let actor = dir.join("actor");
+    std::fs::create_dir_all(&actor).unwrap();
+    for file in std::fs::read_dir(root.join("../interpreter")).unwrap() {
+        let file = file.unwrap();
+        if file.path().extension().is_some_and(|ext| ext == "wisp") {
+            std::fs::copy(file.path(), actor.join(file.file_name())).unwrap();
+        }
+    }
+    std::fs::write(
+        actor.join("compiled.wisp"),
+        wisp_compiler::compiled_wisp_file(&[package]).replace("(wisp-start--m)", "(nil)"),
+    )
+    .unwrap();
+    let image = wisp_compiler::interpreter::InterpreterImage::load(compile_big(
+        &actor.join("evaluator.wisp"),
+        &dir.join("bundled"),
+    ))
+    .unwrap();
+    for setup in [format!("(require m) {a}"), format!("{a} (require m)")] {
+        let mut actor_session = image.session().unwrap();
+        let actual = actor_session
+            .evaluate(&format!(
+                "(record pt (local s32)) {setup} (require a) (read (box (mk 13)))"
+            ))
+            .unwrap();
+        assert_eq!(actual, "13");
+        assert!(
+            actor_session
+                .evaluate("(box (pt 1))")
+                .unwrap()
+                .contains("expected pt")
+        );
+    }
+    for (arg, expected) in [(0, "expected record generated"), (1, "expected generated")] {
+        let diagnostic = session.evaluate(&format!("(generated-f {arg})")).unwrap();
+        assert!(diagnostic.contains(expected), "{diagnostic}");
+        match pkg.call(
+            "wisp:module/m.wisp-pkg--m--generated-f",
+            Value::Tuple(vec![Value::S32(1_000_000), Value::S32(arg)]),
+        ) {
+            Value::Result { value: Err(v), .. } => {
+                assert!(format!("{v:?}").contains(expected), "{v:?}")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let mut call = |name: &str| {
+        pkg.call(
+            &format!("wisp:module/m.wisp-pkg--m--{name}"),
+            Value::Tuple(vec![Value::S32(1_000_000), Value::S32(20)]),
+        )
+    };
+    for (name, expected) in [
+        ("good", 20),
+        ("generated-f", 20),
+        ("second-f", 20),
+        ("count", 1),
+    ] {
+        assert_eq!(
+            session.evaluate(&format!("({name} 20)")).unwrap(),
+            expected.to_string()
+        );
+        match call(name) {
+            Value::Result { value: Ok(v), .. } => assert_eq!(*v, Value::S32(expected)),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+    assert!(
+        session
+            .evaluate("(bad 20)")
+            .unwrap()
+            .contains("expected pt")
+    );
+    match call("bad") {
+        Value::Result { value: Err(v), .. } => {
+            assert!(format!("{v:?}").contains("expected pt"), "{v:?}")
+        }
+        other => panic!("{other:?}"),
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn record_visibility_and_ambiguity_agree() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let a = "(module a (provide pt) (record pt (x s32)) (record secret (s s32)))";
+    let b = "(module b (provide pt) (record pt (y s32)))";
+    let dir = module_files("record_visibility", &[("a.wisp", a), ("b.wisp", b)]);
+    let mut session = wisp_compiler::interpreter::Interpreter::load(compile_big(
+        &root.join("../interpreter/evaluator.wisp"),
+        &dir.join("session"),
+    ))
+    .unwrap();
+    assert_eq!(session.evaluate(&format!("{a} {b}")).unwrap(), "()");
+    let ambiguous = &["ambiguous", "a/pt", "b/pt"][..];
+    for (index, body) in [
+        "(fn f ((p pt)) s32 0)",
+        "(fn f () pt 0)",
+        "(variant choice (pick pt))",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let msg = session
+            .evaluate(&format!(
+                "(module diag{index} (require (prefix-in a/ a)) (require (prefix-in b/ b)) {body})"
+            ))
+            .unwrap();
+        assert!(ambiguous.iter().all(|n| msg.contains(n)), "{msg}");
+    }
+    let local = "(module local (provide point) (record pt (x s32)) (define point pt))";
+    let imported = r#"(module imported (provide point) (require a "./a.wisp") (define point pt))"#;
+    for (provider, source) in [("local", local), ("imported", imported)] {
+        let client = format!(
+            r#"(module via-{provider} (provide (contract-out (f (-> s32 s32))))
+            (require {provider} "./{provider}.wisp") (record h (p point))
+            (define (f n) (match (h (point n)) ((h (pt x)) x))))"#
+        );
+        std::fs::write(dir.join(format!("{provider}.wisp")), source).unwrap();
+        let path = dir.join(format!("via-{provider}.wisp"));
+        std::fs::write(&path, &client).unwrap();
+        assert_eq!(session.evaluate(&format!("{source} {client} (require (prefix-in {provider}/ via-{provider})) ({provider}/f 9)")).unwrap(),"9");
+        let generated = wisp_compiler::emit_wisp_module(
+            &path,
+            &[root.join("..")],
+            &root.join("../interpreter/runtime.wisp"),
+        )
+        .unwrap();
+        let mut pkg = Package::compile(&generated, &format!("via-{provider}"));
+        use pack::abi::Value;
+        match pkg.call(
+            &format!("wisp:module/via-{provider}.wisp-pkg--via-{provider}--f"),
+            Value::Tuple(vec![Value::S32(1_000_000), Value::S32(9)]),
+        ) {
+            Value::Result { value: Ok(v), .. } => assert_eq!(*v, Value::S32(9)),
+            other => panic!("{other:?}"),
+        }
+    }
+    for (client, body, expected) in [
+        ("hidden", "(record h (p secret))", &["secret"][..]),
+        (
+            "too-early",
+            "(record h (p point)) (define point a/pt)",
+            &["point"][..],
+        ),
+        ("collision", "(record h (p pt))", ambiguous),
+        ("nested", "(record h (p (list pt)))", ambiguous),
+        ("element", "(define empty (list-new pt))", ambiguous),
+        (
+            "boundary",
+            "(provide (contract-out (f (-> s32 (list pt))))) (define (f n) (list))",
+            ambiguous,
+        ),
+    ] {
+        let source = format!(
+            r#"(module {client} (require (prefix-in a/ a) "./a.wisp")
+            (require (prefix-in b/ b) "./b.wisp") {body})"#
+        );
+        let path = dir.join(format!("{client}.wisp"));
+        std::fs::write(&path, &source).unwrap();
+        let interpreted = session.evaluate(&source).unwrap();
+        assert!(interpreted.starts_with("error:"), "{source}: {interpreted}");
+        let compiled = wisp_compiler::emit_wisp_module(
+            &path,
+            &[root.join("..")],
+            &root.join("../interpreter/runtime.wisp"),
+        )
+        .unwrap_err();
+        for needle in expected {
+            assert!(interpreted.contains(needle), "{interpreted}");
+            assert!(compiled.contains(needle), "{compiled}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

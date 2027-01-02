@@ -71,6 +71,64 @@ The REPL session, and any plain top-level file, is itself a module (the implicit
 - They nest, `(prefix-in s/ (only-in str split))`, and the source stays the require's
   second argument: `(require (prefix-in s/ str) "std/str.wisp")`.
 
+**Record types and aliases**
+
+A record type is identified by its declaring module and name. For example,
+if `geometry` declares `(record box (p pt))`, the field keeps the meaning of
+`pt` in `geometry`. Declaring another `pt` at the REPL cannot change what
+`box` accepts. A prefixed import such as `(require (prefix-in g/ geometry))`
+lets you write `g/box` in a field, a contract, or a typed list. Re-exporting
+the constructor preserves its original identity. Use the qualified spelling
+when several providers have records with the same name. Private record
+names from other modules are unavailable. A bare spelling is accepted
+when it identifies a single visible record. A direct constructor alias
+such as `(define point pt)` can be used as a type. The compiler follows
+these direct aliases in source order without evaluating initializers. An
+exported alias preserves the original record identity across subsequent
+imports. A field can use the alias only after its definition.
+
+Each expansion of a macro that introduces a record gets a private
+constructor and accessors. Patterns and errors retain the source spelling.
+To make the record available outside the expansion, let the caller name it.
+
+```lisp
+(define-syntax named-cell
+  (syntax-rules () ((_ name) (record name (x s32)))))
+(named-cell cell)
+(cell.x (cell 9))  ; 9
+```
+
+When a top-level macro expands to a `begin` with a private record and
+caller-named `define` or `fn` declarations, both front ends identify the
+record by the enclosing module, the macro's defining module and name,
+the ordered caller-supplied declaration names, and the record's spelling.
+For example, inserting `(def make-other get-other)` before
+`(def make-cell get-cell)` leaves the latter's identity intact. The
+expander still generates fresh lexical keys on every invocation.
+
+Reload reuses a runtime type ID only if the schema also agrees. Renaming
+or reordering the generated public bindings changes the declaration site.
+Repeating an invocation with the same declaration names at the prompt
+is a duplicate declaration, like repeating an ordinary record declaration.
+
+When a module macro exports no named definitions, the site uses its caller
+identifiers instead. For example, inserting `(install other)` leaves the
+record stored by `(install reg)` alone. Uses with identical identifiers
+are numbered within that group, starting over for each module load.
+Reordering otherwise indistinguishable uses can therefore change which
+value belongs to which site. Use distinct registry or binding names when
+those values must survive reordering.
+
+The interpreter resolves contract types at the end of the module body so
+`provide` can precede a type declaration. The compiler links schemas in
+dependency order. Both construct the same runtime nominal reference.
+A package includes the schemas of private records reachable from its public
+interface without exporting their constructors.
+
+A session definition can shadow an imported value. Requiring the same
+import again keeps the session definition. A different provider trying
+to bind that name gets a conflict naming the session definition.
+
 **Layered later (designed-for; pure desugaring over the core resolver — no rebuild):**
 - `(require (rename-in m (old new)))` — import with renaming.
 - `(require (except-in m x))` — everything except `x`.

@@ -817,9 +817,14 @@ Literal strings, quoted data and lists or options of literal data can be
 edited. Computed strings may be resource handles. Both edit and discard
 refuse to replace potentially stateful values, including captured state.
 Discard checks every selected definition before restoring any of them.
+If it refuses to discard a pending edit to `bonus`, use
+`(in-module points (reset bonus))` to explicitly drop that one replacement
+and restore the original binding. This also works for an in-session module.
+Reset needs a pending edit and always requires a name. It does not close
+handles, undo effects, or clear other references to the replacement.
 
-Other initializers do not run again, so
-computed values can be stale. Discard restores the previous binding and
+Other initializers do not run again, so computed values can be stale.
+Discard restores the previous binding and
 cannot undo effects. Direct map and vector replacement is blocked. Other
 resources such as socket IDs may look like ordinary values. Use pure edits
 and avoid a reload-on-save watcher if you need to retain the module's state.

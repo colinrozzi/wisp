@@ -59,7 +59,13 @@
       (let (p (if (string=? (contract-entry.module e) module-name) (contract-problem-in-function (contract-entry.contract e)) ""))
         (if (string-len p)
           (failure (string-append "contract-out: " (string-append (contract-entry.name e) (string-append ": " p))))
-          (module-contracts-problem-at module-name (i32.add index 1)))))))
+          (begin
+            (if (string=? (contract-entry.module e) module-name)
+              (begin
+                (global.set $contracts (replace-at (global.get $contracts) index
+                  (contract-entry module-name (contract-entry.name e) (resolve-type (contract-entry.contract e) ""))
+                  0 (list-new contract-entry))) 0) 0)
+            (module-contracts-problem-at module-name (i32.add index 1))))))))
 (fn contract-problem-in-function ((c value)) string
   (let (items (items-of c)) (contracts-problem items 1 1)))
 
@@ -91,11 +97,11 @@
 (fn contract-admits? ((c value) (v value) (depth s32)) s32
   (if (i32.ge_s depth 4096) 0
     (value-case c
-      ((symbol n) (contract-name-admits? n v))
-      ((identifier n key home) (contract-name-admits? n v))
+      ((symbol n) (contract-name-admits? n c v))
+      ((identifier n key home) (contract-name-admits? n c v))
       ((sequence items) (contract-form-admits? items v (i32.add depth 1)))
       (else 0))))
-(fn contract-name-admits? ((n string) (v value)) s32
+(fn contract-name-admits? ((n string) (c value) (v value)) s32
   (if (string=? n "s32") (value-case v ((integer i) 1) (else 0))
   (if (string=? n "s64") (value-case v ((wide-integer i) 1) ((integer i) 1) (else 0))
   (if (string=? n "u32") (value-case v ((u32-value i) 1) (else 0))
@@ -107,7 +113,7 @@
   (if (string=? n "string") (value-case v ((text s) 1) (else 0))
   (if (string=? n "bytes")
     (value-case v ((bytes b) 1) ((typed-list element items) (string=? (symbol-name element) "u8")) (else 0))
-    (let (index (type-index n))
+    (let (index (reference-index c))
       (if (i32.lt_s index 0) 0
         (value-case v
           ((aggregate type-name id case-name fields) (i32.eq id (named-type.id (list-get (global.get $types) index))))

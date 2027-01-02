@@ -2630,9 +2630,10 @@ fn test_interpreter_imported_macros_declare_in_the_importer() {
     let mut s = session();
     eval(
         &mut s,
-        "(module defs (provide def-const def-cell def-shape def-shown) \
+        "(module defs (provide def-const def-cell named-cell def-shape def-shown) \
            (define bump (lambda (x) (+ x 1))) \
            (define-syntax def-const (syntax-rules () ((_ n v) (begin (define tmp v) (define n (lambda () (bump tmp))))))) \
+           (define-syntax named-cell (syntax-rules () ((_ n) (record n (x s32))))) \
            (define-syntax def-cell (syntax-rules () ((_ n) (begin (record cell (x s32)) (define n (cell.x (cell 4))))))) \
            (define-syntax def-shape (syntax-rules () ((_ n) (begin (variant shape (dot s32) (blank)) (define n (match (dot 6) ((dot v) v) ((blank) 0))))))) \
            (define-syntax def-shown (syntax-rules () ((_ n) (begin (trait (Shown T) (fn shown ((x T)) s32)) (instance (Shown s32) (fn shown ((x s32)) s32 (+ x 1))) (define n (shown 7)))))))",
@@ -2641,7 +2642,16 @@ fn test_interpreter_imported_macros_declare_in_the_importer() {
     eval(&mut s, "(require defs) (def-const five 4) (five)", "5");
     eval(&mut s, "tmp", "error: unbound symbol: tmp");
     eval(&mut s, "(def-cell four) four", "4");
-    eval(&mut s, "(cell.x (cell 9))", "9");
+    // An introduced record stays private to its expansion. A caller-supplied
+    // name makes the constructor and accessors available to the caller.
+    eval(&mut s, "cell", "error: unbound symbol: cell");
+    eval(&mut s, "cell.x", "error: unbound symbol: cell.x");
+    eval(
+        &mut s,
+        "(named-cell cell) (def-cell again) (cell.x (cell 9))",
+        "9",
+    );
+    eval(&mut s, "again", "4");
     eval(&mut s, "(def-shape six) six", "6");
     eval(&mut s, "(def-shown eight) eight", "8");
 }
@@ -3245,4 +3255,88 @@ fn live_edits_preflight_discard_and_allow_literal_data() {
         );
     }
     eval(&mut s, "(in-module labels (discard title)) title", r#""a""#);
+}
+
+#[test]
+fn resolved_declarations_ignore_caller_types() {
+    let mut s = session();
+    eval(
+        &mut s,
+        r#"(module a
+        (provide box mk un read-pt pts (contract-out (make (-> s32 pt)) (take (-> pt s32))))
+        (record pt (x s32)) (record box (p pt))
+        (define (mk n) (pt n)) (define (make n) (pt n))
+        (define (take p) (pt.x p))
+        (fn un ((p pt)) s32 (pt.x p))
+        (define (read-pt p) (pt.x (box.p p)))
+        (define-syntax pts (syntax-rules () ((_) (list-new pt)))))
+        (require a) (module other (record pt (y s32)))
+        (read-pt (box (mk 1)))"#,
+        "1",
+    );
+    eval(&mut s, "(record pt (z s32)) (read-pt (box (mk 2)))", "2");
+    eval(&mut s, "(take (make 4))", "4");
+    eval(&mut s, "(un (mk 4))", "4");
+    eval(&mut s, "(list-len (list-push (pts) (mk 5)))", "1");
+    for bad in [
+        "(box (pt 1))",
+        "(un (pt 1))",
+        "(take (pt 1))",
+        "(list-push (pts) (pt 1))",
+    ] {
+        let got = s.evaluate(bad).unwrap();
+        assert!(got.starts_with("error:"), "{bad}: {got}");
+    }
+}
+
+#[test]
+fn reset_is_explicit_and_shadow_conflicts_name_the_session() {
+    let mut s = session();
+    eval(
+        &mut s,
+        r#"(module m (provide g) (define k 0) (define (g) k))
+        (require m) (in-module m (define k (string-append "a" "b"))) (g)"#,
+        r#""ab""#,
+    );
+    assert!(
+        s.evaluate("(in-module m (reset))")
+            .unwrap()
+            .contains("reset expects a definition name")
+    );
+    assert!(
+        s.evaluate("(in-module m (discard))")
+            .unwrap()
+            .contains("(reset k)")
+    );
+    eval(&mut s, "(in-module m (reset k)) (g)", "0");
+    eval(&mut s, "(in-module m (define k 1)) (g)", "1");
+    let msg = s
+        .evaluate("(define (g) 999) (module b (provide g) (define (g) 2)) (require b)")
+        .unwrap();
+    assert!(msg.contains("session defines g"), "{msg}");
+    eval(&mut s, "(g)", "999");
+}
+
+#[test]
+fn typed_macro_records_resolve_before_validation() {
+    let mut s = session();
+    eval(
+        &mut s,
+        r#"(module typed-maker (provide build)
+      (define-syntax build (syntax-rules ()
+       ((_ make un empty) (begin (record pt (x s32))
+          (fn make ((v s32)) pt (pt v))
+          (fn un ((p pt)) s32 (pt.x p))
+          (define (empty) (list-new pt)))))))
+      (require typed-maker) (build make-a read-a empty-a)
+      (build make-b read-b empty-b) (read-a (make-a 7))"#,
+        "7",
+    );
+    eval(&mut s, "(empty-a)", "#<list pt ()>");
+    eval(&mut s, "(read-b (make-b 9))", "9");
+    let msg = s.evaluate("(read-a (make-b 8))").unwrap();
+    assert!(
+        msg.contains("expected pt") && !msg.contains("syntax:"),
+        "{msg}"
+    );
 }

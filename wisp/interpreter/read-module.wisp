@@ -33,16 +33,29 @@
 ; Free template names still resolve in their home module. Number the private
 ; binders in definition order so the expander's freshness counter stays local.
 (global $private-definitions (list binding) mut 0)
+(fn remember-accessors ((xs (list value)) (i s32) (key string) (private string)) s32
+  (if (i32.ge_s i (list-len xs)) 0
+    (let (field (items-of (list-get xs i)))
+      (if (i32.eq (list-len field) 0) 0
+        (let (suffix (string-append "." (symbol-name (list-get field 0))))
+          (begin
+            (global.set $private-definitions (upsert-binding (global.get $private-definitions)
+              (string-append key suffix) (symbol (string-append private suffix))))
+            (remember-accessors xs (i32.add i 1) key private)))))))
+
 (fn remember-private ((v value)) s32
   (let (xs (items-of v))
-    (if (if (string=? (form-head v) "define") (i32.ge_s (list-len xs) 2) 0)
-      (value-case (list-get xs 1)
-        ((identifier name key home)
-          (begin
-            (global.set $private-definitions (upsert-binding (global.get $private-definitions) key (nil)))
-            1))
-        (else 0))
-      0)))
+    (let (record? (string=? (form-head v) "record"))
+      (if (if (i32.or record? (string=? (form-head v) "define")) (i32.ge_s (list-len xs) 2) 0)
+        (value-case (list-get xs 1)
+          ((identifier name key home)
+            (let (private (record-site xs
+                            (string-append " private:" (show (integer (list-len (global.get $private-definitions)))))))
+              (begin
+                (global.set $private-definitions (upsert-binding (global.get $private-definitions) key (symbol private)))
+                (if record? (remember-accessors xs 2 key private) 1))))
+          (else 0))
+        0))))
 
 (fn compiler-identifier ((name string) (key string) (home string)) form
   (if (string=? home " lexical") (form-local name key)
@@ -51,7 +64,7 @@
         (if (i32.lt_s i 0)
           (if (i32.or (string=? home "") (string=? home (global.get $current-module)))
             (form-name name) (form-home name home))
-          (form-private name (string-append " private:" (show (integer i)))))))))
+          (form-private name (symbol-name (binding.item (list-get defs i)))))))))
 
 (fn to-form ((v value)) form
   (value-case v
@@ -128,6 +141,7 @@
               (begin
                 (global.set $session-macros (list-new binding))
                 (global.set $compiler-imports (list-new imported))
+                (global.set $site-counts (list-new binding))
                 (global.set $provider-index 0)
                 (let (declared (declare-macros xs 0))
                   (if (failed? declared) declared

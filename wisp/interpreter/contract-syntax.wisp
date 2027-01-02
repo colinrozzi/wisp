@@ -21,7 +21,7 @@
 (fn contract-name-problem ((n string) (strict s32)) string
   (if (contract-base? n) ""
     (if (i32.eq strict 0) ""
-      (if (i32.ge_s (type-index n) 0) "" (string-append "unknown type " n)))))
+      (if (i32.ge_s (type-index n) 0) "" (type-problem n (string-append "unknown type " n))))))
 (fn contracts-problem ((items (list value)) (index s32) (strict s32)) string
   (if (i32.ge_s index (list-len items)) ""
     (let (p (contract-problem (list-get items index) strict))

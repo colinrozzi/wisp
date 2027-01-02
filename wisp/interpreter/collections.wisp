@@ -23,7 +23,9 @@
         (same-types? left right (i32.add index 1)) 0))))
 (fn same-type? ((left value) (right value)) s32
   (if (unit-type? left) (unit-type? right)
-    (if (symbol? left) (if (symbol? right) (string=? (symbol-name left) (symbol-name right)) 0)
+    (if (symbol? left) (if (symbol? right)
+      (if (string=? (symbol-name left) (symbol-name right))
+        (if (primitive-type-name? (symbol-name left)) 1 (i32.eq (reference-index left) (reference-index right))) 0) 0)
       (value-case left
         ((sequence parts)
           (value-case right ((sequence other) (same-types? parts other 0)) (else 0)))
@@ -42,7 +44,7 @@
     ((single n) (symbol "f32"))
     ((double n) (symbol "f64"))
     ((text s) (symbol "string"))
-    ((aggregate name id case-name fields) (symbol name))
+    ((aggregate name id case-name fields) (nominal-at id))
     ((typed-list element items) (unary-type "list" element))
     ((bytes b) (unary-type "list" (symbol "u8")))
     ((typed-function params result body at) (callable-type v))
