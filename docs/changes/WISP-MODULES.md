@@ -81,7 +81,9 @@ lets you write `g/box` in a field, a contract, or a typed list. Re-exporting
 the constructor preserves its original identity. Use the qualified spelling
 when several providers have records with the same name. Private record
 names from other modules are unavailable. A bare spelling is accepted
-when it identifies a single visible record.
+when it identifies a single visible record. A direct constructor alias
+such as `(define point pt)` can be used as a type. The compiler follows
+these direct aliases in source order without evaluating initializers.
 
 Each expansion of a macro that introduces a record gets a private
 constructor and accessors. Patterns and errors retain the source spelling.
@@ -93,6 +95,20 @@ To make the record available outside the expansion, let the caller name it.
 (named-cell cell)
 (cell.x (cell 9))  ; 9
 ```
+
+When a top-level macro expands to a `begin` with a private record and
+caller-named `define` or `fn` declarations, both front ends identify the
+record by the enclosing module, the macro's defining module and name,
+the ordered caller-supplied declaration names, and the record's spelling.
+For example, inserting `(def make-other get-other)` before
+`(def make-cell get-cell)` leaves the latter's identity intact. The
+expander still generates fresh lexical keys on every invocation.
+
+Reload reuses a runtime type ID only if the schema also agrees. Renaming
+or reordering the generated public bindings changes the declaration site.
+Without caller-named declarations the expansion has no stable anchor, so
+private records in that case remain local to one expansion. Supply a
+record name explicitly if it must survive reload in that situation.
 
 The interpreter resolves contract types at the end of the module body so
 `provide` can precede a type declaration. The compiler links schemas in

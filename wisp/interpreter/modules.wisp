@@ -456,7 +456,7 @@
           (if (i32.lt_s id 0)
             (begin
               (global.set $types (list-push (global.get $types)
-                (named-type name owner (list-len (global.get $types)) 0 schema)))
+                (named-type name name owner (list-len (global.get $types)) 0 schema)))
               (nil))
             (check-package-schema id name schema)))))
     (else (failure "compiled record is missing its owner"))))
@@ -545,7 +545,7 @@
     (unname-types types (i32.add index 1) keep
       (list-push out
         (let (t (list-get types index))
-          (if (i32.lt_s index keep) t (named-type "" "" (named-type.id t) (named-type.variant? t) (named-type.schema t))))))))
+          (if (i32.lt_s index keep) t (named-type "" (named-type.label t) "" (named-type.id t) (named-type.variant? t) (named-type.schema t))))))))
 
 (fn list-prefix ((items (list T)) (n s32) (index s32) (out (list T))) (list T)
   (where T)
@@ -874,7 +874,7 @@
 ; reload stay valid. A changed type gets a new id; the name resolves to it, and
 ; old values keep their old entry (they print and match, but fail the new
 ; type's checks). Returns the id.
-(fn declare-type ((name string) (variant s32) (schema (list value))) s32
+(fn declare-type ((name string) (label string) (variant s32) (schema (list value))) s32
   (let (key (type-key name))
     (let (old (type-index name))
       (let (same (if (i32.and (redeclarable? key) (i32.ge_s old 0))
@@ -888,7 +888,7 @@
           (if same old
             (let (id (list-len (global.get $types)))
               (begin
-                (global.set $types (list-push (global.get $types) (named-type name (global.get $current-module) id variant schema)))
+                (global.set $types (list-push (global.get $types) (named-type name label (global.get $current-module) id variant schema)))
                 id))))))))
 
 ; Whether NAME is taken for a new type declaration.
@@ -1020,7 +1020,7 @@
 (fn restore-types ((saved (list named-type)) (now (list named-type)) (index s32)) (list named-type)
   (if (i32.ge_s index (list-len now)) saved
     (let (t (list-get now index))
-      (restore-types (list-push saved (named-type "" "" (named-type.id t) (named-type.variant? t) (named-type.schema t))) now (i32.add index 1)))))
+      (restore-types (list-push saved (named-type "" (named-type.label t) "" (named-type.id t) (named-type.variant? t) (named-type.schema t))) now (i32.add index 1)))))
 
 ; Why the declarations left in $redeclarable cannot be retired, or nil: a trait
 ; that another module has an instance of.
@@ -1050,7 +1050,7 @@
               (let (t (list-get (global.get $types) at))
                 (begin
                   (global.set $types (replace-at (global.get $types) at
-                    (named-type "" "" (named-type.id t) (named-type.variant? t) (named-type.schema t)) 0 (list-new named-type)))
+                    (named-type "" (named-type.label t) "" (named-type.id t) (named-type.variant? t) (named-type.schema t)) 0 (list-new named-type)))
                   0))
               0))
           (if (string-prefix? key "global ")

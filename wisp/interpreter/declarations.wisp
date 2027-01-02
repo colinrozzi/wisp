@@ -103,7 +103,7 @@
 (fn eval-record ((items (list value)) (top s32)) value
   (if (i32.eq top 0) (failure "record is only supported at top level")
     (if (i32.lt_s (list-len items) 2) (failure "record expects a name")
-      (let (name (binding-key (list-get items 1)))
+      (let (name (record-site items (binding-key (list-get items 1))))
         (let (prior (if (string-len (declarer (type-key name))) -1
                       (owned-type-index name (global.get $current-module) (i32.sub (list-len (global.get $types)) 1))))
           (if (i32.or (string=? name "") (if (i32.lt_s prior 0) (type-name-taken? name) 0))
@@ -115,7 +115,7 @@
 (fn install-record ((at value) (name string) (fields (list value)) (prior s32)) value
   (let (problem (if (i32.lt_s prior 0) (nil) (check-package-schema prior name fields)))
     (if (failed? problem) problem
-      (let (id (if (i32.lt_s prior 0) (declare-type name 0 fields)
+      (let (id (if (i32.lt_s prior 0) (declare-type name (symbol-name at) 0 fields)
                   (begin (declared! (type-key name)) prior)))
         (let (label (symbol-name at))
           (begin
@@ -141,7 +141,7 @@
           (let (cases (declaration-tail items))
             (let (checked (validate-cases cases 0 name))
               (if (failed? checked) checked
-                (let (id (declare-type name 1 cases))
+                (let (id (declare-type name name 1 cases))
                   (begin
                     (add-constructors name id cases 0)))))))))))
 

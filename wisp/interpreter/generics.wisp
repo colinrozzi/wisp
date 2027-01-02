@@ -46,10 +46,10 @@
             (if (i32.eq (list-len parts) 3) (string=? (symbol-name (list-get parts 1)) ":") 0)) 0)
         (failure "expected typed function parameter")
         (let (name (list-get parts 0))
-          (let (ty (list-get parts (i32.sub (list-len parts) 1)))
+          (let (ty (resolve-type (list-get parts (i32.sub (list-len parts) 1)) ""))
             (if (i32.eq (i32.and (symbol? name) (generic-type? ty vars)) 0) (failure "invalid parameter name or type")
               (if (field-present? out (binding-key name) 0 1) (failure "duplicate parameter")
-                (normalize-generic-fields fields (i32.add index 1) vars (list-push out (sr-pair name (resolve-type ty ""))))))))))))
+                (normalize-generic-fields fields (i32.add index 1) vars (list-push out (sr-pair name ty)))))))))))
 (fn where-vars ((entries (list value)) (index s32) (out (list value))) value
   (if (i32.ge_s index (list-len entries)) (sequence out)
     (let (entry (list-get entries index))
@@ -86,12 +86,13 @@
                   (failure "generic function needs type parameters")
                   (let (params (normalize-generic-fields (items-of (list-get parts 1)) 0 (items-of vars) (list-new value)))
                     (if (failed? params) params
-                      (if (i32.eq (generic-type? (list-get parts 2) (items-of vars)) 0) (failure "unsupported return type")
+                      (let (result (resolve-type (list-get parts 2) ""))
+                       (if (i32.eq (generic-type? result (items-of vars)) 0) (failure "unsupported return type")
                         (publish (binding-key (list-get parts 0))
                           (if (list-len (items-of where))
-                            (generic-function (items-of params) (resolve-type (list-get parts 2) "") (list-get parts 4) (items-of vars)
+                            (generic-function (items-of params) result (list-get parts 4) (items-of vars)
                               (copy-list (items-of where) 1 (list-new value)) (function-place parts))
-                            (typed-function (items-of params) (resolve-type (list-get parts 2) "") (list-get parts 4) (function-place parts))))))))))))))))
+                            (typed-function (items-of params) result (list-get parts 4) (function-place parts)))))))))))))))))
 (fn specialize-fields ((fields (list value)) (index s32) (bindings (list binding)) (out (list value))) (list value)
   (if (i32.ge_s index (list-len fields)) out
     (specialize-fields fields (i32.add index 1) bindings

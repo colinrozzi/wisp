@@ -31,10 +31,10 @@
       (if (i32.ne (list-len items) (if empty 2 (if result 4 3)))
         (failure "wrong number of constructor arguments")
         (let (first (resolve-type (list-get items 1) ""))
-          (if (i32.eq (known-type? first "") 0) (failure "unsupported element or payload type")
+          (if (i32.eq (known-type? first "") 0) (failure (type-diagnostic first "unsupported element or payload type"))
             (if (string=? name "list-new") (typed-list first (list-new value))
               (let (ty (if result (result-type first (resolve-type (list-get items 2) "")) (unary-type "option" first)))
-                (if (i32.eq (known-type? ty "") 0) (failure "unsupported result type")
+                (if (i32.eq (known-type? ty "") 0) (failure (type-diagnostic ty "unsupported result type"))
                   (if empty (compound ty name (list-new value))
                     (let (payload-type (if (string=? name "err") (resolve-type (list-get items 2) "") first))
                       (let (payload (require-type

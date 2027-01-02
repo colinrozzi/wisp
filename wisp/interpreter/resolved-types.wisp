@@ -24,7 +24,9 @@
     ((identifier n key home)
       (if (string=? key " resolved-type") ty
         (let (last (i32.sub (list-len (global.get $types)) 1))
-          (let (local (owned-type-index key (global.get $current-module) last))
+          (let (local (value-case (lookup-local key (global.get $bindings) (i32.sub (list-len (global.get $bindings)) 1))
+                         ((constructor label id tag fields) id)
+                         (else (owned-type-index key (global.get $current-module) last))))
             (if (i32.ge_s local 0) (nominal-at local)
               (if (string=? key self) (nominal-reference key (global.get $current-module))
                 (let (at (owned-type-index n home last))

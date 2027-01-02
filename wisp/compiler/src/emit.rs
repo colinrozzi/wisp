@@ -59,7 +59,7 @@ pub(crate) struct Require {
 impl WispModule {
     /// Preserve the nominal owner across re-exports. A filtered import
     /// carries only the field accessors actually brought into scope.
-    fn link_records(&mut self, earlier: &[Self]) {
+    fn link_records(&mut self, earlier: &[Self]) -> Result<(), String> {
         let mut fields = BTreeSet::new();
         for public in &self.provides {
             if let Some(index) = self.records.iter().position(|(name, _)| name == public) {
@@ -132,6 +132,21 @@ impl WispModule {
             self.type_scope
                 .insert(name.clone(), (self.name.clone(), name.clone()));
         }
+        // A direct constructor binding is also an alias in type positions.
+        // Follow aliases in source order, without executing initializers.
+        for (alias, expr) in &self.defines {
+            let Some(name) = sym(expr) else { continue };
+            let target = match expr {
+                Form::Home { module, .. } if module != &self.name => earlier
+                    .iter()
+                    .find(|m| &m.name == module)
+                    .and_then(|m| m.type_scope.get(name)),
+                _ => self.type_scope.get(name),
+            };
+            if let Some(target) = target.cloned() {
+                self.type_scope.entry(alias.clone()).or_insert(target);
+            }
+        }
         let scope = |home: &str| {
             if home == self.name {
                 Some(&self.type_scope)
@@ -145,11 +160,14 @@ impl WispModule {
         for (_, fields) in &mut self.records {
             for (_, ty) in fields {
                 *ty = resolve_type(ty, &self.name, &scope);
+                check_ambiguity(ty, &self.type_scope)?;
             }
         }
         for (_, contract) in &mut self.contracts {
             *contract = resolve_type(contract, &self.name, &scope);
+            check_ambiguity(contract, &self.type_scope)?;
         }
+        Ok(())
     }
 
     /// Whether the module may keep state. Wisp has no set!, so state is a vector or map a
@@ -589,7 +607,7 @@ pub(crate) fn load_modules(
                 providers.push(names);
             }
             let mut m = read_module(path, frontend.expand(path, &text, providers)?, deps)?;
-            m.link_records(&self.modules);
+            m.link_records(&self.modules)?;
             self.active.pop();
             if let Some(prior) = self.modules.iter().find(|other| other.name == m.name) {
                 return Err(format!(
@@ -1034,6 +1052,32 @@ fn type_value(t: &Form, ids: &mut Vec<String>) -> Result<String, String> {
     }
 }
 
+/// A linked record has a Home. Check remaining bare names recursively,
+/// including contract arguments and nested collection element types.
+fn check_ambiguity(t: &Form, scope: &TypeScope) -> Result<(), String> {
+    match t {
+        Form::List(parts) => {
+            for part in parts.iter().skip(1) {
+                check_ambiguity(part, scope)?;
+            }
+        }
+        Form::Sym(name) if !scope.contains_key(name) => {
+            let candidates: Vec<_> = scope.iter().filter(|(_, (_, n))| n == name).collect();
+            if let Some((_, first)) = candidates.first()
+                && candidates.iter().any(|(_, target)| target != first)
+            {
+                let aliases = candidates
+                    .iter()
+                    .map(|(alias, _)| alias.as_str())
+                    .collect::<Vec<_>>();
+                return Err(format!("{name} is ambiguous: use {}", aliases.join(" or ")));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn check_type(t: &Form) -> Result<(), String> {
     match t {
         Form::Home { .. } => Ok(()),
@@ -1455,6 +1499,9 @@ impl Emitter {
                     return Ok("(failure \"wrong number of constructor arguments\")".into());
                 }
                 let resolved = resolve_type(&v[1], &self.module, &|m| self.records.get(m));
+                if let Some(scope) = self.records.get(&self.module) {
+                    check_ambiguity(&resolved, scope)?;
+                }
                 check_type(&resolved)?;
                 let mut ids = Vec::new();
                 let t = type_value(&resolved, &mut ids)?;
@@ -1764,20 +1811,6 @@ pub(crate) fn emit_wisp_shared(
         for (rname, fields) in &m.records {
             for (fname, t) in fields {
                 check_type(t)
-                    .map_err(|reason| {
-                        let Some(n) = sym(t) else { return reason };
-                        let aliases: Vec<_> = m
-                            .type_scope
-                            .iter()
-                            .filter(|(_, (_, name))| name == n)
-                            .map(|(alias, _)| alias.as_str())
-                            .collect();
-                        if aliases.len() > 1 {
-                            format!("{n} is ambiguous: use {}", aliases.join(" or "))
-                        } else {
-                            reason
-                        }
-                    })
                     .map_err(|e| format!("{}: record {rname}, field {fname}: {e}", m.name))?;
             }
         }
@@ -1847,9 +1880,10 @@ pub(crate) fn emit_wisp_shared(
                 ));
             }
             out.push_str(&format!(
-                "; record {rname}: its id in $types, entered on first use\n(global ${id} s32 mut -1)\n(fn {id} () s32\n  (if (i32.ge_s (global.get ${id}) 0) (global.get ${id})\n    (let (id (list-len (global.get $types)))\n      (begin\n        (global.set $types (list-push (global.get $types) (named-type {n} {owner} id 0 {schema})))\n        (global.set ${id} id)\n        id))))\n\n",
+                "; record {rname}: its id in $types, entered on first use\n(global ${id} s32 mut -1)\n(fn {id} () s32\n  (if (i32.ge_s (global.get ${id}) 0) (global.get ${id})\n    (let (id (list-len (global.get $types)))\n      (begin\n        (global.set $types (list-push (global.get $types) (named-type {n} {label} {owner} id 0 {schema})))\n        (global.set ${id} id)\n        id))))\n\n",
                 n = granite_string(rname),
                 owner = granite_string(&m.name),
+                label = granite_string(m.record_labels.get(rname).unwrap_or(rname)),
                 schema = Emitter::list_of(&schema)
             ));
         }
@@ -2054,7 +2088,7 @@ pub(crate) fn emit_wisp_shared(
             ));
         }
         out.push_str(&format!(
-            "\n; host record {rname} ({file}): the id marshal registered for it by name, or entered here\n(global ${id} s32 mut -1)\n(fn {id} () s32\n  (if (i32.ge_s (global.get ${id}) 0) (global.get ${id})\n    (let (found (type-index {n}))\n      (let (id (if (i32.ge_s found 0) found (list-len (global.get $types))))\n        (begin\n          (if (i32.lt_s found 0)\n            (begin (global.set $types (list-push (global.get $types) (named-type {n} \"\" id 0 {schema}))) 0)\n            0)\n          (global.set ${id} id)\n          id)))))\n",
+            "\n; host record {rname} ({file}): the id marshal registered for it by name, or entered here\n(global ${id} s32 mut -1)\n(fn {id} () s32\n  (if (i32.ge_s (global.get ${id}) 0) (global.get ${id})\n    (let (found (type-index {n}))\n      (let (id (if (i32.ge_s found 0) found (list-len (global.get $types))))\n        (begin\n          (if (i32.lt_s found 0)\n            (begin (global.set $types (list-push (global.get $types) (named-type {n} {n} \"\" id 0 {schema}))) 0)\n            0)\n          (global.set ${id} id)\n          id)))))\n",
             n = granite_string(&rname),
             schema = Emitter::list_of(&schema)
         ));

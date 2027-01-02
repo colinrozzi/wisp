@@ -2094,15 +2094,18 @@ fn resolved_records_across_frontends() {
         (define-syntax pts (syntax-rules () ((_) (list-new pt))))
         (define-syntax build (syntax-rules ()
           ((_ g) (begin (record generated (x s32))
-                        (define (g v) (if (= v 0) (generated.x v) (match (generated (generated.x (generated v))) ((generated q) q)))))))))"#;
+                        (define (g v)
+                          (if (= v 0) (generated.x v)
+                            (if (= v 1) (list-len (list-push (list-new generated) v))
+                              (match (generated (generated.x (generated v))) ((generated q) q))))))))))"#;
     let m = r#"(module m (provide (contract-out (good (-> s32 s32)) (bad (-> s32 s32))
         (generated-f (-> s32 s32)) (second-f (-> s32 s32)) (make-box (-> s32 b/box)) (count (-> s32 s32))))
         (require (prefix-in b/ a) "./a.wisp")
-        (record pt (z s32)) (record holder (p b/box))
+        (record pt (z s32)) (define point pt) (record alias-holder (item point)) (record holder (p b/box))
         (record generated (local s32)) (b/build generated-f) (b/build second-f)
         (define (make-box n) (b/box (b/mk n)))
         (define (good n) (b/read (holder.p (holder (make-box n)))))
-        (define (bad n) (b/read (b/box (pt n))))
+        (define (bad n) (b/read (b/box (alias-holder.item (alias-holder (pt n))))))
         (define (count n) (list-len (list-push (b/pts) (b/mk n)))))"#;
     std::fs::write(dir.join("a.wisp"), a).unwrap();
     std::fs::write(dir.join("m.wisp"), m).unwrap();
@@ -2165,22 +2168,18 @@ fn resolved_records_across_frontends() {
                 .contains("expected pt")
         );
     }
-    let diagnostic = session.evaluate("(generated-f 0)").unwrap();
-    assert!(
-        diagnostic.contains("expected record generated"),
-        "{diagnostic}"
-    );
-    match pkg.call(
-        "wisp:module/m.wisp-pkg--m--generated-f",
-        Value::Tuple(vec![Value::S32(1_000_000), Value::S32(0)]),
-    ) {
-        Value::Result { value: Err(v), .. } => {
-            assert!(
-                format!("{v:?}").contains("expected record generated"),
-                "{v:?}"
-            )
+    for (arg, expected) in [(0, "expected record generated"), (1, "expected generated")] {
+        let diagnostic = session.evaluate(&format!("(generated-f {arg})")).unwrap();
+        assert!(diagnostic.contains(expected), "{diagnostic}");
+        match pkg.call(
+            "wisp:module/m.wisp-pkg--m--generated-f",
+            Value::Tuple(vec![Value::S32(1_000_000), Value::S32(arg)]),
+        ) {
+            Value::Result { value: Err(v), .. } => {
+                assert!(format!("{v:?}").contains(expected), "{v:?}")
+            }
+            other => panic!("{other:?}"),
         }
-        other => panic!("{other:?}"),
     }
     let mut call = |name: &str| {
         pkg.call(
@@ -2230,13 +2229,21 @@ fn record_visibility_and_ambiguity_agree() {
     ))
     .unwrap();
     assert_eq!(session.evaluate(&format!("{a} {b}")).unwrap(), "()");
-    for (client, ty, expected) in [
-        ("hidden", "secret", &["secret"][..]),
-        ("collision", "pt", &["ambiguous", "a/pt", "b/pt"][..]),
+    let ambiguous = &["ambiguous", "a/pt", "b/pt"][..];
+    for (client, body, expected) in [
+        ("hidden", "(record h (p secret))", &["secret"][..]),
+        ("collision", "(record h (p pt))", ambiguous),
+        ("nested", "(record h (p (list pt)))", ambiguous),
+        ("element", "(define empty (list-new pt))", ambiguous),
+        (
+            "boundary",
+            "(provide (contract-out (f (-> s32 (list pt))))) (define (f n) (list))",
+            ambiguous,
+        ),
     ] {
         let source = format!(
             r#"(module {client} (require (prefix-in a/ a) "./a.wisp")
-            (require (prefix-in b/ b) "./b.wisp") (record h (p {ty})))"#
+            (require (prefix-in b/ b) "./b.wisp") {body})"#
         );
         let path = dir.join(format!("{client}.wisp"));
         std::fs::write(&path, &source).unwrap();

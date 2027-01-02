@@ -37,6 +37,18 @@
     (string-append name (string-append " is ambiguous: use " (type-aliases name (global.get $bindings) 0 "")))
     fallback))
 
+; Errors on composite types should point at the ambiguous leaf.
+(fn type-diagnostic ((ty value) (fallback string)) string
+  (let (why (ambiguous-type ty))
+    (if (string-len why) why fallback)))
+(fn ambiguous-type ((ty value)) string
+  (if (sequence? ty) (ambiguous-component (items-of ty) 1)
+    (type-problem (symbol-name ty) "")))
+(fn ambiguous-component ((xs (list value)) (i s32)) string
+  (if (i32.ge_s i (list-len xs)) ""
+    (let (why (ambiguous-type (list-get xs i)))
+      (if (string-len why) why (ambiguous-component xs (i32.add i 1))))))
+
 (fn type-index ((name string)) s32
   (let (last (i32.sub (list-len (global.get $types)) 1))
     (let (own (owned-type-index name (global.get $current-module) last))
@@ -130,7 +142,7 @@
         (let (ty (resolve-type (list-get parts (i32.sub (list-len parts) 1)) self))
           (if (i32.eq (symbol? name) 0) (failure (string-append "expected a name in " (show (quote-value field))))
             (if (known-type? ty self) (sequence (list-push (list-push (list-new value) name) ty))
-              (failure (string-append (symbol-name name) (string-append ": " (type-problem (symbol-name ty) (string-append "unsupported type " (show-type (quote-value ty)))))))))))
+              (failure (string-append (symbol-name name) (string-append ": " (type-diagnostic ty (string-append "unsupported type " (show-type (quote-value ty)))))))))))
       (failure "expected (name type) or (name : type)"))))
 
 (fn field-name ((field value)) string (symbol-name (list-get (items-of field) 0)))

@@ -49,7 +49,8 @@
       (if (if (i32.or record? (string=? (form-head v) "define")) (i32.ge_s (list-len xs) 2) 0)
         (value-case (list-get xs 1)
           ((identifier name key home)
-            (let (private (string-append " private:" (show (integer (list-len (global.get $private-definitions))))))
+            (let (private (record-site xs
+                            (string-append " private:" (show (integer (list-len (global.get $private-definitions)))))))
               (begin
                 (global.set $private-definitions (upsert-binding (global.get $private-definitions) key (symbol private)))
                 (if record? (remember-accessors xs 2 key private) 1))))

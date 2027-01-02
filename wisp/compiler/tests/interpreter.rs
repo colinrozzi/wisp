@@ -3316,3 +3316,27 @@ fn reset_is_explicit_and_shadow_conflicts_name_the_session() {
     assert!(msg.contains("session defines g"), "{msg}");
     eval(&mut s, "(g)", "999");
 }
+
+#[test]
+fn typed_macro_records_resolve_before_validation() {
+    let mut s = session();
+    eval(
+        &mut s,
+        r#"(module typed-maker (provide build)
+      (define-syntax build (syntax-rules ()
+       ((_ make un empty) (begin (record pt (x s32))
+          (fn make ((v s32)) pt (pt v))
+          (fn un ((p pt)) s32 (pt.x p))
+          (define (empty) (list-new pt)))))))
+      (require typed-maker) (build make-a read-a empty-a)
+      (build make-b read-b empty-b) (read-a (make-a 7))"#,
+        "7",
+    );
+    eval(&mut s, "(empty-a)", "#<list pt ()>");
+    eval(&mut s, "(read-b (make-b 9))", "9");
+    let msg = s.evaluate("(read-a (make-b 8))").unwrap();
+    assert!(
+        msg.contains("expected pt") && !msg.contains("syntax:"),
+        "{msg}"
+    );
+}

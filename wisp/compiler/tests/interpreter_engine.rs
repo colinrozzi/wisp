@@ -663,6 +663,7 @@ async fn engine_session() {
     edit_session(&mut first, &mut fresh, &files).await;
     reload_session(&mut first, &files, &calls).await;
     reload_declarations_session(&mut first, &files).await;
+    reload_private_records(&mut first, &files).await;
     contract_reload_session(&mut first, &files).await;
     macro_files_session(&mut first, &files).await;
     // A required file that does not read names its path and the error's place.
@@ -1703,4 +1704,80 @@ async fn edit_session(first: &mut WasmtimeInstance, fresh: &mut WasmtimeInstance
             .contains("could not save")
     );
     assert_eq!(evaluate(first, "(in-module denied (changes))").await, "(x)");
+}
+
+async fn reload_private_records(first: &mut WasmtimeInstance, files: &Files) {
+    let path = "lib/private-client.wisp";
+    let template = r#"(module cells (provide def)
+        (define-syntax def (syntax-rules ()
+          ((_ make get extra) (begin (record pt (x s32) (y s32))
+            (define (make v) (pt v 0)) (define (get p) (pt.x p))))
+          ((_ make get) (begin (record pt (x s32))
+            (define (make v) (pt v)) (define (get p) (pt.x p)))))))"#;
+    assert_eq!(evaluate(first, template).await, "()");
+    let set = |extra: &str, delta: i32| {
+        files.lock().unwrap().insert(
+            path.to_string(),
+            format!(
+                "(module private-client (provide mk-cell get-cell adjust) (require cells)
+             {extra} (def mk-cell get-cell) (define (adjust v) (+ {delta} (get-cell v))))"
+            ),
+        );
+    };
+    set("", 1);
+    assert_eq!(
+        evaluate(
+            first,
+            r#"(require private-client "lib/private-client.wisp")"#
+        )
+        .await,
+        "()"
+    );
+    assert_eq!(
+        evaluate(first, "(define held (mk-cell 7)) (adjust held)").await,
+        "8"
+    );
+    set("(def make-other get-other)", 100);
+    assert_eq!(evaluate(first, "(reload private-client)").await, "()");
+    assert_eq!(evaluate(first, "(adjust held)").await, "107");
+    assert!(
+        evaluate(
+            first,
+            "(in-module private-client (define adjust (lambda (v) (get-other v)))) (adjust held)"
+        )
+        .await
+        .contains("expected record pt")
+    );
+    assert_eq!(
+        evaluate(first, "(in-module private-client (discard)) (adjust held)").await,
+        "107"
+    );
+    set(
+        "(def make-other get-other) (record twice (x s32)) (record twice (y s32))",
+        50,
+    );
+    assert!(
+        evaluate(first, "(reload private-client)")
+            .await
+            .starts_with("error:")
+    );
+    assert_eq!(evaluate(first, "(adjust held)").await, "107");
+    set("", 5);
+    assert_eq!(evaluate(first, "(reload private-client)").await, "()");
+    assert_eq!(evaluate(first, "(adjust held)").await, "12");
+
+    // The declaration site is unchanged, but an incompatible schema must
+    // still receive a fresh nominal id.
+    {
+        let mut sources = files.lock().unwrap();
+        let src = sources.get_mut(path).unwrap();
+        *src = src.replace("(def mk-cell get-cell)", "(def mk-cell get-cell changed)");
+    }
+    assert_eq!(evaluate(first, "(reload private-client)").await, "()");
+    assert!(
+        evaluate(first, "(adjust held)")
+            .await
+            .contains("expected record pt")
+    );
+    assert_eq!(evaluate(first, "(adjust (mk-cell 7))").await, "12");
 }
