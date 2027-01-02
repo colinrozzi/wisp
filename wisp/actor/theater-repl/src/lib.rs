@@ -378,6 +378,9 @@ impl Runtime {
             .unwrap_or_else(default_init_state);
         let (response_tx, response_rx) = oneshot::channel();
         self.commands.send(TheaterCommand::SpawnActor {
+            actor_id: None,
+            // Answer once init is done, with its error if it failed.
+            wait: true,
             wasm_bytes: wasm,
             name: Some(name),
             manifest: Some(manifest),

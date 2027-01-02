@@ -333,8 +333,7 @@
 (variant spawn-failure
   (bad-manifest string) (wasm-fetch string) (handler-registry string)
   (wasm-invalid string) (interface-mismatch string) (missing-interface string)
-  (missing-metadata string) (init-failed string) (child-panicked string)
-  (child-stopped string) (timeout string) (internal string))
+  (missing-metadata string) (init-failed string) (internal string))
 (variant runtime-error
   (permission-denied string) (runtime-unavailable) (actor-not-found string)
   (invalid-argument string) (spawn-failed spawn-failure) (internal string))
@@ -356,8 +355,10 @@
 ; instantiation on the full runtime-interface hash, so a divergent type here fails to
 ; load the whole session. The REPL only ever sends init-state as none (encoded as an
 ; empty option, which a structural decode reads as None regardless of inner tag).
-; (spawn-and-wait is a follow-up.)
-(import theater:simple/runtime spawn ((manifest string) (init-state (option any)) (wasm-bytes (option (list u8)))) (result string runtime-error))
+; options: wait true answers once the actor's init is done, and a failed one is
+; init-failed; monitor is a lifecycle filter to watch it with from its first event.
+(record spawn-options (monitor (option any)) (wait bool))
+(import theater:simple/runtime spawn ((manifest string) (init-state (option any)) (wasm-bytes (option (list u8))) (options spawn-options)) (result string runtime-error))
 
 ; wisp-sessions: the theater-repl daemon's session directory (a custom interface the
 ; daemon provides, like wisp-source). One record per interpreter actor in the
@@ -735,12 +736,18 @@
 (fn opt-bytes-some ((v value)) value
   (compound (unary-type "option" (unary-type "list" (symbol "u8"))) "some"
     (list-push (list-new value) (str-to-bytes v))))
+; spawn's options: monitor nothing, and wait for init. An aggregate, as spawn-spec-agg is.
+(fn spawn-options-agg () value
+  (let (names (list-push (list-push (list-new value) (symbol "monitor")) (symbol "wait")))
+    (let (vals (list-push (list-push (list-new value) (opt-bytes-none)) (boolean (i32.const 1))))
+      (aggregate "spawn-options" (register-record "spawn-options" names vals) "spawn-options" vals))))
 ; (spawn-actor manifest-ref [wasm-bytes]) -> actor-id. Loads a NEW actor into the
 ; daemon runtime. manifest-ref is a REFERENCE the runtime resolves (a path to a
 ; .toml, a URL, or the TOML itself after "inline:"); the manifest's `package` is likewise resolved unless
 ; wasm-bytes are supplied inline (a byte list, e.g. from fs-read, or a string), which
 ; bypass package resolution. Relative paths aren't resolved, so use absolute ones.
-; init-state is always none here. The actor shares this runtime, so it can message
+; init-state is always none here. It answers once the actor's init is done, or with
+; init-failed if that failed. The actor shares this runtime, so it can message
 ; REPL sessions (and vice versa) by actor-id. The runtime names the actor after the
 ; manifest's `name`; if it is an interpreter, that name is how `theater-repl eval
 ; NAME` reaches it, so give each manifest you spawn its own name (several spawns of
@@ -752,10 +759,11 @@
         (let (wasm-opt (if (i32.ge_s n 2) (opt-bytes-some (list-get args 1)) (opt-bytes-none)))
           (inline-hint (as-string (list-get args 0))
             (unmarshal (raw-invoke "theater:simple/runtime" "spawn"
-              (marshal (sequence (list-push (list-push (list-push (list-new value)
+              (marshal (sequence (list-push (list-push (list-push (list-push (list-new value)
                 (list-get args 0))
                 (opt-bytes-none))
-                wasm-opt)))))))))))
+                wasm-opt)
+                (spawn-options-agg))))))))))))
 ; A manifest's text without inline: is taken for a path, and "No such file" doesn't say so.
 ; Only text has a line break in it.
 (fn inline-hint ((manifest string) (result value)) value

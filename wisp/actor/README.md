@@ -672,6 +672,12 @@ replaces it. The interpreter in the package is the one built into that
 theater-repl, so a package built by vX runs vX's Wisp. That writes
 `out/field-node.wisp` (the generated source) and `out/field-node.wasm`.
 
+**Rebuild it when Theater changes an interface it imports:** Theater refuses a package whose
+interface differs from its own (`interface-mismatch`). `theater:simple/runtime` changed with
+the one `spawn` (theater#314), so a package that imports it, as one with a `runtime` handler
+or built without `--manifest` does, needs a theater-repl from after that to build it and to
+run it, and under plain Theater a `theater` from #314 on.
+
 With `--manifest M` (0305), the package imports exactly the host interfaces M's
 `[[handler]]` types grant, one table in `bundle.rs` (`interfaces_of`):
 - **Everything else is left out:** the Granite compiler (`compile_keeping`) drops the
