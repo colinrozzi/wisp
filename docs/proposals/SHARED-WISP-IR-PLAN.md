@@ -113,6 +113,37 @@ shadowing, active unquotes and nested patterns. Run the recursion checker
 on resolved calls and verify warning locations through expansion. Preserve
 useful source diagnostics even when a dependency cannot load.
 
+#### What a free reference keeps
+
+Resolve lexical slots first. For each remaining executable read, keep a
+lookup address in the body and a target in the selected root. Calls use the
+same reads as other expressions. For example, after importing `math` with
+prefix `m/`, a caller in the REPL reads `(REPL, m/f)`. The root routes that
+address to `(math, f)`. Inside f, a read of private `bonus` starts in
+`math`, even when the REPL defines its own bonus. For a macro-introduced
+free name preserve the definition scope and binding key through expansion.
+
+The root's resolution table maps each address to a provider binding, a
+builtin or a missing name. Import aliases route to the same provider cell.
+A new local definition can change one route without writing that cell.
+Recompute affected routes on edits, including previous builtin hits and
+misses. A live closure consults the current table using its original
+addresses. A build or pin follows the table of its selected root. Only
+the selected target contributes a dependency edge. Keep lookup context
+for future edits outside the pure definition hash. Two bodies with the
+same pure ID can still require different live lookup tables.
+
+Two interpreter tests in `wisp/compiler/tests/interpreter.rs` constrain
+this split before we change call lowering.
+
+- `saved_function_and_saved_caller_follow_different_bindings` saves f
+  and a caller through a prefixed import. After changing bonus and f,
+  the saved function gives 8 and the caller gives 15.
+- `saved_caller_observes_new_local_owner_of_import_and_builtin` changes
+  the caller's module twice. The same closure gives 13, then 16 after
+  shadowing an import, then -4 after shadowing builtin `+`. Hardwiring
+  either target in the live body would lose an edit.
+
 ### D. Identify definitions and roots
 
 Compute strongly connected components of resolved definition references.
