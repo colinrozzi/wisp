@@ -6,7 +6,7 @@
 //! a Granite fn; any other top-level define becomes a nullary fn giving its value, evaluated
 //! once on first use and kept (the interpreter evaluates it once, at load).
 //! A lambda used as a value becomes the runtime's closure variant with its body an
-//! `(integer id)`, its captured values in its parameter slot and its home `#compiled`; a
+//! `(compiled-entry id)`, its captured values in its parameter slot and its home `#compiled`; a
 //! generated dispatcher switches on the id (Granite has no indirect calls). A builtin is
 //! called by name through the runtime's `call-builtin`. A failure in any argument is
 //! returned at once, as the interpreter returns it. Every compiled function entry charges
@@ -212,7 +212,7 @@ impl WispModule {
     pub fn stateful(&self) -> bool {
         self.defines
             .iter()
-            .any(|(_, v)| !matches!(v, Form::Control(Control::Lambda, _)) && !pure(v))
+            .any(|(_, v)| !matches!(v, Form::Control(Control::Lambda { .. })) && !pure(v))
     }
 
     /// Whether the interpreted code that requires this module, compiled, can be given
@@ -240,7 +240,7 @@ impl WispModule {
             let why = match (accessor_of, define) {
                 (Some(r), _) if provided(r) => continue,
                 (Some(r), _) => format!("it provides {p} without its record: provide {r}"),
-                (None, Some(Form::Control(Control::Lambda, _))) => {
+                (None, Some(Form::Control(Control::Lambda { .. }))) => {
                     format!(
                         "every function it provides needs a contract (contract-out): {p} has none"
                     )
@@ -312,13 +312,16 @@ fn pure(e: &Form) -> bool {
         | Form::Private { .. }
         | Form::Local { .. }
         | Form::Sym(..) => true,
-        Form::Control(Control::If | Control::Begin, v) => v[1..].iter().all(pure),
-        Form::Control(Control::Let, v) => {
-            let bindings = v.get(1).and_then(let_bindings);
-            bindings.is_some_and(|b| b.iter().filter_map(|b| b.get(1)).all(pure))
-                && v[2..].iter().all(pure)
+        Form::CondOperand { .. } => false,
+        Form::Control(Control::If { test, yes, no }) => pure(test) && pure(yes) && pure(no),
+        Form::Control(Control::Begin(body)) => body.iter().all(pure),
+        Form::Control(Control::Let { bindings, body }) => {
+            let_bindings(bindings).is_some_and(|b| b.iter().filter_map(|b| b.get(1)).all(pure))
+                && body.iter().all(pure)
         }
-        Form::Control(Control::Lambda | Control::Match, _) => false,
+        Form::Control(Control::Lambda { .. } | Control::Match { .. } | Control::Invalid(_)) => {
+            false
+        }
         Form::List(v) => match v.first().and_then(sym) {
             Some("quote") => true,
             Some("and" | "or" | "cond") => v[1..].iter().all(|x| match x {
@@ -341,25 +344,19 @@ fn sym(e: &Form) -> Option<&str> {
 
 fn items(e: &Form) -> Option<&[Form]> {
     match e {
-        Form::Control(_, v) | Form::List(v) => Some(v),
+        Form::List(v) => Some(v),
         _ => None,
     }
 }
 
 /// Require a resolved binder for every parameter, including lifted lambdas.
-fn parameter_slots(lambda: &[Form]) -> Result<Vec<String>, String> {
-    let params = lambda
-        .get(1)
-        .and_then(items)
-        .ok_or("lambda expects a parameter list")?;
+fn parameter_slots(params: &Form) -> Result<Vec<String>, String> {
+    let params = items(params).ok_or("lambda expects a parameter list")?;
     let mut slots = Vec::with_capacity(params.len());
     for param in params {
         let Form::Local { key, .. } = param else {
             return Err("lambda parameters are symbols".into());
         };
-        if slots.contains(key) {
-            return Err("duplicate parameter".into());
-        }
         slots.push(key.clone());
     }
     Ok(slots)
@@ -460,6 +457,10 @@ fn read_module(path: &Path, forms: Vec<Form>, deps: Vec<usize>) -> Result<WispMo
                 let v = f.get(2).ok_or("define needs a value")?;
                 if f.len() != 3 {
                     return Err(format!("{}: define expects name and expression", m.name));
+                }
+                // A definition always evaluates its initializer on load.
+                if let Form::Control(Control::Invalid(reason)) = v {
+                    return Err(format!("{}.{}: {reason}", m.name, n));
                 }
                 m.defines.push((n.to_string(), v.clone()));
             }
@@ -921,7 +922,18 @@ fn shown(e: &Form) -> String {
         Form::Float { value, .. } => format!("{value:?}"),
         Form::Str(s) => granite_string(s),
         Form::Bytes(b) => granite_string(&String::from_utf8_lossy(b)),
-        Form::Control(_, v) | Form::List(v) => {
+        Form::CondOperand { clause, .. } => shown(clause),
+        Form::Control(node) => {
+            let (name, parts) = node.parts();
+            format!(
+                "({})",
+                std::iter::once(name.to_string())
+                    .chain(parts.into_iter().map(shown))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )
+        }
+        Form::List(v) => {
             format!("({})", v.iter().map(shown).collect::<Vec<_>>().join(" "))
         }
     }
@@ -1140,6 +1152,8 @@ fn check_type(t: &Form) -> Result<(), String> {
 }
 
 struct Emitter {
+    conditional: bool,
+    definition: String,
     /// per module name: its top-level names
     globals: BTreeMap<String, BTreeMap<String, Global>>,
     /// per module name: the names visible from the modules it requires, as it imports them
@@ -1274,7 +1288,7 @@ impl Emitter {
             Form::Int { value, .. } => format!("(integer {value})"),
             Form::Str(s) => format!("(text {})", granite_string(s)),
             Form::Bytes(b) => format!("(text {})", granite_bytes(b)),
-            Form::Control(_, v) | Form::List(v) => {
+            Form::List(v) => {
                 let parts: Result<Vec<_>, _> = v.iter().map(Self::quote).collect();
                 format!("(sequence {})", Self::list_of(&parts?))
             }
@@ -1298,7 +1312,8 @@ impl Emitter {
             Form::Sym(s) | Form::Private { key: s, .. } => self.global_value(s, None),
             Form::Home { name, module } => self.global_value(name, Some(module)),
             Form::List(v) if v.is_empty() => Err("() can't be evaluated".into()),
-            Form::Control(op, v) => self.control(*op, v, locals),
+            Form::CondOperand { argument, .. } => self.expr(argument, locals),
+            Form::Control(node) => self.control(node, locals),
             Form::List(v) => self.form(v, locals),
             other => Err(format!("{other:?} isn't in the compiled subset")),
         }
@@ -1327,7 +1342,7 @@ impl Emitter {
             Some(Global::Value { granite }) => format!("({granite})"),
             Some(Global::Fn { adapter, .. }) => {
                 format!(
-                    "(closure (list-new value) (integer {adapter}) (list-new binding) \"#compiled\")"
+                    "(closure (list-new value) (compiled-entry {adapter}) (list-new binding) \"#compiled\")"
                 )
             }
             Some(Global::Ctor {
@@ -1453,25 +1468,37 @@ impl Emitter {
         ))
     }
 
-    fn control(&mut self, op: Control, v: &[Form], locals: &[Local]) -> Result<String, String> {
-        match op {
-            Control::If => {
-                if v.len() != 4 {
-                    return Ok("(failure \"if expects condition, then, else\")".into());
-                }
+    // Conditional operands can remain dormant. Always surface their
+    // diagnostics, but let evaluation decide whether to deliver a failure.
+    fn conditional<T>(
+        &mut self,
+        emit: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let outer = std::mem::replace(&mut self.conditional, true);
+        let result = emit(self);
+        self.conditional = outer;
+        result
+    }
+
+    fn control(&mut self, node: &Control, locals: &[Local]) -> Result<String, String> {
+        match node {
+            Control::Invalid(reason) if !self.conditional => Err(reason.clone()),
+            Control::Invalid(reason) => {
+                eprintln!("warning: {}.{}: {reason}", self.module, self.definition);
+                Ok(format!("(failure {})", granite_string(reason)))
+            }
+            Control::If { test, yes, no } => {
                 let c = self.fresh("cond");
-                let ce = self.expr(&v[1], locals)?;
-                let t = self.expr(&v[2], locals)?;
-                let f = self.expr(&v[3], locals)?;
+                let ce = self.expr(test, locals)?;
+                let t = self.conditional(|em| em.expr(yes, locals))?;
+                let f = self.conditional(|em| em.expr(no, locals))?;
                 Ok(format!(
                     "(let ({c} {ce}) (if (failed? {c}) {c} (if (truthy? {c}) {t} {f})))"
                 ))
             }
-            Control::Begin => self.body(&v[1..], locals),
-            Control::Let => {
-                let bindings = v
-                    .get(1)
-                    .and_then(let_bindings)
+            Control::Begin(body) => self.body(body, locals),
+            Control::Let { bindings, body } => {
+                let bindings = let_bindings(bindings)
                     .ok_or("let expects (name value) or ((name value) ...)")?;
                 // every value is compiled outside the let: no binding sees another
                 let mut inner = locals.to_vec();
@@ -1480,11 +1507,7 @@ impl Emitter {
                     let [name, value] = pair else {
                         return Err("let in the compiled subset takes (name value)".into());
                     };
-                    let display = shown(name);
-                    let name = sym(name).ok_or("let binds a symbol")?;
-                    if inner[locals.len()..].iter().any(|l| l.name == name) {
-                        return Err(format!("let binds {display} twice"));
-                    }
+                    let name = sym(name).ok_or("expected a resolved let slot")?;
                     let n = self.fresh(name);
                     values.push((n.clone(), self.expr(value, locals)?));
                     inner.push(Local {
@@ -1492,13 +1515,13 @@ impl Emitter {
                         expr: n,
                     });
                 }
-                let body = self.body(&v[2..], &inner)?;
+                let body = self.body(body, &inner)?;
                 Ok(values.into_iter().rev().fold(body, |body, (n, ve)| {
                     format!("(let ({n} {ve}) (if (failed? {n}) {n} {body}))")
                 }))
             }
-            Control::Lambda => self.lambda(v, locals),
-            Control::Match => self.matching(v, locals),
+            Control::Lambda { params, body } => self.lambda(params, body, locals),
+            Control::Match { subject, arms } => self.matching(subject, arms, locals),
         }
     }
 
@@ -1567,12 +1590,14 @@ impl Emitter {
     /// `(match e (pattern body) ...)` over a result, option, variant or record, as the
     /// interpreter's eval-match, by the same functions (patterns.wisp): the patterns checked
     /// against the value first, then the first arm whose pattern matches.
-    fn matching(&mut self, v: &[Form], locals: &[Local]) -> Result<String, String> {
-        if v.len() < 3 {
-            return Ok("(failure \"match expects a value and arms\")".into());
-        }
+    fn matching(
+        &mut self,
+        subject: &Form,
+        cases: &[Form],
+        locals: &[Local],
+    ) -> Result<String, String> {
         let mut arms = Vec::new();
-        for arm in &v[2..] {
+        for arm in cases {
             let Some([pattern, body]) = items(arm) else {
                 return Err("match expects ((case bindings...) body) arms".into());
             };
@@ -1588,7 +1613,7 @@ impl Emitter {
         let patterns = self.fresh("patterns");
         let problem = self.fresh("arms");
         let fields = self.fresh("fields");
-        let scrutinee = self.expr(&v[1], locals)?;
+        let scrutinee = self.expr(subject, locals)?;
         let mut chosen = String::from("(failure \"no matching variant case\")");
         for (at, (_, names, body)) in arms.iter().enumerate().rev() {
             let mut inner = locals.to_vec();
@@ -1598,7 +1623,7 @@ impl Emitter {
                     expr: format!("(list-get {fields} {i})"),
                 });
             }
-            let b = self.expr(body, &inner)?;
+            let b = self.conditional(|em| em.expr(body, &inner))?;
             chosen = format!(
                 "(if (pattern-matches? (list-get {patterns} {at}) {m})\n  (let ({fields} (pattern-values (list-get {patterns} {at}) {m})) {b})\n  {chosen})"
             );
@@ -1619,7 +1644,7 @@ impl Emitter {
         }
         let n = self.fresh("logic");
         let fe = self.expr(first, locals)?;
-        let more = self.and_or(conj, rest, locals)?;
+        let more = self.conditional(|em| em.and_or(conj, rest, locals))?;
         let (on_true, on_false) = if conj {
             (more, n.clone())
         } else {
@@ -1633,6 +1658,10 @@ impl Emitter {
     fn cond(&mut self, clauses: &[Form], locals: &[Local]) -> Result<String, String> {
         let Some((clause, rest)) = clauses.split_first() else {
             return Ok("(nil)".into());
+        };
+        let clause = match clause {
+            Form::CondOperand { clause, .. } => clause.as_ref(),
+            other => other,
         };
         let parts = items(clause)
             .filter(|p| !p.is_empty())
@@ -1648,9 +1677,9 @@ impl Emitter {
         let then = if parts.len() == 1 {
             n.clone()
         } else {
-            self.body(&parts[1..], locals)?
+            self.conditional(|em| em.body(&parts[1..], locals))?
         };
-        let otherwise = self.cond(rest, locals)?;
+        let otherwise = self.conditional(|em| em.cond(rest, locals))?;
         Ok(format!(
             "(let ({n} {te}) (if (failed? {n}) {n} (if (truthy? {n}) {then} {otherwise})))"
         ))
@@ -1665,25 +1694,32 @@ impl Emitter {
                     out.push(local.clone());
                 }
             }
-            Form::Control(_, xs) | Form::List(xs) => {
-                xs.iter().for_each(|x| Self::captures(x, locals, out))
+            Form::CondOperand { clause, argument } => {
+                Self::captures(clause, locals, out);
+                Self::captures(argument, locals, out);
             }
+            Form::Control(node) => node
+                .parts()
+                .1
+                .into_iter()
+                .for_each(|x| Self::captures(x, locals, out)),
+            Form::List(xs) => xs.iter().for_each(|x| Self::captures(x, locals, out)),
             _ => {}
         }
     }
 
     /// A lambda as a value: lift its body into `(fn wisp-lambda-ID ((cap) (args)) value)`,
     /// capturing the locals it uses.
-    fn lambda(&mut self, v: &[Form], locals: &[Local]) -> Result<String, String> {
-        let params = parameter_slots(v)?;
+    fn lambda(&mut self, params: &Form, body: &[Form], locals: &[Local]) -> Result<String, String> {
+        let params = parameter_slots(params)?;
         let mut captured = Vec::new();
-        for f in &v[2..] {
+        for f in body {
             Self::captures(f, locals, &mut captured);
         }
-        let id = self.lift(&params, &captured, &v[2..])?;
+        let id = self.lift(&params, &captured, body)?;
         let caps: Vec<String> = captured.iter().map(|l| l.expr.clone()).collect();
         Ok(format!(
-            "(closure {} (integer {id}) (list-new binding) \"#compiled\")",
+            "(closure {} (compiled-entry {id}) (list-new binding) \"#compiled\")",
             Self::list_of(&caps)
         ))
     }
@@ -1747,6 +1783,8 @@ pub(crate) fn emit_wisp_shared(
     }
     let entry = &entry_module.path;
     let mut em = Emitter {
+        conditional: false,
+        definition: String::new(),
         globals: BTreeMap::new(),
         imports: BTreeMap::new(),
         lifted: vec![],
@@ -1767,10 +1805,10 @@ pub(crate) fn emit_wisp_shared(
         for (name, value) in &m.defines {
             let granite = format!("w--{}--{}", mangle(&m.name), mangle(name));
             let lambda = match value {
-                Form::Control(Control::Lambda, xs) => Some(xs),
+                Form::Control(Control::Lambda { params, .. }) => items(params),
                 _ => None,
             };
-            match lambda.and_then(|v| v.get(1)).and_then(items) {
+            match lambda {
                 Some(params) => {
                     let arity = params.len();
                     g.insert(
@@ -1938,11 +1976,14 @@ pub(crate) fn emit_wisp_shared(
     for m in modules {
         em.module = m.name.clone();
         for (name, value) in &m.defines {
+            em.definition = name.clone();
             let g = em.globals[&m.name][name].clone();
             match g {
                 Global::Fn { granite, .. } => {
-                    let v = items(value).unwrap();
-                    let params = parameter_slots(v)?;
+                    let Form::Control(Control::Lambda { params, body }) = value else {
+                        unreachable!()
+                    };
+                    let params = parameter_slots(params)?;
                     let locals: Vec<Local> = params
                         .iter()
                         .map(|p| Local {
@@ -1951,7 +1992,7 @@ pub(crate) fn emit_wisp_shared(
                         })
                         .collect();
                     let body = em
-                        .body(&v[2..], &locals)
+                        .body(body, &locals)
                         .map_err(|e| format!("{}.{}: {e}", m.name, name))?;
                     let ps: Vec<String> = params
                         .iter()
@@ -2069,7 +2110,7 @@ pub(crate) fn emit_wisp_shared(
         "(fn wisp-builtin ((name string) (args (list value))) value\n  {builtins})\n\n"
     ));
     out.push_str(
-        "(fn wisp-call ((f value) (args (list value))) value\n  (value-case f\n    ((closure cap body ignored-env home)\n      (value-case body\n        ((integer id) (wisp-dispatch id cap args))\n        (else (failure \"value is not callable\"))))\n    ((builtin name) (wisp-builtin name args))\n    ((constructor name id case-name types) (apply-constructor name id case-name types args))\n    ((field-reader name id index) (apply-field name id index args))\n    (else (failure \"value is not callable\"))))\n",
+        "(fn wisp-call ((f value) (args (list value))) value\n  (value-case f\n    ((closure cap body ignored-env home)\n      (match body\n        ((compiled-entry id) (wisp-dispatch id cap args))\n        ((ordinary expr) (failure \"value is not callable\"))\n        ((lowered node) (failure \"value is not callable\"))))\n    ((builtin name) (wisp-builtin name args))\n    ((constructor name id case-name types) (apply-constructor name id case-name types args))\n    ((field-reader name id index) (apply-field name id index args))\n    (else (failure \"value is not callable\"))))\n",
     );
     // the package's interface: the entry module's contracted provides, as typed exports, then
     // each shared module's

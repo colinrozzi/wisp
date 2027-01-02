@@ -11,13 +11,50 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Control {
-    If,
-    Begin,
-    Lambda,
-    Let,
-    Match,
+    If {
+        test: Box<Form>,
+        yes: Box<Form>,
+        no: Box<Form>,
+    },
+    Begin(Vec<Form>),
+    Lambda {
+        params: Box<Form>,
+        body: Vec<Form>,
+    },
+    Let {
+        bindings: Box<Form>,
+        body: Vec<Form>,
+    },
+    Match {
+        subject: Box<Form>,
+        arms: Vec<Form>,
+    },
+    Invalid(String),
+}
+
+impl Control {
+    /// Source order for diagnostics and capture traversal.
+    pub fn parts(&self) -> (&str, Vec<&Form>) {
+        match self {
+            Self::If { test, yes, no } => ("if", vec![test, yes, no]),
+            Self::Begin(body) => ("begin", body.iter().collect()),
+            Self::Lambda { params, body } => (
+                "lambda",
+                std::iter::once(params.as_ref()).chain(body).collect(),
+            ),
+            Self::Let { bindings, body } => (
+                "let",
+                std::iter::once(bindings.as_ref()).chain(body).collect(),
+            ),
+            Self::Match { subject, arms } => (
+                "match",
+                std::iter::once(subject.as_ref()).chain(arms).collect(),
+            ),
+            Self::Invalid(message) => (message, vec![]),
+        }
+    }
 }
 
 /// A frontend node. Module bodies carry resolved slots. Granite runtime
@@ -48,7 +85,11 @@ pub(crate) enum Form {
     Str(String),
     /// A string whose bytes aren't UTF-8, as "\xff".
     Bytes(Vec<u8>),
-    Control(Control, Vec<Form>),
+    CondOperand {
+        clause: Box<Form>,
+        argument: Box<Form>,
+    },
+    Control(Control),
     List(Vec<Form>),
 }
 
@@ -235,11 +276,50 @@ fn form(value: PackValue) -> Result<Form> {
             value,
             ty: number_type(&ty)?,
         },
-        ("form-if", Some(items), None) => Form::Control(Control::If, forms(items)?),
-        ("form-begin", Some(items), None) => Form::Control(Control::Begin, forms(items)?),
-        ("form-lambda", Some(items), None) => Form::Control(Control::Lambda, forms(items)?),
-        ("form-let", Some(items), None) => Form::Control(Control::Let, forms(items)?),
-        ("form-match", Some(items), None) => Form::Control(Control::Match, forms(items)?),
+        ("form-cond-operand", Some(clause), Some(argument)) => Form::CondOperand {
+            clause: Box::new(form(clause)?),
+            argument: Box::new(form(argument)?),
+        },
+        ("form-invalid", Some(PackValue::String(message)), None) => {
+            Form::Control(Control::Invalid(message))
+        }
+        ("form-if", Some(items), None) => {
+            let [test, yes, no]: [Form; 3] = forms(items)?
+                .try_into()
+                .map_err(|_| anyhow!("invalid branch payload"))?;
+            Form::Control(Control::If {
+                test: Box::new(test),
+                yes: Box::new(yes),
+                no: Box::new(no),
+            })
+        }
+        ("form-begin", Some(items), None) => Form::Control(Control::Begin(forms(items)?)),
+        (kind @ ("form-lambda" | "form-let" | "form-match"), Some(items), None) => {
+            let mut parts = forms(items)?.into_iter();
+            let first = Box::new(
+                parts
+                    .next()
+                    .ok_or_else(|| anyhow!("empty {kind} payload"))?,
+            );
+            let body: Vec<_> = parts.collect();
+            if body.is_empty() {
+                bail!("missing {kind} body")
+            }
+            Form::Control(match kind {
+                "form-lambda" => Control::Lambda {
+                    params: first,
+                    body,
+                },
+                "form-let" => Control::Let {
+                    bindings: first,
+                    body,
+                },
+                _ => Control::Match {
+                    subject: first,
+                    arms: body,
+                },
+            })
+        }
         ("form-list", Some(items), None) => Form::List(forms(items)?),
         (case, ..) => bail!("unexpected form {case}"),
     })
@@ -324,20 +404,30 @@ mod tests {
             _ => panic!(),
         };
         assert_eq!(rhs(2), rhs(3));
-        let Node(Lambda, f) = rhs(2) else { panic!() };
-        let Node(Let, l) = &f[2] else { panic!() };
-        let List(bindings) = &l[1] else { panic!() };
+        let Node(Lambda { body, .. }) = rhs(2) else {
+            panic!()
+        };
+        let Node(Let { bindings, body }) = &body[0] else {
+            panic!()
+        };
+        let List(bindings) = bindings.as_ref() else {
+            panic!()
+        };
         let List(pair) = &bindings[0] else { panic!() };
         assert!(matches!(&pair[..], [Local {key:a,..}, Local {key:b,..}] if a != b));
-        let Node(Begin, body) = &l[2] else { panic!() };
-        let Node(If, branch) = &body[1] else { panic!() };
-        assert_eq!(branch[1], pair[0]);
-        assert!(matches!(branch[2], Node(Match, _)));
-        let List(quoted) = &branch[3] else { panic!() };
+        let Node(Begin(block)) = &body[0] else {
+            panic!()
+        };
+        let Node(If { test, yes, no }) = &block[0] else {
+            panic!()
+        };
+        assert_eq!(**test, pair[0]);
+        assert!(matches!(**yes, Node(Match { .. })));
+        let List(quoted) = no.as_ref() else { panic!() };
         assert!(matches!(quoted[1], List(_)));
         let List(template) = rhs(4) else { panic!() };
         let List(data) = &template[1] else { panic!() };
         let List(comma) = &data[1] else { panic!() };
-        assert!(matches!(comma[1], Node(If, _)));
+        assert!(matches!(comma[1], Node(If { .. })));
     }
 }

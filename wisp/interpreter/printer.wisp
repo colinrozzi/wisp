@@ -176,7 +176,8 @@
         (let (at (reference-index v))
           (if (i32.lt_s at 0) name (named-type.label (list-get (global.get $types) at))))
         name))
-    ((control op items) (show-list-at items 0 "(" depth))
+    ((cond-operand clause arg) (show-at clause depth))
+    ((code node) (show-list-at (source-parts node) 0 "(" depth))
     ((sequence items) (show-list-at items 0 "(" depth))
     ((closure params body env home) "#<closure>")
     ((typed-function params result body at) "#<function>")
@@ -197,3 +198,16 @@
     ; wide-digits divides unsigned, so this prints the full u64 range correctly.
     ((u64-value n) (string-append (if (i64.eq n 0) "0" (wide-digits n "")) "u64"))
     ((failure message) (string-append "error: " message)))))
+
+; A source view for display and the unexpanded checker only.
+(fn source-parts ((node executable)) (list value)
+  (let (empty (list-new value))
+    (match node
+      ((branch test yes no) (list-push (list-push (list-push (list-push empty (symbol "if")) test) yes) no))
+      ((block body) (copy-list body 0 (list-push empty (symbol "begin"))))
+      ((abstraction params body) (copy-list body 0 (list-push (list-push empty (symbol "lambda")) (sequence params))))
+      ((parallel-let group body single)
+        (let (header (if single (list-get group 0) (sequence group)))
+          (copy-list body 0 (list-push (list-push empty (symbol "let")) header))))
+      ((selection subject arms) (copy-list arms 0 (list-push (list-push empty (symbol "match")) subject)))
+      ((invalid-code reason) empty))))

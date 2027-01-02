@@ -732,3 +732,30 @@ support is incomplete, and it rejects empty record declarations. It also stores
 out-of-range s32 values in byte lists without validating their range; the
 interpreter rejects those values. Shared deriving fixtures use typed maker
 functions because the compiler cannot infer trait types from constructor calls.
+
+## How control forms reach execution
+
+After expansion, `lexical.wisp` assigns lexical slots and builds the
+`executable` variants in `values.wisp`. For example, the three children of
+a branch are its test, consequent and alternative. The evaluator and the
+compiler can select those children without looking up the word `if`.
+Quotation keeps the reader's data. A comma at the active quasiquote depth
+resumes lowering.
+
+Both spellings of a parallel `let` produce the same list of bindings.
+Initializers use the outer scope. The body sees all the new slots together.
+The checker uses a separate flag to locate the original parentheses. It
+walks unexpanded source and skips invocations of macros declared in the file.
+
+Lowering represents malformed control headers, duplicate parameters and
+duplicate let bindings with an error node. For example,
+`(if true 42 (lambda (x x) x))` returns `42`. Selecting the other branch
+reports a duplicate parameter. A malformed initializer directly under a
+compiled definition is diagnosed during compilation. Pattern validation
+and checks that depend on the matched value still happen separately.
+
+Calls and declarations still carry expression children through the `code`
+case of `value`. List operations cannot unwrap that case. Use an exhaustive
+match on `executable` to consume it. Only display and source analysis need
+`source-parts`. The compiler receives the operands through `read-module.wisp`
+and decodes them into named fields in `compiler/src/read.rs`.

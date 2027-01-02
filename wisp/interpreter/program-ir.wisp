@@ -1,7 +1,4 @@
 (include "lexical.wisp")
-; The evaluator and compiler consume a uniform list of let bindings.
-(fn ir-let-group ((original value) (pairs (list value))) value (sequence pairs))
-
 (include "contract-syntax.wisp")
 
 ; Shared binding and syntax operations for the evaluator and compiled frontend.
@@ -25,17 +22,6 @@
   (copy-list items 2
     (list-push (list-push (list-new value) (symbol "lambda"))
       (sequence (copy-list header 1 (list-new value))))))
-
-(fn has-name? ((params (list value)) (end s32) (name string)) s32
-  (if (i32.lt_s end 0) 0
-    (if (string=? name (binding-key (list-get params end))) 1
-      (has-name? params (i32.sub end 1) name))))
-(fn check-params ((params (list value)) (index s32)) value
-  (if (i32.ge_s index (list-len params)) (nil)
-    (if (symbol? (list-get params index))
-      (if (has-name? params (i32.sub index 1) (binding-key (list-get params index))) (failure "duplicate parameter")
-        (check-params params (i32.add index 1)))
-      (failure "lambda parameters must be symbols"))))
 
 ; Concatenate environments (syntax-rules merges match bindings with it). Lexical
 ; environments need no defensive copy: list-push leaves its argument unchanged
@@ -74,10 +60,10 @@
   (let (head (form-head v))
     (if (unexpanded? head) (if (string=? head "provide") (check-provide v (items-of v) 1) v)
       (if (string=? head "define") (ir-definition v)
-        (if (string=? head "begin") (ir-top-items (items-of v) 0 (list-new value))
+        (if (string=? head "begin") (ir-top-items (items-of v) 1 (list-new value))
           (if (declaration-syntax? head) v (ir-expr v (list-new binding))))))))
 
 (fn ir-top-items ((xs (list value)) (i s32) (out (list value))) value
-  (if (i32.ge_s i (list-len xs)) (control (op-begin) out)
+  (if (i32.ge_s i (list-len xs)) (code (block out))
     (let (item (ir-top (list-get xs i)))
       (if (failed? item) item (ir-top-items xs (i32.add i 1) (list-push out item))))))

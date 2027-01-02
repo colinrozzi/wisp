@@ -90,13 +90,8 @@
           ((identifier name key home) (placed
             (if (string=? home " lexical") (lookup-local key env (i32.sub (list-len env) 1))
               (lookup-identifier name key home env)) env))
-          ((control op items)
-            (match op
-              ((op-if) (eval-if items env depth expected))
-              ((op-begin) (eval-body-expected items 1 env depth top (nil) expected))
-              ((op-lambda) (placed (eval-lambda items env) env))
-              ((op-let) (eval-let items env depth expected))
-              ((op-match) (eval-match items env depth expected))))
+          ((cond-operand clause arg) (eval-expected arg env depth top expected))
+          ((code node) (eval-code node env depth top expected))
           ((sequence items)
             (if (i32.eq (list-len items) 0) expr
               (eval-form items env depth top expected)))
@@ -148,11 +143,18 @@
               (if (string=? name "export") (placed (eval-export items env depth top) env)
                 (eval-call items env depth expected))))))))))))))
 
-(fn eval-if ((items (list value)) (env (list binding)) (depth s32) (expected string)) value
-  (if (i32.ne (list-len items) 4) (placed (failure "if expects condition, then, else") env)
-    (let (condition (eval (list-get items 1) env (i32.add depth 1) 0))
-      (if (failed? condition) condition
-        (eval-expected (list-get items (if (truthy? condition) 2 3)) env depth 0 expected)))))
+(fn eval-code ((node executable) (env (list binding)) (depth s32) (top s32) (expected string)) value
+  (match node
+    ((branch test yes no)
+      (let (condition (eval test env (i32.add depth 1) 0))
+        (if (failed? condition) condition
+          (eval-expected (if (truthy? condition) yes no) env depth 0 expected))))
+    ((block body) (eval-body-expected body 0 env depth top (nil) expected))
+    ((abstraction params body)
+      (placed (closure params (body-form body) (lambda-env env) (global.get $current-module)) env))
+    ((parallel-let bindings body single) (eval-let-list bindings 0 body env env depth expected))
+    ((selection subject arms) (eval-match subject arms env depth expected))
+    ((invalid-code reason) (placed (failure reason) env))))
 
 ; and / or / cond are core special forms, like if: they must not evaluate every
 ; operand, and their last operand (or the chosen cond body) is a tail position,
@@ -188,7 +190,7 @@
 ; test's value; when no clause matches the result is nil.
 (fn eval-cond ((items (list value)) (index s32) (env (list binding)) (depth s32) (expected string)) value
   (if (i32.ge_s index (list-len items)) (nil)
-    (let (clause (list-get items index))
+    (let (clause (clause-view (list-get items index)))
       (let (parts (items-of clause))
         (if (i32.or (i32.eq (sequence? clause) 0) (i32.eq (list-len parts) 0))
           (placed (failure "cond expects clauses like (test body ...)") env)
@@ -217,61 +219,31 @@
   (if (failed? v) v (publish (binding-key name) (name-closure (symbol-name name) v))))
 ; A body of several forms runs them in order, as if wrapped in begin. Only a
 ; multi-form body builds that begin, once, when the closure is made.
-(fn body-form ((items (list value)) (start s32)) value
-  (if (i32.eq (list-len items) (i32.add start 1)) (list-get items start)
-    (control (op-begin) (copy-list items start (list-push (list-new value) (symbol "begin"))))))
+(fn body-form ((body (list value))) function-body
+  (if (i32.eq (list-len body) 1) (as-body (list-get body 0)) (lowered (block body))))
 
-(fn eval-lambda ((items (list value)) (env (list binding))) value
-  (if (i32.lt_s (list-len items) 3) (failure "lambda expects parameters and a body")
-    (value-case (list-get items 1)
-      ((sequence params)
-        (let (checked (check-params params 0))
-          (if (failed? checked) checked (closure params (body-form items 2) (lambda-env env) (global.get $current-module)))))
-      (else (failure "lambda expects a parameter list")))))
-
-; (let (name value) body ...) or (let (name : type value) body ...), and with several
-; bindings (let ((name value) (name : type value) ...) body ...): what comes first in
-; the parentheses, a name or a list, tells them apart. As in Scheme, several bindings'
-; values are all evaluated outside the let, so none sees another.
-; The body forms run in order (an implicit begin); the last one is in tail position.
-(fn eval-let ((items (list value)) (env (list binding)) (depth s32) (expected string)) value
-  (if (i32.lt_s (list-len items) 3) (placed (failure "let expects a binding and a body") env)
-    (value-case (list-get items 1)
-      ((sequence pair)
-        (if (let-list? pair) (eval-let-list pair 0 items env env depth expected)
-          (eval-let-binding pair items env depth expected)))
-      (else (placed (failure "let expects (name value) or ((name value) ...); there is no named let, so define a function that calls itself") env)))))
-
-(fn eval-let-binding ((pair (list value)) (items (list value)) (env (list binding)) (depth s32) (expected string)) value
-  (let (v (placed (let-value pair env depth) env))
-    (if (failed? v) v
-      (eval-body-expected items 2 (extend-env env (binding (binding-key (list-get pair 0)) v)) depth 0 (nil) expected))))
+(fn body-expression ((body function-body)) value
+  (match body
+    ((ordinary expr) expr)
+    ((lowered node) (code node))
+    ((compiled-entry id) (failure "compiled closure requires a dispatcher"))))
 
 ; INNER is the body's environment so far; the values are evaluated in ENV.
 (fn eval-let-list ((pairs (list value)) (index s32) (items (list value)) (env (list binding)) (inner (list binding)) (depth s32) (expected string)) value
-  (if (i32.ge_s index (list-len pairs)) (eval-body-expected items 2 inner depth 0 (nil) expected)
+  (if (i32.ge_s index (list-len pairs)) (eval-body-expected items 0 inner depth 0 (nil) expected)
     (let (pair (items-of (list-get pairs index)))
-      (if (let-duplicate? pairs (i32.sub index 1) pair) (placed (failure "duplicate let binding") env)
-        (let (v (placed (let-value pair env depth) env))
-          (if (failed? v) v
-            (eval-let-list pairs (i32.add index 1) items env
-              (extend-env inner (binding (binding-key (list-get pair 0)) v)) depth expected)))))))
-(fn let-duplicate? ((pairs (list value)) (index s32) (pair (list value))) s32
-  (if (i32.or (i32.lt_s index 0) (i32.eq (list-len pair) 0)) 0
-    (if (string=? (binding-key (list-get (items-of (list-get pairs index)) 0)) (binding-key (list-get pair 0))) 1
-      (let-duplicate? pairs (i32.sub index 1) pair))))
+      (let (v (placed (let-value pair env depth) env))
+        (if (failed? v) v
+          (eval-let-list pairs (i32.add index 1) items env
+            (extend-env inner (binding (binding-key (list-get pair 0)) v)) depth expected))))))
 
-; The value of one binding, (name value) or (name : type value), or why it is not one.
+; Type names can depend on declarations evaluated before the binding.
 (fn let-value ((pair (list value)) (env (list binding)) (depth s32)) value
-  (if (i32.or (i32.eq (list-len pair) 2)
-        (if (i32.eq (list-len pair) 4)
-          (i32.and (string=? (symbol-name (list-get pair 1)) ":") (known-type? (list-get pair 2) "")) 0))
-    (if (symbol? (list-get pair 0))
-      (let (raw (eval-expected (list-get pair (i32.sub (list-len pair) 1)) env (i32.add depth 1) 0
-                  (if (i32.eq (list-len pair) 4) (symbol-name (list-get pair 2)) "")))
-        (if (i32.eq (list-len pair) 4) (require-type raw (list-get pair 2)) raw))
-      (failure "let expects a symbol"))
-    (failure "invalid let binding or unsupported type")))
+  (if (i32.eq (list-len pair) 2) (eval (list-get pair 1) env (i32.add depth 1) 0)
+    (let (ty (list-get pair 2))
+      (if (known-type? ty "")
+        (require-type (eval-expected (list-get pair 3) env (i32.add depth 1) 0 (symbol-name ty)) ty)
+        (failure "invalid let binding or unsupported type")))))
 
 (fn eval-body ((items (list value)) (index s32) (env (list binding)) (depth s32) (top s32) (last value)) value
   (eval-body-expected items index env depth top last ""))
@@ -340,11 +312,11 @@
       (if (i32.ne (list-len params) (list-len args)) (failure "wrong number of arguments")
         (let (call-env (bind-args params args 0 captured))
           (if (i32.or (string=? home (global.get $current-module)) (i32.eq (module-loaded? home) 0))
-            (eval-expected body call-env depth 0 expected)
+            (eval-expected (body-expression body) call-env depth 0 expected)
             (let (previous (global.get $current-module))
               (begin
                 (switch-module home)
-                (let (result (eval-expected body call-env depth 0 expected))
+                (let (result (eval-expected (body-expression body) call-env depth 0 expected))
                   (begin (switch-module previous) result))))))))
     ((builtin name)
       (if (string-prefix? name "pkg:") (placed (package-call (substring name 4 (string-len name)) args) (package-env name 4))
