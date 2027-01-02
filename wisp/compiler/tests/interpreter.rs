@@ -3359,3 +3359,41 @@ fn typed_macro_records_resolve_before_validation() {
         "{msg}"
     );
 }
+
+#[test]
+fn saved_function_and_saved_caller_follow_different_bindings() {
+    let mut s = session();
+    eval(
+        &mut s,
+        "(module math (provide f) (define bonus 2) (define (f x) (+ x bonus)))
+         (require (prefix-in m/ math))
+         (define saved m/f)
+         (define (call x) (m/f x))
+         (define bonus 100)
+         (list (saved 3) (call 3))",
+        "(5 5)",
+    );
+    eval(&mut s, "(in-module math (define bonus 5)) (saved 3)", "8");
+    eval(
+        &mut s,
+        "(in-module math (define (f x) (* x bonus)))
+         (list (m/f 3) (saved 3) (call 3))",
+        "(15 8 15)",
+    );
+}
+
+#[test]
+fn saved_caller_observes_new_local_owner_of_import_and_builtin() {
+    let mut s = session();
+    eval(
+        &mut s,
+        "(module helpers (provide score) (define (score x) (+ x 1)))
+         (require helpers)
+         (define (call x) (+ (score x) 10))
+         (define saved call)
+         (saved 2)",
+        "13",
+    );
+    eval(&mut s, "(define (score x) (* x 3)) (saved 2)", "16");
+    eval(&mut s, "(define (+ x y) (- x y)) (saved 2)", "-4");
+}
